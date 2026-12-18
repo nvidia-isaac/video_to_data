@@ -1,0 +1,103 @@
+# Human2Sim 技术栈现状（`stack.md`）
+
+> 本文档维护本仓库 **Human2Sim** 端到端 Pipeline 的**当前技术栈现状**，用于逐个组件替换为现代替代方案。
+
+---
+
+## 1. 项目目标与输入约束
+
+- **项目目标**：对标 [Persim Labs Human2Sim](https://persimlabs.ai/blog/announcement/)，从人类第一视角操作视频自动重建完整仿真环境，支持机器人策略闭环 Rollout 与大规模并行 RL 训练。
+- **输入约束**：
+  - 普通单目 RGB 视频（质量可能低于 `Gen-HumanEgo` 等专业采集数据）。
+  - 存在手部遮挡、动态物体、运动模糊、相机抖动、视角覆盖不足等问题。
+  - 不假设有 RGB-D、相机标定、多视角采集或额外场景扫描。
+- **核心待解决问题**：
+  1. **视觉保真**：完整环境的照片级外观、材质、光照、阴影、遮挡及新视角渲染。
+  2. **物理保真**：真实尺度、场景几何、碰撞体、支撑关系、多物体、铰接结构及物理参数。
+  3. **闭环一致性**：机器人执行与原视频不同的动作时，整个场景的物理状态与视觉观测随 Rollout 同步变化。
+
+---
+
+## 2. 端到端 Pipeline 现状
+
+仓库基于 NVIDIA Isaac Video to Data (V2D) 架构，由 [`run_e2e.sh`](run_e2e.sh) / [`tools/e2e/stages.py`](tools/e2e/stages.py) 与 [`reconstruction/modules/v2d_pipelines/run_ego_reconstruction.py`](reconstruction/modules/v2d_pipelines/run_ego_reconstruction.py) 编排：
+
+```text
+[Stage 0: 数据接入与检索]
+  单目 RGB 视频 / Gen-HumanEgo MCAP (Double-Sphere 鱼眼去畸变)
+  └─ 可选: video_ingestion_agent (Cosmos3-Nano + SigLIP-2 + LangGraph 动作切分与检索)
+        │
+        ▼
+[Stage 1: 单目第一视角 4D 重建 (reconstruction/)]
+  AnyCalib (去畸变) ─► MoGe-2 (深度+内参) ─► ViPE4D + Pi4 (动态 SLAM + 静态像素尺度对齐)
+        │                                          │
+        ├─► SAM 3 (文本 PCS / 掩码 PVS 视频分割) ◄──┘
+        ├─► SAM 3D Objects (单图目标物体 Mesh) ─► FoundationPose (TRT 6-DoF 追踪 + EKF)
+        ├─► ViDiHand2 (视频扩散手部追踪，支持切换 HaMeR / WiLoR / HaWoR / DynHaMR)
+        ├─► GeoCalib (重力对齐)
+        └─► gsplat 1.4.0 (2DGS 手/物/相机联合位姿精修；背景高斯仅用于辅助位姿优化，不导出场景)
+        │  产出: result[_slam][_gravity_aligned]/ {result.npz, mesh.obj, ...}
+        ▼
+[Stage 2: 资产转换与机器人 Retargeting (v2d_task_library_loader + robotic_grounding/)]
+  MANO FK 加载 (支持镜像 MANO_RIGHT fallback) ─► 目标物体 URDF 生成 ─► 机械手 IK Retargeting
+  └─ 支撑面生成 (support_recon.py): 仅按物体静止帧反推简单圆盘/薄片 USD
+        │  产出: processed parquet + object URDF + *_support.usda
+        ▼
+[Stage 3: 物理仿真与大规模 RL 训练]
+  ├─ Isaac Lab 2.3.2 (USD / PhysX) + RSL-RL PPO
+  └─ FlashCHORD (Newton 1.2.0 + MuJoCo-Warp 3.8.1 + JAX 0.10.2) + PPO / FlashSAC
+        │  产出: Expert 策略 (RSL-RL .pt / ONNX / FlashCHORD)
+        ▼
+[Stage 4: 视觉采数、VLA 微调与闭环评估 (robotic_grounding/groot_finetune/)]
+  并行 Rollout ─► 相机重放录制 HDF5 ─► LeRobot 数据集 ─► Isaac-GR00T N1.7 微调 ─► 闭环评估
+```
+
+---
+
+## 3. 主线单目 Pipeline 组件清单
+
+| 阶段 / 能力 | 当前组件 | 版本 / 关键权重 | 仓库路径 | 运行时 | 现状与局限 |
+|---|---|---|---|---|---|
+| **数据预处理（MCAP）** | `extract_gen_humanego_clip.py` | Double-Sphere (`ds`) 去畸变 | `reconstruction/scripts/extract_gen_humanego_clip.py` | Host Python | 支持将 Gen-HumanEgo MCAP 解码并去畸变为针孔 MP4 |
+| **视频切分与检索** | `video_ingestion_agent` | LangGraph + vLLM (`nvidia/Cosmos3-Nano`) + `google/siglip2-base-patch16-256` | `video_ingestion_agent/` | Python venv + vLLM | 独立模块，输出 `graph.db` + `vector.db`，未接入 `run_e2e.sh` |
+| **去畸变 / 初始标定** | **AnyCalib** | `javrtg/AnyCalib` | `reconstruction/modules/v2d_anycalib/` | Docker / `uv` | 可选 `--undistort` 预处理 |
+| **单目深度与内参** | **MoGe-2** | `microsoft/moge-2-vitl-normal` | `reconstruction/modules/v2d_moge/` | Docker / `uv` | 输出逐帧深度与稳定化内参 `intrinsics_stable.json` |
+| **重力对齐** | **GeoCalib** | `cvg/GeoCalib` (`pinhole` / `distorted`) | `reconstruction/modules/v2d_geocalib/` | Docker / `uv` | 将世界坐标系对齐至重力方向（默认 `z_up`） |
+| **视频分割与追踪** | **SAM 3**（兼容 SAM 3.1） | `facebook/sam3` (`sam3.pt` / `sam3.1_multiplex.pt`) | `reconstruction/modules/v2d_sam3/` | Docker / `uv` | 支持文本 PCS 与点/掩码 PVS；保留 `sam2` 作为可选后端 |
+| **相机位姿 / 动态 SLAM** | **ViPE4D + Pi4** | `nv-tlabs/vipe` + `yyfz233/Pi4` (`model.safetensors`) + `droid.pth` | `reconstruction/modules/v2d_vipe4d/` | Docker / 双 `uv` env（Pi4 独立 `torch 2.12.1`） | 结合动态掩码在静态像素上与 MoGe 深度对齐全局尺度 |
+| **3D 手部追踪** | **ViDiHand2** | `WANG-XIXI/ViDiHand` (`vidihand_v2` vdm + projector) + MANO | `reconstruction/modules/v2d_vidihand/` | Docker / `uv` | 支持可见性感知 seed-frame 选择；同时支持 `hamer` / `hawor` / `dynhamr` |
+| **目标物体 3D 重建** | **SAM 3D Objects** | `facebook/sam-3d-objects`（依赖 MoGe v1 + DINOv2） | `reconstruction/modules/v2d_sam3d/` | Docker / `uv` | 仅从单帧+掩码生成单个刚体网格（可用 `--object_mesh` 覆盖） |
+| **物体 6-DoF 追踪** | **FoundationPose** + EKF | NVIDIA TAO `deployable_v1.0` ONNX/TensorRT 11.5（FP32） | `reconstruction/modules/v2d_foundation_pose/` | Docker / `uv` | 仅追踪单一刚体目标，依赖深度质量与初始掩码 |
+| **手/物/相机联合精修** | **gsplat 1.4.0**（2DGS） | `gsplat==1.4.0` + VGG16 感知损失 (`refine_simple.py`) | `reconstruction/modules/v2d_gsplat_refinement/` | Docker / `uv` | 背景高斯由 MoGe 深度反投影初始化，仅辅助前景位姿优化，无法导出为仿真场景 |
+| **完整场景重建** | **缺失**（仅简易支撑面） | 物体静止帧反推 1cm 厚圆盘 USD | `robotic_grounding/.../retarget/support_recon.py` | — | 无完整背景视觉/碰撞几何、无多物体关系与铰接结构 |
+| **Retargeting** | `v2d_task_library_loader` + `robotic_grounding` | MANO FK（支持 `MANO_RIGHT` 镜像）+ IK Retargeting | `reconstruction/modules/v2d_task_library_loader/`、`robotic_grounding/scripts/retarget/` | Docker / 本地脚本 | 支持 Sharpa Wave、Vega Sharpa、Dex3、G1 |
+| **仿真与 RL（Isaac Lab）** | **Isaac Lab 2.3.2** + RSL-RL | `nvcr.io/nvidia/isaac-lab:2.3.2`（USD / PhysX） | `robotic_grounding/` | Docker | 支持 PPO 训练、相机渲染与 GR00T 采数 |
+| **仿真与 RL（FlashCHORD）** | **Newton 1.2.0 + MuJoCo-Warp 3.8.1** | JAX `0.10.2`, `warp-lang 1.14.0`, `coacd 1.0.11`, `usd-core 26.5`, `viser 1.0.30` | `robotic_grounding/flash_chord/` | Docker / `uv` | 高速并行 PPO / FlashSAC 物理训练；当前无照片级场景闭环渲染 |
+| **策略微调与闭环评估** | **Isaac-GR00T N1.7** + LeRobot | 外部 `Isaac-GR00T` checkout (`uv run python`) | `robotic_grounding/groot_finetune/` | 独立 Python 3.10 | 目前仅配置 `vega_sharpa_joint` 与 `lift_hold` 任务评估 |
+| **基础设施 / 运行时** | Docker + `uv` 双后端 | PyTorch `2.7.0+cu128`（Pi4 独立 `2.12.1`），CUDA 12.8 / 13.0 | `reconstruction/modules/v2d_docker/container.py`、`reconstruction/scripts/setup_cluster_uv.sh` | `V2D_RUNTIME=auto\|uv\|docker` | 支持单机 Docker 与无 Docker/sudo GPU 集群（11 个隔离 `uv` 环境 + HF/ModelScope 双源） |
+
+---
+
+## 4. 仓库内置的其他非主线模块
+
+除上述主线外，`reconstruction/modules/` 中同时包含以下可选或专用模块：
+
+- **备选单目模块**：`v2d_sam2`、`v2d_grounding_dino`、`v2d_wilor`、`v2d_hamer`、`v2d_hawor`、`v2d_mediapipe`、`v2d_hand_alignment`、`v2d_ego_hand_reconstruction`（ViPE + Dyn-HaMR）、`v2d_unidepth`、`v2d_depth_anything`、`v2d_cari4d`
+- **多视角 / 立体视觉模块**：`v2d_rosbag`、`v2d_mv`、`v2d_mv_calibration`、`v2d_mv_preprocess`、`v2d_mv_postprocess`、`v2d_foundation_stereo`、`v2d_cusfm`、`v2d_bundlesdf`、`v2d_hoi_object_reconstruction`、`v2d_detectron2`、`v2d_sam3d_body`、`v2d_face_detector`
+- **基础库与工具**：`v2d_common`、`v2d_docker`、`v2d_depth`、`v2d_mesh`、`v2d_viz`、`v2d_pipelines`
+
+---
+
+## 5. 当前核心缺口与待替换项
+
+1. **完整 Sim-Ready 场景重建（P0）**
+   - 仿真中只有目标物体、机械手和根据物体静止帧反推的简单圆盘支撑面（`support_recon.py`）。
+   - `v2d_gsplat_refinement` 的背景高斯未做低视角覆盖补全、无碰撞网格提取，也未导出到 Isaac Lab / FlashCHORD。
+   - 仅支持单个刚体目标，缺少多物体、支撑/接触关系、铰接结构及物理参数重建，无法支撑视觉与物理同步更新的闭环 Rollout。
+2. **重建链路其余可升级组件（P1）**
+   - 深度/标定/重力串联（MoGe-2 + AnyCalib + GeoCalib）
+   - 单图物体网格重建（SAM 3D Objects）
+   - 单刚体 6-DoF 追踪（FoundationPose）
+   - 2DGS 位姿精修与场景重建的衔接（`v2d_gsplat_refinement`）
+3. **E2E 编排对齐（P2）**
+   - `tools/e2e/stages.py` 当前默认参数仍偏向 `hamer` + Docker，尚未与 `sam3` + `vidihand` + `vipe4d` + `uv` + FlashCHORD 主线对齐。
