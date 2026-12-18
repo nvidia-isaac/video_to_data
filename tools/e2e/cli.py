@@ -180,7 +180,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     reconstruct = subparsers.add_parser(
-        "reconstruct", help="reconstruct a source video (SAM 3.1 + ViDiHand2 + GenIA + ViPE4D)"
+        "reconstruct", help="reconstruct a source video with EgoMatrix"
     )
     reconstruct.add_argument("--video", type=Path)
     reconstruct.add_argument(
@@ -194,11 +194,30 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="trust --object-mesh scale directly instead of estimating scale with MoGe/FoundationPose",
     )
-    reconstruct.add_argument(
+    solver = reconstruct.add_mutually_exclusive_group()
+    solver.add_argument(
+        "--egomatrix",
+        action="store_false",
+        dest="run_gsplat_refinement",
+        default=None,
+        help="use EgoMatrix even if the saved configuration specifies 2DGS",
+    )
+    solver.add_argument(
         "--run-gsplat-refinement",
         action="store_true",
         default=None,
-        help="refine hand, object, and camera poses with 2DGS gsplat",
+        help="use legacy 2DGS refinement instead of the default EgoMatrix reconstruction",
+    )
+    contact = reconstruct.add_mutually_exclusive_group()
+    contact.add_argument("--haco-root", type=Path, help="provisioned HACO_RELEASE checkout with HaMeR checkpoint")
+    contact.add_argument(
+        "--haco-npz", type=Path, help="HACO probabilities, arrays right/left of shape [frames, 778]",
+    )
+    reconstruct.add_argument(
+        "--egomatrix-coarse-steps", type=_positive_int, help="rigid steps per start (45)",
+    )
+    reconstruct.add_argument(
+        "--egomatrix-local-steps", type=_positive_int, help="MANO local refinement steps (1000)",
     )
     reconstruct.add_argument(
         "--run-static-scene",
@@ -779,6 +798,12 @@ def main(argv: Sequence[str] | None = None) -> int:
                     default=False,
                 )
             )
+            if args.haco_npz or args.haco_root:
+                if run_gsplat_refinement:
+                    raise ConfigError("HACO is incompatible with --run-gsplat-refinement")
+                contact = {"haco_npz": args.haco_npz, "haco_root": args.haco_root}
+            else:
+                contact = {k: config.stage("reconstruct").get(k) for k in ("haco_npz", "haco_root")}
             run_static_scene = bool(
                 _stage_value(
                     args,
@@ -829,6 +854,13 @@ def main(argv: Sequence[str] | None = None) -> int:
             if gw_use_pam:
                 parameters["gw_use_pam"] = True
             recon_inputs: dict[str, Path] = {"video": video}
+            if not run_gsplat_refinement:
+                for name, default in (("egomatrix_coarse_steps", 45), ("egomatrix_local_steps", 1000)):
+                    parameters[name] = _stage_value(args, config, "reconstruct", name, default=default)
+                for name, source in contact.items():
+                    if source:
+                        parameters[name] = Path(source).resolve()
+                        recon_inputs[name] = Path(source)
             if object_mesh is not None:
                 parameters["object_mesh"] = object_mesh
                 recon_inputs["object_mesh"] = object_mesh

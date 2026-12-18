@@ -1030,6 +1030,35 @@ class StageTests(Fixture):
         self.assertNotIn("--run_static_scene", command)
         self.assertNotIn("--dev", command)
 
+    def test_egomatrix_forwards_haco_and_tracks_refined_keypoints(self) -> None:
+        config = self.make_ready_config()
+        haco = self.root / "predictions.npz"
+        np.savez(haco, right=np.ones((3, 778), dtype=np.float32))
+        with mock.patch.object(cli.Runner, "run_many", return_value=[]):
+            result = cli.main([
+                "reconstruct", "--config", str(config.path), "--video", str(self.video),
+                "--egomatrix", "--haco-npz", str(haco), "--egomatrix-coarse-steps", "8",
+            ])
+        self.assertEqual(result, 0)
+        loaded = load_config(config.path)
+        stage = reconstruct_stages(loaded)[0]
+        argv = stage.commands[0].argv
+        self.assertEqual(argv[argv.index("--egomatrix_coarse_steps") + 1], "8")
+        self.assertEqual(argv[argv.index("--egomatrix_local_steps") + 1], "1000")
+        self.assertEqual(Path(argv[argv.index("--haco_npz") + 1]), haco)
+        self.assertIn(haco, stage.inputs)
+        contacts = loaded.host_path("bundle") / "contacts.npz"
+        self.assertIn(contacts, stage.outputs)
+        contacts.parent.mkdir(parents=True, exist_ok=True)
+        contacts.touch()
+        for embodiment in ("floating", "vega"):
+            argv = retarget_stages(loaded, embodiment)[1].commands[0].argv
+            self.assertEqual(argv[argv.index("--emr_mode") + 1], "keypoints")
+            training = train_expert_stages(
+                loaded, embodiment, rl_backend="isaac_lab", max_iterations=5, num_envs=16
+            )[0].commands[0].argv
+            self.assertEqual("--egomatrix_rewards" in training, embodiment == "vega")
+
     def test_reconstruct_forwards_gaussian_wrapping_static_scene_options(self) -> None:
         config = self.make_ready_config()
         with mock.patch.object(cli.Runner, "run_many", return_value=[]):

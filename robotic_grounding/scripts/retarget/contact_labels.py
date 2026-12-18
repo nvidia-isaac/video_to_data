@@ -102,6 +102,27 @@ def manipulation_window(object_pos: np.ndarray) -> tuple[int, int] | None:
     return lo, hi
 
 
+def egomatrix_intervals(
+    bundle_dir: Path, source_frames: np.ndarray, output_frames: int,
+    source_fps: float, target_fps: float,
+) -> np.ndarray | None:
+    """Map discrete source contacts onto resampled robot frames, left then right."""
+    path = bundle_dir / "contacts.npz"
+    if not path.is_file():
+        return None
+    nearest = np.rint(np.arange(output_frames) * source_fps / target_fps).astype(int)
+    indices = source_frames[nearest.clip(0, len(source_frames) - 1)]
+    gate = np.zeros((2, output_frames), dtype=bool)
+    with np.load(path, allow_pickle=False) as data:
+        for i, key in enumerate(("left_contact", "right_contact")):
+            if key in data:
+                active = data[key]
+                if active.ndim != 1 or active.dtype != bool or len(active) <= indices.max():
+                    raise ValueError(f"Invalid {key} in {path}")
+                gate[i] = active[indices]
+    return gate
+
+
 def compute_contacts(
     obj_path: str | Path,
     probes_w: np.ndarray,
@@ -110,6 +131,7 @@ def compute_contacts(
     threshold: float,
     min_consecutive: int,
     motion_gate: tuple[int, int] | None = None,
+    hand_gate: np.ndarray | None = None,
 ) -> dict[str, np.ndarray]:
     """Generate per-side hand-object contact labels via mesh proximity queries.
 
@@ -128,6 +150,7 @@ def compute_contacts(
         min_consecutive: De-flicker minimum run length.
         motion_gate: Optional inclusive ``[lo, hi]`` frame window; when set, proximity
             activations outside it are suppressed before de-flicker.
+        hand_gate: Optional reconstructed contact intervals (2, T), left then right.
 
     Returns:
         Dict with positions (2, T, 11, 3), normals (2, T, 11, 3), part_ids (2, T, 11),
@@ -166,6 +189,8 @@ def compute_contacts(
         distances[side_index] = dist
 
         active = dist < threshold
+        if hand_gate is not None:
+            active &= hand_gate[side_index, :, None]
         active[~in_window] = (
             False  # object-motion gate: suppress stationary-phase contacts
         )

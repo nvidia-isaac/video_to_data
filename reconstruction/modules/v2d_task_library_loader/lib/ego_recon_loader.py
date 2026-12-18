@@ -43,6 +43,7 @@ Runs stage 1 of the two-stage pipeline:
 """
 
 import argparse
+import json
 import logging
 import shutil
 import warnings
@@ -60,6 +61,7 @@ from robotic_grounding.retarget import HUMAN_MOTION_DATA_DIR  # noqa: E402
 from robotic_grounding.retarget.dataset_registry import get_dataset_config  # noqa: E402
 from robotic_grounding.retarget.naming import make_usd_safe  # noqa: E402
 from scipy.spatial.transform import Rotation  # noqa: E402
+from v2d.common.interaction import fill_hand_gaps, load_contacts  # noqa: E402
 from v2d.task_library_loader.lib.dataset_loader_base import (  # noqa: E402
     DatasetLoaderBase,
     SequenceInfo,
@@ -209,11 +211,20 @@ class EgoReconDatasetLoader(DatasetLoaderBase):
             R_align = Rz @ R_align
             vw0_rot = (R_align @ vw0.T).T
         z_offset = float(getattr(self._args, "ground_z_offset", 0.0))
+        support_z = float(vw0_rot[:, 2].min())
+        manifest = src.result_dir / "manifest.json"
+        if getattr(self._args, "no_ground_align", False) and manifest.is_file():
+            meta = json.loads(manifest.read_text())
+            # A clip may start mid-lift. An observed resting phase elsewhere
+            # in the clip is better evidence for table height than frame zero.
+            support = meta.get("egomatrix", {}).get("support_height_before_gravity_alignment")
+            if (meta.get("gravity_alignment") or {}).get("target") == "z_up" and support is not None:
+                support_z = float(support)
         t_align = np.array(
             [
                 -float(vw0_rot[:, 0].mean()),  # center object in x
                 -float(vw0_rot[:, 1].mean()),  # center object in y
-                -float(vw0_rot[:, 2].min()) + z_offset,  # object bottom -> z = z_offset
+                -support_z + z_offset,
             ]
         )
         self._align_cache[sid] = (R_align, t_align)
@@ -298,6 +309,7 @@ class EgoReconDatasetLoader(DatasetLoaderBase):
         tc2w = (R_align @ cam2world[:, :3, 3].T).T + t_align  # (N,3)
 
         out: dict[str, Any] = {"H": H}
+        out["stable_contacts"] = load_contacts(src.npz_path.with_name("contacts.npz"), H)
         for side in ("right", "left"):
             betas = npz[f"hand_{side}_betas"].astype(np.float32).reshape(10)
             orient_cam = npz[f"hand_{side}_wrist_orient_in_camera"].astype(np.float64)
@@ -348,6 +360,11 @@ class EgoReconDatasetLoader(DatasetLoaderBase):
                 trans_world,
             )
 
+            if out["stable_contacts"] is not None:
+                fill_hand_gaps(
+                    npz[f"hand_{side}_is_valid"] & npz["camera_is_valid"],
+                    trans_world, global_orient_world, finger_pose,
+                )
             out[f"{side}_global_orient"] = torch.from_numpy(global_orient_world).to(
                 device
             )

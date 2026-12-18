@@ -62,6 +62,7 @@ from robotic_grounding.tasks.v2d_whole_body.mdp.events import (
 )
 from robotic_grounding.tasks.v2d_whole_body.mdp.rewards import (
     contact_rewards,
+    egomatrix,
     tracking_rewards,
 )
 from robotic_grounding.tasks.v2d_whole_body.mdp.terminations import (
@@ -189,7 +190,7 @@ class VegaManipObservationsCfg:
 
 @configclass
 class VegaManipRewardsCfg:
-    """Object-keypoint + hand-keypoint tracking + force-closure grasp; contacts zeroed."""
+    """Track the object, hand keypoints and grasp with optional measured contacts."""
 
     termination_penalty = RewTerm(func=il_mdp.is_terminated, weight=-100.0)
     motion_object_keypoints_tracking_exp = RewTerm(
@@ -210,7 +211,8 @@ class VegaManipRewardsCfg:
     )
     action_rate = RewTerm(func=il_mdp.action_rate_l2, weight=-5e-4)
     action_l2 = RewTerm(func=il_mdp.action_l2, weight=-5e-3)
-    # Noisy monocular contacts: keep the wrench/contact terms present but off.
+    joint_power = RewTerm(func=egomatrix.joint_power, weight=0.0)
+    # Keep optional terms disabled for legacy monocular references.
     motion_finger_joint_pos_gaussian_exp = RewTerm(
         func=tracking_rewards.motion_finger_joint_pos_gaussian_exp,
         weight=0.0,
@@ -236,6 +238,13 @@ class VegaManipRewardsCfg:
         weight=0.0,
         params={"command_name": "motion"},
     )
+
+    def enable_egomatrix(self):
+        """Use reference contacts and actuator power for a refined HOI bundle."""
+        self.motion_contact_tracking_gaussian_exp.weight = 0.5
+        self.missed_contact_penalty.weight = -0.25
+        self.unintended_contact_penalty.weight = -0.1
+        self.joint_power.weight = -0.0005
 
 
 # ---------------------------------------------------------------------------

@@ -145,7 +145,7 @@ def compute_hand_link_contact_positions(
         ).sum(dim=0)
         hand_link_contact_normals[link_idx] /= hand_link_contact_normals[
             link_idx
-        ].norm()
+        ].norm().clamp_min(1e-8)
 
         # Vote part id
         part_ids = object_contact_part_ids[mask]

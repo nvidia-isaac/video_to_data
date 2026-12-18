@@ -519,7 +519,16 @@ def reconstruct_stages(config: E2EConfig) -> list[Stage]:
         stage_inputs.append(object_mesh)
         if bool(parameters.get("skip_object_scale_estimation", False)):
             argv.append("--skip_object_scale_estimation")
-    if bool(parameters.get("run_gsplat_refinement", False)):
+    egomatrix = not parameters.get("run_gsplat_refinement", False)
+    if egomatrix:
+        for name, default in (("egomatrix_coarse_steps", 45), ("egomatrix_local_steps", 1000)):
+            argv.extend((f"--{name}", str(parameters.get(name, default))))
+        for name in ("haco_npz", "haco_root"):
+            if parameters.get(name):
+                contact = config.input_path(name)
+                argv.extend((f"--{name}", contact))
+                stage_inputs.append(contact)
+    else:
         argv.append("--run_gsplat_refinement")
     run_static_scene = bool(parameters.get("run_static_scene", False))
     if run_static_scene:
@@ -539,6 +548,8 @@ def reconstruct_stages(config: E2EConfig) -> list[Stage]:
         bundle / "manifest.json",
         bundle / "threejs_scene/index.html",
     ]
+    if egomatrix:
+        stage_outputs.append(bundle / "contacts.npz")
     if run_static_scene:
         stage_outputs.extend(
             (
@@ -550,11 +561,7 @@ def reconstruct_stages(config: E2EConfig) -> list[Stage]:
     command = _command(
         argv,
         cwd=RECONSTRUCTION_ROOT,
-        label=(
-            "reconstruct the egocentric video (SAM 3.1 + ViDiHand2 + GenIA + ViPE4D + Gaussian Wrapping)"
-            if run_static_scene
-            else "reconstruct the egocentric video (SAM 3 + ViDiHand2 + GenIA + ViPE4D)"
-        ),
+        label="reconstruct the egocentric video with " + ("EgoMatrix" if egomatrix else "2DGS"),
         env=_uv_runtime_env(config) if config.runtime_backend == "uv" else None,
     )
     return [
@@ -643,6 +650,9 @@ def retarget_stages(config: E2EConfig, embodiment: str) -> list[Stage]:
     workflow = config.workflow
     sequence = str(workflow["sequence_id"])
     bundle_host = config.host_path("bundle")
+    # Track the contact-refined MANO keypoints with EMR. Legacy imports
+    # retain the retargeter's automatic mesh/keypoint selection.
+    emr_args = ("--emr_mode", "keypoints") if (bundle_host / "contacts.npz").is_file() else ()
     loaded_host = config.host_path("loaded")
     processed_host = config.processed_path()
     use_uv = config.runtime_backend == "uv"
@@ -734,6 +744,7 @@ def retarget_stages(config: E2EConfig, embodiment: str) -> list[Stage]:
                 _retarget_command(
                     (
                         "scripts/retarget/ego_recon_to_sharpa.py",
+                        *emr_args,
                         "--input_dir",
                         loaded_runtime,
                         "--output_dir",
@@ -782,6 +793,7 @@ def retarget_stages(config: E2EConfig, embodiment: str) -> list[Stage]:
     if "vega" in selected:
         vega_args: list[str | Path] = [
             "scripts/retarget/ego_recon_to_dexmate_sharpa.py",
+            *emr_args,
             "--bundle_dir",
             bundle_runtime,
             "--loaded_dir",
@@ -983,6 +995,9 @@ def train_expert_stages(
             )
             continue
 
+        rewards = ()
+        if name == "vega" and (config.host_path("bundle") / "contacts.npz").is_file():
+            rewards = ("--egomatrix_rewards",)
         smoke_video_args: tuple[str, ...] = ()
         if max_iterations == 1 and num_envs == 1:
             smoke_video_args = (
@@ -1018,6 +1033,7 @@ def train_expert_stages(
                 "tensorboard",
                 "--run_name",
                 f"{config.workflow['sequence_id']}_{name}_e2e",
+                *rewards,
                 *smoke_video_args,
                 f"hydra.run.dir={output_container}/hydra/${{now:%Y-%m-%d_%H-%M-%S}}",
             ),
