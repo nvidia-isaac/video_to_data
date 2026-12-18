@@ -59,7 +59,7 @@
 | 阶段 / 能力 | 当前组件 | 版本 / 关键权重 | 仓库路径 | 运行时 | 现状与局限 |
 |---|---|---|---|---|---|
 | **数据预处理（MCAP）** | `extract_gen_humanego_clip.py` | Double-Sphere (`ds`) 去畸变 | `reconstruction/scripts/extract_gen_humanego_clip.py` | Host Python | 支持将 Gen-HumanEgo MCAP 解码并去畸变为针孔 MP4 |
-| **视频语义切分** | **NVIDIA Flora**（默认不运行） | `nvidia/Flora-TempSeg` (`Qwen3.5-9B` + LoRA) + `nvidia/Flora-Captioner` (`Qwen3.5-27B`) | 外部 `NVlabs/Flora`（待接入；原 `video_ingestion_agent/` 保留） | 独立 Python / `uv`（默认关闭） | 规划作为 Stage 0 时序语义切分方案，当前默认不跑、未接入 `run_e2e.sh`；接入时需补齐 `target_object` 抽取给 SAM 3，并按显存权衡 27B Captioner 或轻量 VLM |
+| **视频语义切分** | **NVIDIA Flora**（默认不运行） | `nvidia/Flora-TempSeg` (`Qwen3.5-9B` + LoRA) + `nvidia/Flora-Captioner` (`Qwen3.5-27B`) | 外部 `NVlabs/Flora`（待接入） | 独立 Python / `uv`（默认关闭） | 规划作为 Stage 0 时序语义切分方案，当前默认不跑、未接入 `run_e2e.sh`；接入时需补齐 `target_object` 抽取给 SAM 3，并按显存权衡 27B Captioner 或轻量 VLM |
 | **去畸变 / 初始标定** | **AnyCalib** | `javrtg/AnyCalib` | `reconstruction/modules/v2d_anycalib/` | Docker / `uv` | 可选 `--undistort` 预处理 |
 | **单目深度与内参** | **MoGe-2** | `microsoft/moge-2-vitl-normal` | `reconstruction/modules/v2d_moge/` | Docker / `uv` | 输出逐帧深度与稳定化内参 `intrinsics_stable.json` |
 | **重力对齐** | **GeoCalib** | `cvg/GeoCalib` (`pinhole` / `distorted`) | `reconstruction/modules/v2d_geocalib/` | Docker / `uv` | 将世界坐标系对齐至重力方向（默认 `z_up`） |
