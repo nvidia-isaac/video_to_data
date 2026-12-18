@@ -157,7 +157,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     setup.add_argument(
         "--rl-backend",
-        choices=("isaac_lab", "flash_chord"),
+        choices=("isaac_lab", "flash_chord", "virtuoso"),
         help="RL simulator/training backend (default: isaac_lab for docker, flash_chord for uv)",
     )
     setup.add_argument("--image-version")
@@ -265,18 +265,18 @@ def build_parser() -> argparse.ArgumentParser:
     retarget.add_argument("--embodiment", choices=("floating", "vega", "both"))
 
     simulate = subparsers.add_parser(
-        "simulate", help="run Isaac Lab or FlashCHORD task smoke checks"
+        "simulate", help="run Isaac Lab, FlashCHORD, or Virtuoso task smoke checks"
     )
     simulate.add_argument("--embodiment", choices=("floating", "vega", "both"))
-    simulate.add_argument("--rl-backend", choices=("isaac_lab", "flash_chord"))
+    simulate.add_argument("--rl-backend", choices=("isaac_lab", "flash_chord", "virtuoso"))
 
     train = subparsers.add_parser("train-expert", help="train source RL experts")
     train.add_argument("--embodiment", choices=("floating", "vega", "both"))
-    train.add_argument("--rl-backend", choices=("isaac_lab", "flash_chord"))
+    train.add_argument("--rl-backend", choices=("isaac_lab", "flash_chord", "virtuoso"))
     train.add_argument(
         "--algo",
-        choices=("flash_sac", "ppo", "virtuoso"),
-        help="FlashCHORD learner (default: flash_sac). virtuoso is an experimental Vega-only learner.",
+        choices=("flash_sac", "ppo"),
+        help="FlashCHORD algorithm when --rl-backend flash_chord (default: flash_sac)",
     )
     train.add_argument("--max-iterations", type=_positive_int)
     train.add_argument("--num-envs", type=_positive_int)
@@ -936,15 +936,15 @@ def main(argv: Sequence[str] | None = None) -> int:
             )
             if config.runtime_backend == "uv" and rl_backend == "isaac_lab":
                 raise ConfigError(
-                    "Isaac Lab training requires --runtime docker; use --rl-backend flash_chord with --runtime uv"
+                    "Isaac Lab training requires --runtime docker; use --rl-backend virtuoso or flash_chord with --runtime uv"
                 )
             algo = str(
                 _stage_value(args, config, "train_expert", "algo", default="flash_sac")
             )
             if rl_backend != "flash_chord" and args.algo is None:
                 algo = "flash_sac"  # Ignore a previously saved FlashCHORD-only setting.
-            if algo == "virtuoso" and (rl_backend != "flash_chord" or embodiment != "vega"):
-                raise ConfigError("virtuoso requires --rl-backend flash_chord --embodiment vega")
+            if rl_backend == "virtuoso" and embodiment != "vega":
+                raise ConfigError("virtuoso requires --embodiment vega")
             if rl_backend == "flash_chord" and algo == "ppo" and embodiment != "floating":
                 raise ConfigError(
                     "FlashCHORD PPO recipe is only available for --embodiment floating; "
@@ -953,8 +953,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             previous = config.stage("train_expert")
             # A model-based update needs a replay warmup. Do not carry its budget
             # into a different learner, or reuse the one-step smoke budget here.
-            uses_virtuoso = algo == "virtuoso"
-            if uses_virtuoso != (previous.get("algo") == "virtuoso"):
+            uses_virtuoso = rl_backend == "virtuoso"
+            if uses_virtuoso != (previous.get("rl_backend") == "virtuoso"):
                 previous = {}
             max_iterations = int(
                 args.max_iterations or previous.get("max_iterations", 256 if uses_virtuoso else 1)

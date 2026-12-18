@@ -43,12 +43,12 @@
         │  产出: processed parquet + object URDF
         ▼
 [Stage 3: 物理仿真与大规模 RL 训练]
+  ├─ Virtuoso (robotic_grounding/virtuoso/, 独立包, 无 FlashCHORD 依赖, 一等后端 --rl-backend virtuoso)
+  │   └─ SimBackend 协议 ─► 原生 MuJoCoWarpBackend (Newton ModelBuilder + SolverMuJoCo，支持 Stage 1 静态碰撞网格)
+  │       └─ 仿真交互 → Episode-safe Replay (支持 GPU) → 机器人 / 物体动力学世界模型 → 可微想象 Rollout + TD(λ)
   ├─ Isaac Lab 3.0.0 (Isaac Sim 6.2 / USD / PhysX) + RSL-RL 5.5.1 PPO，Vega 按参考接触跟踪并惩罚关节功率
-  └─ FlashCHORD (Newton 1.2.0 + MuJoCo-Warp 3.8.1 + JAX 0.10.2)
-      ├─ PPO / FlashSAC
-      └─ 实验选项 virtuoso（Vega + 单刚体）
-          仿真交互 → 连续窗口 → 机器人 / 物体动力学 → 可微轨迹优化 + TD(λ)
-        │  产出: 原有 Expert 策略，或实验策略 .safetensors（单独导出 joint_rollout）
+  └─ FlashCHORD (Newton 1.2.0 + MuJoCo-Warp 3.8.1 + JAX 0.10.2) + PPO / FlashSAC
+        │  产出: Virtuoso .safetensors（支持 Stage 4 并行扰动 joint_rollout 导出）或 RSL-RL / FlashCHORD 策略
         ▼
 [Stage 4: 视觉采数、VLA 微调与闭环评估 (robotic_grounding/groot_finetune/)]
   并行 Rollout → 相机重放录制 HDF5 → LeRobot 数据集 → Isaac-GR00T N1.7 微调 → 闭环评估
@@ -74,8 +74,9 @@
 | **手物交互重建（默认）** | [EgoMatrix](https://arxiv.org/abs/2610.18822) 方法的 Human2Sim 实现 | PyTorch + libigl 2.6，支持 [HACO](https://github.com/dqj5182/HACO_RELEASE) HaMeR 权重或离线概率 | [`v2d_egomatrix`](reconstruction/modules/v2d_egomatrix/README.md) | Docker / `uv` | 单手或双手操作一个刚体。通过 MANO 校准尺度，在物体坐标系稳定接触点，固定物体精修手腕和 15 个关节。未配置 HACO 时显式记录为几何估计 |
 | **静态场景重建** | **Gaussian Wrapping**（`--run_static_scene`） | `diego1401/GaussianWrapping`（ECCV 2026，定向 3DGS + Pivot Marching Tetrahedra + 可选 PAM + 纹理精修；含动态前景掩码排除补丁） | `reconstruction/modules/v2d_gaussian_wrapping/` | Docker / `uv`（独立 `v2d_gaussian_wrapping` env + CGAL `tetra_triangulation`） | 从 Depth Pro 2-L 静态深度点云 + ViPE4D/精修相机位姿 + SAM 3.1 动态掩码重建封闭纹理静态场景 `scene_mesh.{ply,obj}`、定向高斯 `scene_gaussians.ply` 与轻量化碰撞网格 `scene_collision_mesh.obj`，随 GeoCalib 同步重力对齐并导出 Three.js 预览；单目视角覆盖不足区域的补全与多物体/铰接结构拆解仍缺失 |
 | **Retargeting** | **EMR** (`Beat-in-our-hearts/EMR`) + `v2d_task_library_loader` | `emr==0.2.6` + `frax==0.2.0` + `elastiqp[jax]`（CPU float64） | `robotic_grounding/.../retarget/emr_backend.py`、`robotic_grounding/scripts/retarget/` | Docker (`/opt/emr-venv`) / `uv` (`v2d_retarget_emr`) | 支持物体交互网格感知双手 Sharpa Wave (`InteractionMeshRetargeter` / `DexterousTeleopRetargeter`)、SOMA→G1 全身 (`LocomotionRetargeter`)、Vega Sharpa（EMR hand-first + `frax` 双臂 IK）及 Dex3 (`frax` DiffIK) |
-| **仿真与 RL（Isaac Lab）** | **Isaac Lab 3.0.0** + RSL-RL 5.5.1 | `nvcr.io/nvidia/isaac-lab:3.0.0`（Isaac Sim 6.2 / Python 3.12 / PyTorch 2.11 + CUDA 13.0 / USD / PhysX） | `robotic_grounding/` | Docker | 当前为 model-free PPO 训练、相机渲染与 GR00T 采数 |
-| **仿真与 RL（FlashCHORD）** | **Newton 1.2.0 + MuJoCo-Warp 3.8.1** | JAX `0.10.2`, `warp-lang 1.14.0`, `coacd 1.0.11`, `usd-core 26.5`, `viser 1.0.30` | `robotic_grounding/flash_chord/` | Docker / `uv` | 默认 FlashSAC，保留 PPO。可选 [Virtuoso 风格实验训练器](robotic_grounding/flash_chord/VIRTUOSO.md)，仅适配 Vega 单刚体。未验证 GPU 任务成功率或加速比 |
+| **仿真与 RL（Virtuoso）** | **Virtuoso**（独立包） + 原生 `MuJoCoWarpBackend` | JAX `0.10.2`, `optax 0.2.8`, `newton 1.2.0`, `mujoco-warp 3.8.1`, `warp-lang 1.14.0`, `safetensors 0.8.0` | `robotic_grounding/virtuoso/` | 独立 `uv` | 脱离 FlashCHORD，通过 `SimBackend` 协议解耦仿真；直读 Stage 2 `motion_v1` Parquet 与可选 Stage 1 `scene_collision_mesh.obj`；支持 GPU 回放与 Stage 4 并行扰动 `joint_rollout` 导出（当前适配 Vega 单刚体） |
+| **仿真与 RL（Isaac Lab）** | **Isaac Lab 3.0.0** + RSL-RL 5.5.1 | `nvcr.io/nvidia/isaac-lab:3.0.0`（Isaac Sim 6.2 / Python 3.12 / PyTorch 2.11 + CUDA 13.0 / USD / PhysX） | `robotic_grounding/` | Docker | 当前为 model-free PPO 训练（Vega 支持参考接触跟踪与关节功率惩罚奖励）、相机渲染与 GR00T 采数 |
+| **仿真与 RL（FlashCHORD）** | **Newton 1.2.0 + MuJoCo-Warp 3.8.1** | JAX `0.10.2`, `warp-lang 1.14.0`, `coacd 1.0.11`, `usd-core 26.5`, `viser 1.0.30` | `robotic_grounding/flash_chord/` | Docker / `uv` | 保留 model-free FlashSAC / PPO 基线与调试工具 |
 | **源视角回放与背景迁移** | EgoMatrix 回放 | Vega Sharpa 58 关节、URDF FK、libigl、OpenCV | [`egomatrix_replay.py`](robotic_grounding/groot_finetune/egomatrix_replay.py) | `v2d_egomatrix` 的 `replay` 依赖 | 离线导出筛选后的单物体轨迹，使用预清理背景或掩码修补，支持给定目标相机与刚体变换 |
 | **策略微调与闭环评估** | **Isaac-GR00T N1.7** + LeRobot | 外部 `Isaac-GR00T` checkout (`uv run python`) | `robotic_grounding/groot_finetune/` | 独立 Python 3.10 | 当前仅配置 `vega_sharpa_joint` 与 `lift_hold` 任务评估 |
 | **基础设施 / 运行时** | Docker + `uv` 双后端 | PyTorch `2.7.0+cu128`（GenIA 独立 `2.8.0+cu128`，Pi4 独立 `2.12.1`），CUDA 12.8 / 13.0 | `reconstruction/modules/v2d_docker/container.py`、`reconstruction/scripts/setup_cluster_uv.sh`、`tools/e2e/` | `V2D_RUNTIME=auto\|uv\|docker`、`run_e2e.sh --runtime docker\|uv` | 支持单机 Docker 与无 Docker/sudo GPU 集群（15 个按模块隔离的 `uv` 环境 + HF / Apple CDN / ModelScope 多源权重下载） |
@@ -102,7 +103,7 @@
 除上述主线外，`reconstruction/modules/` 中同时包含以下可选或专用模块：
 
 - **旧版联合位姿精修** 通过 `--run-gsplat-refinement` 显式启用 `v2d_gsplat_refinement` 的 2DGS 路径，保留旧数据集和对照实验的入口。
-- **备选单目模块**：`v2d_moge`、`v2d_sam2`（SAM 3.1 兼容层）、`v2d_sam3d`、`v2d_grounding_dino`、`v2d_wilor`、`v2d_hamer`、`v2d_hawor`、`v2d_mediapipe`、`v2d_hand_alignment`、`v2d_ego_hand_reconstruction`（ViPE + Dyn-HaMR）、`v2d_unidepth`、`v2d_depth_anything`、`v2d_cari4d`
+- **备选单目模块**：`v2d_foundation_pose`、`v2d_moge`、`v2d_sam2`（SAM 3.1 兼容层）、`v2d_sam3d`、`v2d_grounding_dino`、`v2d_wilor`、`v2d_hamer`、`v2d_hawor`、`v2d_mediapipe`、`v2d_hand_alignment`、`v2d_ego_hand_reconstruction`（ViPE + Dyn-HaMR）、`v2d_unidepth`、`v2d_depth_anything`、`v2d_cari4d`
 - **多视角 / 立体视觉模块**：`v2d_rosbag`、`v2d_mv`、`v2d_mv_calibration`、`v2d_mv_preprocess`、`v2d_mv_postprocess`、`v2d_foundation_stereo`、`v2d_cusfm`、`v2d_bundlesdf`、`v2d_hoi_object_reconstruction`、`v2d_detectron2`、`v2d_sam3d_body`、`v2d_face_detector`
 - **基础库与工具**：`v2d_common`、`v2d_docker`、`v2d_depth`、`v2d_mesh`、`v2d_viz`、`v2d_pipelines`
 
@@ -111,13 +112,12 @@
 ## 5. 当前核心缺口与待替换项
 
 1. **完整 Sim-Ready 场景重建与仿真接入（P0）**
-   - 静态场景目前仅导出独立资产（`scene_mesh.{ply,obj}`、`scene_gaussians.ply`、`scene_collision_mesh.obj`），尚未接入 Isaac Lab / FlashCHORD 的仿真加载与闭环视觉渲染。
+   - 静态碰撞网格 `scene_collision_mesh.obj` 已可在 Virtuoso (`MuJoCoWarpBackend`) 中自动加载，但完整静态场景资产（`scene_mesh.{ply,obj}`、`scene_gaussians.ply`、`scene_collision_mesh.obj`）尚未接入 Isaac Lab / FlashCHORD 的仿真加载与闭环视觉渲染。
    - 低视角覆盖区域补全、多物体支撑/接触关系、铰接结构及物理参数重建仍缺失。
 2. **可微世界模型 RL 训练范式（P0，目标对标 [Virtuoso](https://virtuoso-piano.github.io/)）**
-   - `train-expert --rl-backend flash_chord --embodiment vega --algo virtuoso` 使用自研 JAX 原型。机器人网络预测关节和指尖，物体网络结合指尖运动预测物体位姿与速度。策略在模型中直接反传，物理仿真提供训练数据和独立检验。
-   - 单条轨迹通过 `scripts/train_virtuoso.py` 的导出模式生成，含按关节名排列的绝对控制目标。标准 `collect` 仍使用 Isaac 的 RSL-RL / ONNX 入口。
-   - [Vega Sharpa 抓纸巾盒验证](robotic_grounding/flash_chord/VIRTUOSO.md)已在单环境 CPU 仿真跑通。关闭物体辅助力后，实验策略与零残差对照均通过抬升、保持和放置评估。尚无跨任务或相对 FlashSAC 的性能结论。
-   - 待验证长期接触稳定性、模型预测误差和相同预算下的收益。GPU 回放、多任务预训练、跨任务微调、批量采数及真机控制仍待开发。
+   - 已将 Virtuoso 抽离为与 `flash_chord/` 平级的独立包 [`robotic_grounding/virtuoso/`](robotic_grounding/virtuoso/)，通过 `--rl-backend virtuoso` 成为 Stage 3 一等后端，不再依赖 `flash_chord`。
+   - 通过 `SimBackend` 协议解耦物理引擎，内置轻量原生 `MuJoCoWarpBackend`（直连 `newton.ModelBuilder + SolverMuJoCo`），支持直接加载 Stage 2 `motion_v1` Parquet、可选 Stage 1 `scene_collision_mesh.obj` 碰撞网格、设备端回放以及面向 Stage 4 `collect`（`.safetensors` 自动路由）的并行扰动 `joint_rollout` 批量导出。
+   - 待继续推进：多任务 `Sequence[TaskSpec]` 预训练与新任务分钟级微调、接触/终止预测头、长期接触稳定性与同预算对比评测、多物体/铰接体支持及真机高频平滑/前馈控制接口。
 3. **重建链路其余待升级组件（P1）**
    - 标定/深度/重力串联链路（AnyCalib + Depth Pro 2-L + GeoCalib）的一体化精度与鲁棒性。
    - 评估 Point2Pose 在低纹理、对称物体及长时间遮挡场景中的重定位质量，并扩展到多物体。

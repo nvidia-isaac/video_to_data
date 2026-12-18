@@ -83,9 +83,61 @@ HTML = """<!doctype html>
     });
   </script>
   <script src="./scene_data.js"></script>
+  <script src="./three_vendor.js" onerror="/* optional offline fallback */"></script>
   <script type="module">
-    import * as THREE from "./three.module.js";
-    import { OrbitControls } from "./OrbitControls.js";
+    const ESM_THREE = "https://esm.sh/three@0.165.0";
+    const ESM_ORBIT = "https://esm.sh/three@0.165.0/examples/jsm/controls/OrbitControls.js";
+
+    async function loadFromVendorBlob() {
+      if (!window.__V2D_THREE_SRC__ || !window.__V2D_ORBIT_SRC__) {
+        return null;
+      }
+      const threeUrl = URL.createObjectURL(
+        new Blob([window.__V2D_THREE_SRC__], { type: "text/javascript" })
+      );
+      const orbitSrc = window.__V2D_ORBIT_SRC__
+        .replace(/from\\s+['"]\\.\\/three\\.module\\.js['"]/g, `from "${threeUrl}"`)
+        .replace(/from\\s+['"]three['"]/g, `from "${threeUrl}"`);
+      const orbitUrl = URL.createObjectURL(
+        new Blob([orbitSrc], { type: "text/javascript" })
+      );
+      const THREE = await import(threeUrl);
+      const { OrbitControls } = await import(orbitUrl);
+      return { THREE, OrbitControls };
+    }
+
+    async function loadFromEsmSh() {
+      const [THREE, orbitMod] = await Promise.all([
+        import(ESM_THREE),
+        import(ESM_ORBIT),
+      ]);
+      return { THREE, OrbitControls: orbitMod.OrbitControls };
+    }
+
+    async function loadThree() {
+      if (window.location.protocol !== "file:") {
+        try {
+          const [THREE, orbitMod] = await Promise.all([
+            import("./three.module.js"),
+            import("./OrbitControls.js"),
+          ]);
+          return { THREE, OrbitControls: orbitMod.OrbitControls };
+        } catch (_err) {
+          return await loadFromEsmSh();
+        }
+      }
+      // file:// mode: esm.sh works directly without an HTTP server (CORS: *),
+      // with automatic fallback to bundled local three_vendor.js when offline.
+      try {
+        return await loadFromEsmSh();
+      } catch (esmErr) {
+        const local = await loadFromVendorBlob();
+        if (local) return local;
+        throw esmErr;
+      }
+    }
+
+    const { THREE, OrbitControls } = await loadThree();
 
     document.getElementById("stats").textContent = "loading Three.js scene...";
     THREE.Object3D.DEFAULT_UP.set(0, 0, 1);
@@ -554,18 +606,25 @@ def _load_mesh(mesh_path: Path, max_faces: int, *, include_colors: bool = False)
         mesh = loaded
     vertices = np.asarray(mesh.vertices, dtype=np.float64)
     faces = np.asarray(mesh.faces, dtype=np.int64)
+    vcolors = getattr(mesh.visual, "vertex_colors", None) if include_colors else None
+    if vcolors is not None and len(vcolors) != len(vertices):
+        vcolors = None
     if max_faces > 0 and len(faces) > max_faces:
         step = int(math.ceil(len(faces) / max_faces))
         faces = faces[::step][:max_faces]
+        if len(faces) > 0:
+            used, inv = np.unique(faces, return_inverse=True)
+            vertices = vertices[used]
+            faces = inv.reshape(-1, 3)
+            if vcolors is not None:
+                vcolors = np.asarray(vcolors)[used]
     payload: dict[str, list] = {
         "vertices": _round_array(vertices, 6),
         "faces": faces.astype(int).tolist(),
     }
-    if include_colors:
-        vcolors = getattr(mesh.visual, "vertex_colors", None)
-        if vcolors is not None and len(vcolors) == len(vertices):
-            rgb = np.asarray(vcolors, dtype=np.float64)[:, :3] / 255.0
-            payload["colors"] = _round_array(np.clip(rgb, 0.0, 1.0), 4)
+    if include_colors and vcolors is not None:
+        rgb = np.asarray(vcolors, dtype=np.float64)[:, :3] / 255.0
+        payload["colors"] = _round_array(np.clip(rgb, 0.0, 1.0), 4)
     return payload
 
 
@@ -575,20 +634,34 @@ def _try_static_scene_mesh(
     max_scene_faces: int,
 ) -> dict[str, list] | None:
     static_info = manifest.get("static_scene") or {}
+    # Prefer the already quadric-decimated collision mesh when present so the
+    # Three.js preview stays continuous (no stride-dropped triangle holes) and
+    # compact, falling back to the full scene mesh otherwise.
     candidates: list[Path] = []
-    for key in ("mesh_ply", "mesh_obj", "collision_mesh"):
+    for key in ("collision_mesh", "mesh_ply", "mesh_obj"):
         rel = static_info.get(key)
         if rel:
             candidates.append(result_dir / rel)
-    for name in ("scene_mesh.ply", "scene_mesh.obj", "scene_collision_mesh.obj"):
+    for name in ("scene_collision_mesh.obj", "scene_mesh.ply", "scene_mesh.obj"):
         candidates.append(result_dir / name)
 
+    seen: set[Path] = set()
     for cand in candidates:
-        if cand.is_file():
-            try:
-                return _load_mesh(cand, max_scene_faces, include_colors=True)
-            except Exception:
-                continue
+        resolved = cand.resolve()
+        if resolved in seen or not cand.is_file():
+            continue
+        seen.add(resolved)
+        try:
+            # Allow a small margin for pre-decimated collision meshes so we don't
+            # stride-drop triangles from e.g. a 50k-face quadric-decimated mesh.
+            effective_max = (
+                max(max_scene_faces, 60000)
+                if "collision" in cand.name and max_scene_faces > 0
+                else max_scene_faces
+            )
+            return _load_mesh(cand, effective_max, include_colors=True)
+        except Exception:
+            continue
     return None
 
 
@@ -702,6 +775,16 @@ def _write_three_vendor_assets(output_dir: Path) -> None:
             + "from another threejs_scene directory. "
             + details
         )
+
+    # Also write a classic-script wrapper so index.html can open directly via
+    # file:// without hitting browser ES-module CORS restrictions.
+    three_src = (output_dir / "three.module.js").read_text(encoding="utf-8")
+    orbit_src = (output_dir / "OrbitControls.js").read_text(encoding="utf-8")
+    vendor_js = (
+        "window.__V2D_THREE_SRC__ = " + json.dumps(three_src) + ";\n"
+        "window.__V2D_ORBIT_SRC__ = " + json.dumps(orbit_src) + ";\n"
+    )
+    (output_dir / "three_vendor.js").write_text(vendor_js, encoding="utf-8")
 
 
 def export_scene(

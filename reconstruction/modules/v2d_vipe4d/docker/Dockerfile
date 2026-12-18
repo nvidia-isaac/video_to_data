@@ -45,7 +45,8 @@ RUN uv venv --python 3.12 /opt/venvs/pi4 && \
     uv pip install --python /opt/venvs/pi4/bin/python --no-cache --no-deps -e /opt/pi4
 
 # 2. Main ViPE4D environment (nv-tlabs/vipe + CUDA dense-BA extensions).
-RUN git clone --depth 1 https://github.com/nv-tlabs/vipe.git /opt/vipe
+RUN git clone --depth 1 https://github.com/nv-tlabs/vipe.git /opt/vipe && \
+    sed -i 's/"gtsam-develop==[^"]*"/"gtsam-develop"/g' /opt/vipe/pyproject.toml
 
 RUN uv venv --python 3.12 /opt/venvs/vipe4d && \
     uv pip install --python /opt/venvs/vipe4d/bin/python --no-cache \
@@ -56,6 +57,7 @@ RUN uv venv --python 3.12 /opt/venvs/vipe4d && \
       setuptools wheel ninja && \
     CPATH=/usr/include/eigen3 USE_SYSTEM_EIGEN=1 \
       uv pip install --python /opt/venvs/vipe4d/bin/python --no-cache --no-build-isolation \
+      --prerelease=allow \
       --extra-index-url https://download.pytorch.org/whl/cu128 \
       --index-strategy unsafe-best-match \
       -e /opt/vipe

@@ -493,26 +493,28 @@ def _run_pcs_prompt(
                 best_idx = int(np.argmax(areas))
 
             selected_internal_id = init_ids[best_idx]
+            seed_mask = (init_masks[best_idx] > 0).astype(np.uint8) * 255
             prob_str = f"{init_probs[best_idx]:.3f}" if init_probs is not None else "n/a"
             print(
                 f"  SAM 3.1 PCS ({kind}, obj_id={prompt.object_id}, thresh={thresh:.2f}): "
                 f"selected internal_id={selected_internal_id} of {len(init_ids)} (prob={prob_str})"
             )
 
-            frames_out: dict[int, np.ndarray] = {}
-            frames_out[prompt.frame_index] = (init_masks[best_idx] > 0).astype(np.uint8) * 255
+            frames_out: dict[int, np.ndarray] = {prompt.frame_index: seed_mask}
 
-            prop_kwargs = _filter_call_kwargs(
+            # Run forward propagation first; SAM 3.1 Multiplex mutates tracker buckets during
+            # forward VG propagation, which breaks an in-place reverse pass in the same session.
+            prop_fwd_kwargs = _filter_call_kwargs(
                 predictor.propagate_in_video,
                 dict(
                     session_id=session_id,
-                    propagation_direction="both",
+                    propagation_direction="forward",
                     start_frame_idx=prompt.frame_index,
                     output_prob_thresh=thresh,
                     is_last_batch=True,
                 ),
             )
-            for resp in predictor.propagate_in_video(**prop_kwargs):
+            for resp in predictor.propagate_in_video(**prop_fwd_kwargs):
                 fidx = int(resp["frame_index"])
                 ids, masks, _ = _extract_frame_masks(resp["outputs"])
                 if selected_internal_id in ids:
@@ -520,9 +522,68 @@ def _run_pcs_prompt(
                     frames_out[fidx] = (masks[idx] > 0).astype(np.uint8) * 255
                 elif fidx not in frames_out:
                     frames_out[fidx] = np.zeros((height, width), dtype=np.uint8)
-            return frames_out
         finally:
             predictor.close_session(session_id=session_id)
+
+        if prompt.frame_index > 0:
+            bwd_session_id = _start_session(predictor, resource)
+            try:
+                if kind == "text":
+                    bwd_resp = predictor.add_prompt(
+                        session_id=bwd_session_id,
+                        frame_idx=prompt.frame_index,
+                        text=prompt.text,
+                        output_prob_thresh=thresh,
+                    )
+                else:
+                    b = prompt.box
+                    bx = max(0.0, min(1.0, b.x0 / width))
+                    by = max(0.0, min(1.0, b.y0 / height))
+                    bw = max(1e-4, min(1.0 - bx, (b.x1 - b.x0) / width))
+                    bh = max(1e-4, min(1.0 - by, (b.y1 - b.y0) / height))
+                    bwd_resp = predictor.add_prompt(
+                        session_id=bwd_session_id,
+                        frame_idx=prompt.frame_index,
+                        bounding_boxes=[[bx, by, bw, bh]],
+                        bounding_box_labels=[1],
+                        output_prob_thresh=thresh,
+                    )
+                bwd_ids, bwd_masks, _ = _extract_frame_masks(bwd_resp["outputs"])
+                if bwd_ids:
+                    if selected_internal_id in bwd_ids:
+                        bwd_selected_id = selected_internal_id
+                    else:
+                        seed_bool = seed_mask > 0
+                        ious = [
+                            float(np.logical_and(seed_bool, m > 0).sum())
+                            / max(1.0, float(np.logical_or(seed_bool, m > 0).sum()))
+                            for m in bwd_masks
+                        ]
+                        bwd_selected_id = bwd_ids[int(np.argmax(ious))]
+                    prop_bwd_kwargs = _filter_call_kwargs(
+                        predictor.propagate_in_video,
+                        dict(
+                            session_id=bwd_session_id,
+                            propagation_direction="backward",
+                            start_frame_idx=prompt.frame_index,
+                            output_prob_thresh=thresh,
+                            is_last_batch=True,
+                        ),
+                    )
+                    for resp in predictor.propagate_in_video(**prop_bwd_kwargs):
+                        fidx = int(resp["frame_index"])
+                        if fidx == prompt.frame_index:
+                            continue
+                        ids, masks, _ = _extract_frame_masks(resp["outputs"])
+                        if bwd_selected_id in ids:
+                            idx = ids.index(bwd_selected_id)
+                            frames_out[fidx] = (masks[idx] > 0).astype(np.uint8) * 255
+                        elif fidx not in frames_out:
+                            frames_out[fidx] = np.zeros((height, width), dtype=np.uint8)
+            finally:
+                predictor.close_session(session_id=bwd_session_id)
+
+        return frames_out
 
     raise RuntimeError(
         f"SAM 3.1 found no instances for prompt object_id={prompt.object_id} "
@@ -546,55 +607,60 @@ def _run_tracker_prompts(
         by_frame[int(prompt.frame_index)].append(prompt)
 
     for seed_frame, group in sorted(by_frame.items()):
-        session_id = _start_session(predictor, resource)
-        try:
-            for prompt in group:
-                if prompt.mask_path:
-                    mask_path = _resolve_prompt_mask_path(prompt.mask_path, prompts_path)
-                    mask = np.asarray(Image.open(mask_path).convert("L")) > 0
-                    resp = _add_mask_prompt(
-                        predictor=predictor,
-                        session_id=session_id,
-                        frame_idx=seed_frame,
-                        obj_id=int(prompt.object_id),
-                        mask=mask,
-                    )
-                else:
-                    pts = [[p.x / width, p.y / height] for p in prompt.points]
-                    labels = list(prompt.point_labels) if prompt.point_labels else [1] * len(pts)
-                    resp = predictor.add_prompt(
-                        session_id=session_id,
-                        frame_idx=seed_frame,
-                        points=pts,
-                        point_labels=labels,
-                        obj_id=int(prompt.object_id),
-                        rel_coordinates=True,
-                    )
-                ids, masks, _ = _extract_frame_masks(resp["outputs"])
-                for i, oid in enumerate(ids):
-                    obj_frames.setdefault(int(oid), {})[seed_frame] = (
-                        (masks[i] > 0).astype(np.uint8) * 255
-                    )
+        directions = ("forward", "backward") if seed_frame > 0 else ("forward",)
+        for direction in directions:
+            session_id = _start_session(predictor, resource)
+            try:
+                for prompt in group:
+                    if prompt.mask_path:
+                        mask_path = _resolve_prompt_mask_path(prompt.mask_path, prompts_path)
+                        mask = np.asarray(Image.open(mask_path).convert("L")) > 0
+                        resp = _add_mask_prompt(
+                            predictor=predictor,
+                            session_id=session_id,
+                            frame_idx=seed_frame,
+                            obj_id=int(prompt.object_id),
+                            mask=mask,
+                        )
+                    else:
+                        pts = [[p.x / width, p.y / height] for p in prompt.points]
+                        labels = list(prompt.point_labels) if prompt.point_labels else [1] * len(pts)
+                        resp = predictor.add_prompt(
+                            session_id=session_id,
+                            frame_idx=seed_frame,
+                            points=pts,
+                            point_labels=labels,
+                            obj_id=int(prompt.object_id),
+                            rel_coordinates=True,
+                        )
+                    if direction == "forward":
+                        ids, masks, _ = _extract_frame_masks(resp["outputs"])
+                        for i, oid in enumerate(ids):
+                            obj_frames.setdefault(int(oid), {})[seed_frame] = (
+                                (masks[i] > 0).astype(np.uint8) * 255
+                            )
 
-            prop_kwargs = _filter_call_kwargs(
-                predictor.propagate_in_video,
-                dict(
-                    session_id=session_id,
-                    propagation_direction="both",
-                    start_frame_idx=seed_frame,
-                    force_tracker_propagation=True,
-                    is_last_batch=True,
-                ),
-            )
-            for resp in predictor.propagate_in_video(**prop_kwargs):
-                fidx = int(resp["frame_index"])
-                ids, masks, _ = _extract_frame_masks(resp["outputs"])
-                for i, oid in enumerate(ids):
-                    obj_frames.setdefault(int(oid), {})[fidx] = (
-                        (masks[i] > 0).astype(np.uint8) * 255
-                    )
-        finally:
-            predictor.close_session(session_id=session_id)
+                prop_kwargs = _filter_call_kwargs(
+                    predictor.propagate_in_video,
+                    dict(
+                        session_id=session_id,
+                        propagation_direction=direction,
+                        start_frame_idx=seed_frame,
+                        force_tracker_propagation=True,
+                        is_last_batch=True,
+                    ),
+                )
+                for resp in predictor.propagate_in_video(**prop_kwargs):
+                    fidx = int(resp["frame_index"])
+                    if direction == "backward" and fidx == seed_frame:
+                        continue
+                    ids, masks, _ = _extract_frame_masks(resp["outputs"])
+                    for i, oid in enumerate(ids):
+                        obj_frames.setdefault(int(oid), {})[fidx] = (
+                            (masks[i] > 0).astype(np.uint8) * 255
+                        )
+            finally:
+                predictor.close_session(session_id=session_id)
 
     return obj_frames
 

@@ -23,7 +23,9 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     libboost-all-dev \
     libeigen3-dev \
     libgl1 \
+    libgl-dev \
     libegl1 \
+    libegl-dev \
     libgles2 \
     libglib2.0-0 \
     && rm -rf /var/lib/apt/lists/*
@@ -40,7 +42,19 @@ RUN git clone https://github.com/diego1401/GaussianWrapping.git /opt/gaussian_wr
     git -C /opt/gaussian_wrapping checkout --detach "${GAUSSIAN_WRAPPING_COMMIT}" && \
     git -C /opt/gaussian_wrapping submodule update --init --depth 1 \
       submodules/nvdiffrast \
-      submodules/Geometry-Grounded-Gaussian-Splatting
+      submodules/Geometry-Grounded-Gaussian-Splatting && \
+    sed -i 's|#include "simple_knn.h"|#include "simple_knn.h"\n#include <cfloat>|' \
+      /opt/gaussian_wrapping/submodules/simple-knn/simple_knn.cu && \
+    for sub in diff-gaussian-rasterization diff-gaussian-rasterization_ours diff-gaussian-rasterization_ms diff-gaussian-rasterization_sof; do \
+      sed -i 's|#pragma once|#pragma once\n#include <cstdint>|' \
+        "/opt/gaussian_wrapping/submodules/${sub}/cuda_rasterizer/rasterizer_impl.h"; \
+    done && \
+    sed -i -e 's|from dataclasses import dataclass, asdict\r\?$|from dataclasses import dataclass, asdict, field|' \
+           -e 's|= SortQueueSizes()|= field(default_factory=SortQueueSizes)|g' \
+           -e 's|= SortSettings()|= field(default_factory=SortSettings)|g' \
+           -e 's|= CullingSettings()|= field(default_factory=CullingSettings)|g' \
+           -e 's|= MeshingSettings()|= field(default_factory=MeshingSettings)|g' \
+      /opt/gaussian_wrapping/submodules/diff-gaussian-rasterization_sof/diff_gaussian_rasterization_sof/__init__.py
 
 RUN uv venv --python 3.11 --seed /opt/venvs/gaussian_wrapping && \
     uv pip install --python /opt/venvs/gaussian_wrapping/bin/python --no-cache \
@@ -53,10 +67,12 @@ RUN uv venv --python 3.11 --seed /opt/venvs/gaussian_wrapping && \
       "numpy>=1.26,<2" "scipy>=1.13,<2" Pillow \
       "open3d==0.19.0" "trimesh>=4.6,<5" "scikit-image>=0.24" \
       opencv-python-headless "plyfile>=1.1" "tqdm>=4.67" \
-      einops scikit-learn dacite PyYAML torch_geometric && \
+      matplotlib einops scikit-learn dacite PyYAML torch_geometric && \
     uv pip install --python /opt/venvs/gaussian_wrapping/bin/python --no-cache --no-build-isolation \
       /opt/gaussian_wrapping/submodules/diff-gaussian-rasterization_ours \
       /opt/gaussian_wrapping/submodules/diff-gaussian-rasterization \
+      /opt/gaussian_wrapping/submodules/diff-gaussian-rasterization_ms \
+      /opt/gaussian_wrapping/submodules/diff-gaussian-rasterization_sof \
       /opt/gaussian_wrapping/submodules/simple-knn \
       /opt/gaussian_wrapping/submodules/fused-ssim \
       /opt/gaussian_wrapping/submodules/nvdiffrast \
@@ -64,6 +80,8 @@ RUN uv venv --python 3.11 --seed /opt/venvs/gaussian_wrapping && \
 
 RUN cd /opt/gaussian_wrapping/submodules/tetra_triangulation && \
     TORCH_CMAKE_DIR="$(/opt/venvs/gaussian_wrapping/bin/python -c 'import torch; print(torch.utils.cmake_prefix_path)')" && \
+    TORCH_CXX11_ABI="$(/opt/venvs/gaussian_wrapping/bin/python -c 'import torch; print(int(torch._C._GLIBCXX_USE_CXX11_ABI))')" && \
+    sed -i "s|-D_GLIBCXX_USE_CXX11_ABI=0|-D_GLIBCXX_USE_CXX11_ABI=${TORCH_CXX11_ABI}|" cmake/FindTorch.cmake && \
     cmake . \
       -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
       -DCMAKE_PREFIX_PATH="${TORCH_CMAKE_DIR}" \

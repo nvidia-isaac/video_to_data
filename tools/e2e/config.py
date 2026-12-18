@@ -261,11 +261,14 @@ def validate_config_data(data: Mapping[str, Any]) -> None:
     if "rl_backend" in runtime and runtime["rl_backend"] not in {
         "isaac_lab",
         "flash_chord",
+        "virtuoso",
     }:
-        raise ConfigError("runtime.rl_backend must be 'isaac_lab' or 'flash_chord'")
+        raise ConfigError(
+            "runtime.rl_backend must be 'isaac_lab', 'flash_chord', or 'virtuoso'"
+        )
     if backend == "uv" and runtime.get("rl_backend") == "isaac_lab":
         raise ConfigError(
-            "Isaac Lab requires runtime.backend='docker'; use rl_backend='flash_chord' with 'uv'"
+            "Isaac Lab requires runtime.backend='docker'; use rl_backend='virtuoso' or 'flash_chord' with 'uv'"
         )
     if "uv_env_root" in runtime:
         uv_root = runtime["uv_env_root"]

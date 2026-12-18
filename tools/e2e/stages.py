@@ -15,6 +15,7 @@ from .runner import Command, Stage
 RECONSTRUCTION_ROOT = REPO_ROOT / "reconstruction"
 ROBOTIC_ROOT = REPO_ROOT / "robotic_grounding"
 FLASH_CHORD_ROOT = ROBOTIC_ROOT / "flash_chord"
+VIRTUOSO_ROOT = ROBOTIC_ROOT / "virtuoso"
 FLASH_CHORD_RUNNER = FLASH_CHORD_ROOT / "docker" / "run.sh"
 WORKFLOW_RUNNER = ROBOTIC_ROOT / "workflow" / "run.sh"
 CANONICAL_TOOLS = ROBOTIC_ROOT / "groot_finetune" / "tools"
@@ -98,6 +99,24 @@ def _uv_emr_env(config: E2EConfig) -> dict[str, str]:
         "EMR_ASSETS_DIR": str(cluster_root / "repos" / "EMR" / "assets"),
         "EMR_CACHE_DIR": str(cluster_root / "emr_cache"),
     }
+
+
+def _virtuoso_command(
+    config: E2EConfig,
+    argv: Iterable[str | Path],
+    *,
+    label: str,
+) -> Command:
+    gpu = str(config.runtime["gpu"])
+    return _command(
+        ("uv", "run", "python", *argv),
+        cwd=VIRTUOSO_ROOT,
+        label=label,
+        env={
+            "CUDA_VISIBLE_DEVICES": gpu,
+            "XLA_PYTHON_CLIENT_PREALLOCATE": "false",
+        },
+    )
 
 
 def _flash_chord_command(
@@ -232,6 +251,21 @@ def setup_stages(
                     description="provision the local FlashCHORD uv environment",
                 )
             )
+        elif config.rl_backend == "virtuoso":
+            stages.append(
+                Stage(
+                    "setup.virtuoso",
+                    (
+                        _command(
+                            ("uv", "sync", "--extra", "dev"),
+                            cwd=VIRTUOSO_ROOT,
+                            label="sync standalone Virtuoso uv environment",
+                        ),
+                    ),
+                    inputs=(config.input_path("mano_dir"),),
+                    description="provision the standalone Virtuoso uv environment",
+                )
+            )
         return stages
 
     reconstruction_host = Stage(
@@ -333,6 +367,21 @@ def setup_stages(
                 description="build the FlashCHORD Newton/Warp RL image",
             )
         )
+    elif config.rl_backend == "virtuoso":
+        stages.append(
+            Stage(
+                "setup.virtuoso",
+                (
+                    _command(
+                        ("uv", "sync", "--extra", "dev"),
+                        cwd=VIRTUOSO_ROOT,
+                        label="sync standalone Virtuoso uv environment",
+                    ),
+                ),
+                inputs=(config.input_path("mano_dir"),),
+                description="provision the standalone Virtuoso uv environment",
+            )
+        )
     return stages
 
 
@@ -399,6 +448,20 @@ def doctor_stages(config: E2EConfig) -> list[Stage]:
                     label="verify FlashCHORD uv environment",
                 )
             )
+        elif config.rl_backend == "virtuoso":
+            checks.append(
+                _command(
+                    (
+                        "uv",
+                        "run",
+                        "python",
+                        "-c",
+                        "import virtuoso, newton, warp, jax; print('Virtuoso uv OK')",
+                    ),
+                    cwd=VIRTUOSO_ROOT,
+                    label="verify standalone Virtuoso uv environment",
+                )
+            )
         if config.has_input("isaac_groot_dir"):
             checks.append(
                 _command(
@@ -455,6 +518,20 @@ def doctor_stages(config: E2EConfig) -> list[Stage]:
                 ),
                 cwd=REPO_ROOT,
                 label="verify the FlashCHORD Docker image",
+            )
+        )
+    elif config.rl_backend == "virtuoso":
+        docker_checks.append(
+            _command(
+                (
+                    "uv",
+                    "run",
+                    "python",
+                    "-c",
+                    "import virtuoso, newton, warp, jax; print('Virtuoso uv OK')",
+                ),
+                cwd=VIRTUOSO_ROOT,
+                label="verify standalone Virtuoso uv environment",
             )
         )
     if config.has_input("isaac_groot_dir"):
@@ -845,6 +922,34 @@ def simulate_stages(
         robot_name = "sharpa_wave" if name == "floating" else "vega_sharpa"
         motion_rel = _motion_partition_relative(config.workflow, robot_name)
         motion_host = _motion_partition_host(config, robot_name)
+        if backend == "virtuoso":
+            if name != "vega":
+                raise ValueError("virtuoso requires --embodiment vega")
+            smoke_code = (
+                "import numpy as np; "
+                "from virtuoso.schema import SimConfig; "
+                "from virtuoso.sim.mujoco_warp import MuJoCoWarpBackend; "
+                "from virtuoso.tasks import load_motion_v1_task; "
+                f"t = load_motion_v1_task({str(motion_host)!r}, fps=20, contract_path={str(config.host_path('embodiment_contract'))!r}); "
+                "sim = MuJoCoWarpBackend(t, SimConfig(device='cuda:0', num_envs=1)); "
+                "s, _ = sim.reset(first=True); "
+                "sim.step(np.zeros_like(s.q)); sim.step(np.zeros_like(s.q)); sim.close(); print('Virtuoso sim OK')"
+            )
+            command = _virtuoso_command(
+                config,
+                ("-c", smoke_code),
+                label=f"run the {name} standalone Virtuoso MuJoCo-Warp smoke",
+            )
+            stages.append(
+                Stage(
+                    f"simulate.{name}",
+                    (command,),
+                    inputs=(motion_host,),
+                    description=f"verify the {name} standalone Virtuoso MuJoCo-Warp scene builds and steps",
+                )
+            )
+            continue
+
         if backend == "flash_chord":
             parquet_path = (
                 motion_host
@@ -931,8 +1036,8 @@ def train_expert_stages(
 ) -> list[Stage]:
     """Build source-expert training stages for the selected embodiment."""
     backend = rl_backend or config.rl_backend
-    if algo == "virtuoso" and (backend != "flash_chord" or embodiment != "vega"):
-        raise ValueError("virtuoso requires --rl-backend flash_chord --embodiment vega")
+    if backend == "virtuoso" and embodiment != "vega":
+        raise ValueError("virtuoso requires --embodiment vega")
     stages: list[Stage] = []
     for name in _embodiments(embodiment):
         robot_name = "sharpa_wave" if name == "floating" else "vega_sharpa"
@@ -940,6 +1045,42 @@ def train_expert_stages(
         motion_host = _motion_partition_host(config, robot_name)
         output_host = config.run_root / "train_expert" / name
         output_container = config.container_path("run_root") / "train_expert" / name
+
+        if backend == "virtuoso":
+            output_host = output_host / "virtuoso"
+            argv: list[str | Path] = [
+                "scripts/train.py",
+                "--parquet",
+                motion_host,
+                "--output-dir",
+                output_host,
+                "--contract",
+                config.host_path("embodiment_contract"),
+                "--num-envs",
+                str(num_envs),
+                "--iterations",
+                str(max_iterations),
+                "--device",
+                "cuda:0",
+            ]
+            static_mesh = config.host_path("bundle") / "scene_collision_mesh.obj"
+            if static_mesh.is_file():
+                argv.extend(("--static-scene-mesh", static_mesh))
+            command = _virtuoso_command(
+                config,
+                argv,
+                label=f"train the {name} source expert with standalone Virtuoso",
+            )
+            stages.append(
+                Stage(
+                    f"train-expert.{name}",
+                    (command,),
+                    inputs=(motion_host,),
+                    outputs=(output_host,),
+                    description=f"train the {name} standalone Virtuoso world-model policy",
+                )
+            )
+            continue
 
         if backend == "flash_chord":
             use_uv = config.runtime_backend == "uv"
@@ -957,12 +1098,6 @@ def train_expert_stages(
                 script = "scripts/train_rl.py"
                 experiment = "sharpa_ppo"
                 budget_override = f"training.max_iterations={max_iterations}"
-            elif algo == "virtuoso":
-                script = "scripts/train_virtuoso.py"
-                experiment = "dexmate_sharpa_virtuoso"
-                budget_override = f"training.iterations={max_iterations}"
-                output_host = output_host / "virtuoso"
-                output_runtime = output_runtime / "virtuoso"
             elif algo == "flash_sac":
                 script = "scripts/train_flash_sac.py"
                 experiment = (
@@ -1088,11 +1223,48 @@ def _rollout_command(
     config: E2EConfig,
     *,
     output: Path,
+    host_output: Path | None = None,
     num_envs: int,
     seed: int,
     label: str,
 ) -> Command:
     workflow = config.workflow
+    if config.has_input("rl_checkpoint") and config.input_path("rl_checkpoint").suffix == ".safetensors":
+        motion_host = _motion_partition_host(config, "vega_sharpa")
+        export_dir = host_output if host_output is not None else output
+        argv: list[str | Path] = [
+            "scripts/export_rollouts.py",
+            "--parquet",
+            motion_host,
+            "--checkpoint",
+            config.input_path("rl_checkpoint"),
+            "--contract",
+            config.host_path("embodiment_contract"),
+            "--export-dir",
+            export_dir,
+            "--num-envs",
+            str(min(num_envs, 32)),
+            "--num-episodes",
+            str(num_envs),
+            "--max-steps",
+            str(workflow["collection_max_steps"]),
+            "--seed",
+            str(seed),
+            "--reset-arm-noise-rad",
+            str(workflow["reset_arm_noise_rad"]),
+            "--reset-finger-noise-rad",
+            str(workflow["reset_finger_noise_rad"]),
+            "--reset-object-xy-noise-m",
+            str(workflow["reset_object_xy_noise_m"]),
+            "--reset-object-yaw-noise-rad",
+            str(workflow["reset_object_yaw_noise_rad"]),
+            "--replace-export",
+        ]
+        static_mesh = config.host_path("bundle") / "scene_collision_mesh.obj"
+        if static_mesh.is_file():
+            argv.extend(("--static-scene-mesh", static_mesh))
+        return _virtuoso_command(config, argv, label=label)
+
     motion_rel = _motion_partition_relative(workflow, "vega_sharpa")
     return _container_command(
         config,
@@ -1144,6 +1316,7 @@ def pilot_collection_stage(config: E2EConfig) -> Stage:
             _rollout_command(
                 config,
                 output=pilot_container,
+                host_output=pilot_host,
                 num_envs=attempts,
                 seed=41,
                 label="measure source-policy success on a camera-free pilot",
@@ -1229,6 +1402,7 @@ def collect_stages(
     rollout_command = _rollout_command(
         config,
         output=source_container,
+        host_output=source_host,
         num_envs=collection_envs,
         seed=42,
         label="collect camera-free source rollouts",

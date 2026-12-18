@@ -1686,8 +1686,7 @@ Path(args.save_plot_path).write_bytes(b'plot')
             "train-expert",
             "--config", str(config.path),
             "--dry-run",
-            "--rl-backend", "flash_chord",
-            "--algo", "virtuoso",
+            "--rl-backend", "virtuoso",
             "--embodiment", "vega",
         ]
         with mock.patch.object(cli.Runner, "run_many", return_value=[]) as run_many:
@@ -1695,27 +1694,52 @@ Path(args.save_plot_path).write_bytes(b'plot')
         self.assertEqual(result, 0)
         stage = run_many.call_args.args[0][0]
         command = stage.commands[0].argv
-        self.assertIn("scripts/train_virtuoso.py", command)
-        self.assertIn("experiment=dexmate_sharpa_virtuoso", command)
-        self.assertIn("training.iterations=256", command)
-        self.assertIn("scene.world_count=32", command)
+        self.assertEqual(stage.commands[0].cwd, config_module.REPO_ROOT / "robotic_grounding/virtuoso")
+        self.assertIn("scripts/train.py", command)
+        self.assertIn("--iterations", command)
+        self.assertEqual(command[command.index("--iterations") + 1], "256")
+        self.assertEqual(command[command.index("--num-envs") + 1], "32")
         self.assertEqual(stage.outputs[0], config.run_root / "train_expert/vega/virtuoso")
         with mock.patch.object(cli.Runner, "run_many", return_value=[]) as run_many:
             result = cli.main([*command_args, "--max-iterations", "64", "--num-envs", "1"])
         self.assertEqual(result, 0)
         command = run_many.call_args.args[0][0].commands[0].argv
-        self.assertIn("training.iterations=64", command)
-        self.assertIn("scene.world_count=1", command)
+        self.assertEqual(command[command.index("--iterations") + 1], "64")
+        self.assertEqual(command[command.index("--num-envs") + 1], "1")
+
+        # Optional Stage 1 static collision mesh is forwarded automatically when present.
+        static_mesh = config.host_path("bundle") / "scene_collision_mesh.obj"
+        static_mesh.parent.mkdir(parents=True, exist_ok=True)
+        static_mesh.write_text("v 0 0 0\nv 1 0 0\nv 0 1 0\nf 1 2 3\n", encoding="utf-8")
+        with mock.patch.object(cli.Runner, "run_many", return_value=[]) as run_many:
+            result = cli.main(command_args)
+        self.assertEqual(result, 0)
+        command = run_many.call_args.args[0][0].commands[0].argv
+        self.assertIn("--static-scene-mesh", command)
+        self.assertIn(str(static_mesh), command)
+
+        # Stage 4 pilot collection routes .safetensors checkpoints directly to standalone Virtuoso exporter.
+        ckpt = config.run_root / "train_expert/vega/virtuoso/virtuoso_policy_8192.safetensors"
+        ckpt.parent.mkdir(parents=True, exist_ok=True)
+        ckpt.write_bytes(b"stub")
+        virtuoso_collect_config = update_stage_config(
+            config, "collect", {"rl_checkpoint": ckpt}, inputs={"rl_checkpoint": ckpt}
+        )
+        pilot = pilot_collection_stage(virtuoso_collect_config)
+        pilot_cmd = pilot.commands[0]
+        self.assertEqual(pilot_cmd.cwd, config_module.REPO_ROOT / "robotic_grounding/virtuoso")
+        self.assertIn("scripts/export_rollouts.py", pilot_cmd.argv)
+        self.assertIn(str(ckpt), pilot_cmd.argv)
 
         error = io.StringIO()
         with redirect_stderr(error):
             result = cli.main([*command_args, "--max-iterations", "32"])
         self.assertEqual(result, 2)
         self.assertIn("warmup", error.getvalue())
-        for backend, embodiment in (("isaac_lab", "vega"), ("flash_chord", "both")):
+        for embodiment in ("floating", "both"):
             with self.assertRaisesRegex(ValueError, "virtuoso requires"):
                 train_expert_stages(
-                    config, embodiment, rl_backend=backend, algo="virtuoso", max_iterations=256, num_envs=16
+                    config, embodiment, rl_backend="virtuoso", max_iterations=256, num_envs=16
                 )
 
     def test_train_expert_defaults_to_the_documented_vega_smoke(self) -> None:

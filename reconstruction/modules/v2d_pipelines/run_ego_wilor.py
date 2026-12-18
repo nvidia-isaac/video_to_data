@@ -770,7 +770,7 @@ def _pad_bbox(
 def run_ego_wilor(
     video_path: str,
     output_dir: str,
-    sam2_weights: str,
+    sam2_weights: str = "data/weights/sam3",
     segmentation_backend: str = "sam3",
     sam3_weights: str = "data/weights/sam3",
     wilor_weights: str = "data/weights/wilor",
@@ -1096,7 +1096,7 @@ def run_ego_wilor(
         print(f"  object_mesh     : {object_mesh_path}")
     print(f"  run_slam        : {run_slam}")
     print(f"  min_iou         : {min_iou}")
-    print(f"  run_static_scene: {run_static_scene}")
+    print(f"  run_static_scene: {run_static_scene} ({gw_rasterizer}, {gw_iterations} iters)")
     print(f"  egomatrix       : {egomatrix}")
     print(f"{'='*60}\n")
 

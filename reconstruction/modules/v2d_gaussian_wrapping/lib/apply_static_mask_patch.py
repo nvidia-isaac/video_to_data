@@ -110,6 +110,119 @@ def patch_train_py(train_py: Path) -> bool:
     return True
 
 
+def patch_simple_knn_cfloat(simple_knn_cu: Path) -> bool:
+    """Ensure ``#include <cfloat>`` is present for ``FLT_MAX`` under CUDA 12.8 / GCC 13+."""
+    if not simple_knn_cu.is_file():
+        return False
+    raw = simple_knn_cu.read_bytes()
+    newline = "\r\n" if b"\r\n" in raw else "\n"
+    text = raw.decode("utf-8").replace("\r\n", "\n")
+    if "#include <cfloat>" in text or "#include <float.h>" in text:
+        return False
+    anchor = '#include "simple_knn.h"'
+    if anchor not in text:
+        return False
+    text = text.replace(anchor, anchor + "\n#include <cfloat>", 1)
+    simple_knn_cu.write_bytes(text.replace("\n", newline).encode("utf-8"))
+    return True
+
+
+def patch_rasterizer_cstdint(header_path: Path) -> bool:
+    """Ensure ``#include <cstdint>`` is present for ``uint32_t``/``std::uintptr_t`` under GCC 13+."""
+    if not header_path.is_file():
+        return False
+    raw = header_path.read_bytes()
+    newline = "\r\n" if b"\r\n" in raw else "\n"
+    text = raw.decode("utf-8").replace("\r\n", "\n")
+    if "#include <cstdint>" in text or "#include <stdint.h>" in text:
+        return False
+    anchor = "#pragma once"
+    if anchor not in text:
+        return False
+    text = text.replace(anchor, anchor + "\n#include <cstdint>", 1)
+    header_path.write_bytes(text.replace("\n", newline).encode("utf-8"))
+    return True
+
+
+def patch_sof_dataclasses(sof_init_py: Path) -> bool:
+    """Fix Python 3.11+ mutable dataclass defaults in ``diff_gaussian_rasterization_sof``."""
+    if not sof_init_py.is_file():
+        return False
+    raw = sof_init_py.read_bytes()
+    newline = "\r\n" if b"\r\n" in raw else "\n"
+    text = raw.decode("utf-8").replace("\r\n", "\n")
+    changed = False
+    if "from dataclasses import dataclass, asdict\n" in text:
+        text = text.replace(
+            "from dataclasses import dataclass, asdict\n",
+            "from dataclasses import dataclass, asdict, field\n",
+            1,
+        )
+        changed = True
+    for cls_name in ("SortQueueSizes", "SortSettings", "CullingSettings", "MeshingSettings"):
+        old = f"= {cls_name}()"
+        new = f"= field(default_factory={cls_name})"
+        if old in text:
+            text = text.replace(old, new)
+            changed = True
+    if changed:
+        sof_init_py.write_bytes(text.replace("\n", newline).encode("utf-8"))
+    return changed
+
+
+def patch_tetra_find_torch_abi(find_torch_cmake: Path) -> bool:
+    """Detect ``torch._C._GLIBCXX_USE_CXX11_ABI`` dynamically in ``tetra_triangulation/cmake/FindTorch.cmake``."""
+    if not find_torch_cmake.is_file():
+        return False
+    raw = find_torch_cmake.read_bytes()
+    newline = "\r\n" if b"\r\n" in raw else "\n"
+    text = raw.decode("utf-8").replace("\r\n", "\n")
+    old = 'string(APPEND CMAKE_CXX_FLAGS " -Wno-deprecated-declarations -D_GLIBCXX_USE_CXX11_ABI=0")'
+    if old not in text:
+        return False
+    new = (
+        'execute_process(COMMAND "${PYTHON_EXECUTABLE}" -c '
+        '"import torch; print(int(torch._C._GLIBCXX_USE_CXX11_ABI),end=\'\')" '
+        "OUTPUT_VARIABLE TORCH_CXX11_ABI)\n"
+        'string(APPEND CMAKE_CXX_FLAGS " -Wno-deprecated-declarations -D_GLIBCXX_USE_CXX11_ABI=${TORCH_CXX11_ABI}")'
+    )
+    text = text.replace(old, new, 1)
+    find_torch_cmake.write_bytes(text.replace("\n", newline).encode("utf-8"))
+    return True
+
+
+def patch_mesh_rasterizer_cuda(mesh_py: Path) -> bool:
+    """Default ``MeshRasterizer`` to ``nvdiffrast`` CUDA context on headless GPU nodes.
+
+    ``nvdiffrast.torch.RasterizeGLContext()`` aborts with ``eglInitialize() failed``
+    on headless compute servers without NVIDIA EGL vendor ICDs. Using
+    ``RasterizeCudaContext()`` by default avoids EGL dependencies while allowing
+    opt-in OpenGL via ``V2D_GW_NVDIFFRAST_BACKEND=opengl``.
+    """
+    if not mesh_py.is_file():
+        return False
+    raw = mesh_py.read_bytes()
+    newline = "\r\n" if b"\r\n" in raw else "\n"
+    text = raw.decode("utf-8").replace("\r\n", "\n")
+    if "V2D_GW_NVDIFFRAST_BACKEND" in text:
+        return False
+    old = """        if use_opengl:
+            self.gl_context = dr.RasterizeGLContext()
+        else:
+            self.gl_context = dr.RasterizeCudaContext()"""
+    if old not in text:
+        return False
+    new = """        import os as _os
+        _use_gl = use_opengl and _os.environ.get("V2D_GW_NVDIFFRAST_BACKEND", "cuda").lower() == "opengl"
+        if _use_gl:
+            self.gl_context = dr.RasterizeGLContext()
+        else:
+            self.gl_context = dr.RasterizeCudaContext()"""
+    text = text.replace(old, new, 1)
+    mesh_py.write_bytes(text.replace("\n", newline).encode("utf-8"))
+    return True
+
+
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
@@ -123,6 +236,45 @@ def main() -> None:
     changed = patch_train_py(train_py)
     status = "patched" if changed else "already patched"
     print(f"[v2d_gaussian_wrapping] {train_py}: {status}")
+    simple_knn_cu = args.root / "submodules" / "simple-knn" / "simple_knn.cu"
+    if simple_knn_cu.is_file():
+        knn_changed = patch_simple_knn_cfloat(simple_knn_cu)
+        knn_status = "patched (<cfloat>)" if knn_changed else "already patched"
+        print(f"[v2d_gaussian_wrapping] {simple_knn_cu}: {knn_status}")
+    for sub in (
+        "diff-gaussian-rasterization",
+        "diff-gaussian-rasterization_ours",
+        "diff-gaussian-rasterization_ms",
+        "diff-gaussian-rasterization_sof",
+    ):
+        hdr = args.root / "submodules" / sub / "cuda_rasterizer" / "rasterizer_impl.h"
+        if hdr.is_file():
+            hdr_changed = patch_rasterizer_cstdint(hdr)
+            hdr_status = "patched (<cstdint>)" if hdr_changed else "already patched"
+            print(f"[v2d_gaussian_wrapping] {hdr}: {hdr_status}")
+    sof_init = (
+        args.root
+        / "submodules"
+        / "diff-gaussian-rasterization_sof"
+        / "diff_gaussian_rasterization_sof"
+        / "__init__.py"
+    )
+    if sof_init.is_file():
+        sof_changed = patch_sof_dataclasses(sof_init)
+        sof_status = "patched (default_factory)" if sof_changed else "already patched"
+        print(f"[v2d_gaussian_wrapping] {sof_init}: {sof_status}")
+    find_torch_cmake = (
+        args.root / "submodules" / "tetra_triangulation" / "cmake" / "FindTorch.cmake"
+    )
+    if find_torch_cmake.is_file():
+        abi_changed = patch_tetra_find_torch_abi(find_torch_cmake)
+        abi_status = "patched (CXX11 ABI)" if abi_changed else "already patched"
+        print(f"[v2d_gaussian_wrapping] {find_torch_cmake}: {abi_status}")
+    mesh_py = args.root / "gaussian_wrapping" / "scene" / "mesh.py"
+    if mesh_py.is_file():
+        mesh_changed = patch_mesh_rasterizer_cuda(mesh_py)
+        mesh_status = "patched (CUDA nvdiffrast default)" if mesh_changed else "already patched"
+        print(f"[v2d_gaussian_wrapping] {mesh_py}: {mesh_status}")
 
 
 if __name__ == "__main__":

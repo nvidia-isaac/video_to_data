@@ -562,22 +562,26 @@ def reconstruct_static_scene(
             "Primal Adaptive Meshing (--use_pam) requires --rasterizer ours in Gaussian Wrapping."
         )
 
-    # Step 1: Train oriented Gaussians.
+    # Step 1: Train oriented Gaussians (resume cleanly if target checkpoint exists).
     t_train_start = time.monotonic()
-    train_cmd = build_train_command(
-        gw_root,
-        colmap_dir=active_colmap_dir,
-        model_dir=model_dir,
-        rasterizer=rasterizer,
-        iterations=iterations,
-        resolution=resolution,
-        max_gaussians=max_gaussians,
-        exposure_compensation=exposure_compensation,
-        white_background=white_background,
-        data_device=data_device,
-        static_masks_dir=static_masks_dir,
-    )
-    _run_subprocess(train_cmd, cwd=gw_pkg_dir)
+    trained_gaussians = model_dir / "point_cloud" / f"iteration_{int(iterations)}" / "point_cloud.ply"
+    if trained_gaussians.is_file() and trained_gaussians.stat().st_size > 0:
+        print(f"[v2d_gaussian_wrapping] Reusing existing checkpoint: {trained_gaussians}", flush=True)
+    else:
+        train_cmd = build_train_command(
+            gw_root,
+            colmap_dir=active_colmap_dir,
+            model_dir=model_dir,
+            rasterizer=rasterizer,
+            iterations=iterations,
+            resolution=resolution,
+            max_gaussians=max_gaussians,
+            exposure_compensation=exposure_compensation,
+            white_background=white_background,
+            data_device=data_device,
+            static_masks_dir=static_masks_dir,
+        )
+        _run_subprocess(train_cmd, cwd=gw_pkg_dir)
     t_train = time.monotonic() - t_train_start
 
     # Step 2: Pivot-based marching tetrahedra mesh extraction.

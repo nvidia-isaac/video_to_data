@@ -286,7 +286,10 @@ build_v2d_vipe4d() {
   local PY="$ENVS/v2d_vipe4d/bin/python"
   uv_install_torch "$PY" "torch==2.7.0+cu128" "torchvision==0.22.0+cu128"
   uv_install_pkgs "$PY" setuptools wheel ninja modelscope
+  # Upstream nv-tlabs/vipe pins an expired gtsam-develop nightly wheel; relax to latest available.
+  sed -i 's/"gtsam-develop==[^"]*"/"gtsam-develop"/g' "$REPOS/vipe/pyproject.toml"
   USE_SYSTEM_EIGEN=1 uv pip install --python "$PY" \
+    --prerelease=allow \
     --index-url "$PYPI_INDEX" \
     --extra-index-url "$PT_INDEX" \
     --extra-index-url "https://pypi.org/simple" \
@@ -303,7 +306,7 @@ build_v2d_vipe4d() {
   "LD_LIBRARY_PATH": "$TC/targets/x86_64-linux/lib:$TC/lib"
 }
 EOF
-  PI4_ROOT="$REPOS/Pi4" PI4_PYTHON="$PI4_PY" "$PY" -c "import vipe, vipe_ext; from vipe.pipeline.vipe4d import ViPE4DPipeline; from v2d.vipe4d.lib import video_to_slam; print('v2d_vipe4d OK')"
+  PI4_ROOT="$REPOS/Pi4" PI4_PYTHON="$PI4_PY" "$PY" -c "import torch, vipe, vipe_ext; from vipe.pipeline.vipe4d import ViPE4DPipeline; from v2d.vipe4d.lib import video_to_slam; print('v2d_vipe4d OK')"
 }
 
 build_v2d_genia() {
@@ -554,6 +557,26 @@ build_v2d_gaussian_wrapping() {
   git -C "$REPOS/GaussianWrapping" checkout --detach 11e3b6fb5ca6f0a54e2b5587a09693488f3655af
   git -C "$REPOS/GaussianWrapping" submodule update --init --depth 1 \
     submodules/nvdiffrast submodules/Geometry-Grounded-Gaussian-Splatting
+  if ! grep -q '<cfloat>' "$REPOS/GaussianWrapping/submodules/simple-knn/simple_knn.cu"; then
+    sed -i 's|#include "simple_knn.h"|#include "simple_knn.h"\n#include <cfloat>|' \
+      "$REPOS/GaussianWrapping/submodules/simple-knn/simple_knn.cu"
+  fi
+  for sub in diff-gaussian-rasterization diff-gaussian-rasterization_ours diff-gaussian-rasterization_ms diff-gaussian-rasterization_sof; do
+    local hdr="$REPOS/GaussianWrapping/submodules/${sub}/cuda_rasterizer/rasterizer_impl.h"
+    if [ -f "$hdr" ] && ! grep -q '<cstdint>' "$hdr"; then
+      sed -i 's|#pragma once|#pragma once\n#include <cstdint>|' "$hdr"
+    fi
+  done
+  local sof_init="$REPOS/GaussianWrapping/submodules/diff-gaussian-rasterization_sof/diff_gaussian_rasterization_sof/__init__.py"
+  if [ -f "$sof_init" ] && grep -q '= SortQueueSizes()' "$sof_init"; then
+    sed -i \
+      -e 's|from dataclasses import dataclass, asdict\r\?$|from dataclasses import dataclass, asdict, field|' \
+      -e 's|= SortQueueSizes()|= field(default_factory=SortQueueSizes)|g' \
+      -e 's|= SortSettings()|= field(default_factory=SortSettings)|g' \
+      -e 's|= CullingSettings()|= field(default_factory=CullingSettings)|g' \
+      -e 's|= MeshingSettings()|= field(default_factory=MeshingSettings)|g' \
+      "$sof_init"
+  fi
 
   uv venv --python 3.11 --seed "$ENVS/v2d_gaussian_wrapping" --allow-existing
   local PY="$ENVS/v2d_gaussian_wrapping/bin/python"
@@ -563,19 +586,24 @@ build_v2d_gaussian_wrapping() {
     "numpy>=1.26,<2" "scipy>=1.13,<2" Pillow \
     "open3d==0.19.0" "trimesh>=4.6,<5" "scikit-image>=0.24" \
     opencv-python-headless "plyfile>=1.1" "tqdm>=4.67" \
-    einops scikit-learn dacite PyYAML torch_geometric
+    matplotlib einops scikit-learn dacite PyYAML torch_geometric
   uv pip install --python "$PY" --no-build-isolation \
     "$REPOS/GaussianWrapping/submodules/diff-gaussian-rasterization_ours" \
     "$REPOS/GaussianWrapping/submodules/diff-gaussian-rasterization" \
+    "$REPOS/GaussianWrapping/submodules/diff-gaussian-rasterization_ms" \
+    "$REPOS/GaussianWrapping/submodules/diff-gaussian-rasterization_sof" \
     "$REPOS/GaussianWrapping/submodules/simple-knn" \
     "$REPOS/GaussianWrapping/submodules/fused-ssim" \
     "$REPOS/GaussianWrapping/submodules/nvdiffrast" \
     "$REPOS/GaussianWrapping/submodules/Geometry-Grounded-Gaussian-Splatting/submodules/warp-patch-ncc"
 
-  local TORCH_CMAKE_DIR
+  local TORCH_CMAKE_DIR TORCH_CXX11_ABI
   TORCH_CMAKE_DIR="$("$PY" -c 'import torch; print(torch.utils.cmake_prefix_path)')"
+  TORCH_CXX11_ABI="$("$PY" -c 'import torch; print(int(torch._C._GLIBCXX_USE_CXX11_ABI))')"
   (
     cd "$REPOS/GaussianWrapping/submodules/tetra_triangulation"
+    sed -i "s|-D_GLIBCXX_USE_CXX11_ABI=0|-D_GLIBCXX_USE_CXX11_ABI=${TORCH_CXX11_ABI}|" cmake/FindTorch.cmake
+    rm -rf CMakeCache.txt CMakeFiles
     cmake . \
       -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
       -DCMAKE_PREFIX_PATH="${TORCH_CMAKE_DIR};${TC}" \
@@ -604,7 +632,7 @@ build_v2d_gaussian_wrapping() {
   "PYOPENGL_PLATFORM": "egl"
 }
 EOF
-  GAUSSIAN_WRAPPING_ROOT="$REPOS/GaussianWrapping" "$PY" -c "import diff_gaussian_rasterization_ours, diff_gaussian_rasterization, simple_knn, fused_ssim, nvdiffrast, tetranerf; from v2d.gaussian_wrapping.lib import reconstruct_scene; print('v2d_gaussian_wrapping OK')"
+  GAUSSIAN_WRAPPING_ROOT="$REPOS/GaussianWrapping" "$PY" -c "import torch, matplotlib, diff_gaussian_rasterization_ours, diff_gaussian_rasterization, diff_gaussian_rasterization_ms, diff_gaussian_rasterization_sof, simple_knn, fused_ssim, nvdiffrast; from tetranerf.utils.extension import cpp; from v2d.gaussian_wrapping.lib import reconstruct_scene; print('v2d_gaussian_wrapping OK')"
 }
 
 ALL_MODULES=(

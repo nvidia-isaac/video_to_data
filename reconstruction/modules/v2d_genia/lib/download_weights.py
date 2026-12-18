@@ -98,9 +98,18 @@ def _fetch_lpips_and_dinov2(torch_home_dir: str) -> None:
         with warnings.catch_warnings():
             warnings.simplefilter("ignore")
             lpips.LPIPS(net="vgg", verbose=False)
-        print("Pre-warmed LPIPS VGG weights.")
+            lpips.LPIPS(net="alex", verbose=False)
+        print("Pre-warmed LPIPS VGG/AlexNet weights.")
     except Exception as exc:
-        print(f"Warning: could not pre-warm LPIPS VGG weights ({exc})")
+        print(f"Warning: could not pre-warm LPIPS weights ({exc})")
+
+    try:
+        from torchvision.models import AlexNet_Weights, alexnet
+
+        alexnet(weights=AlexNet_Weights.DEFAULT)
+        print("Pre-warmed torchvision AlexNet weights.")
+    except Exception as exc:
+        print(f"Warning: could not pre-warm torchvision AlexNet weights ({exc})")
 
 
 def download_weights(

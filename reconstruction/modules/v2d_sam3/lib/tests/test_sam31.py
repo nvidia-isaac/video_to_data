@@ -352,12 +352,76 @@ def test_pcs_prompt_passes_is_last_batch_true_to_flush_multiplex_hotstart():
     assert prop_calls == [
         {
             "session_id": "s1",
-            "propagation_direction": "both",
+            "propagation_direction": "forward",
             "start_frame_idx": 0,
             "output_prob_thresh": 0.5,
             "is_last_batch": True,
         }
     ]
+
+
+def test_pcs_prompt_splits_forward_and_backward_sessions_for_nonzero_ref_frame():
+    stubs, _Prompt, _, _ = _make_video_to_masks_stubs()
+    vtm = _load_module("test_sam3_pcs_bidir", SAM3_LIB_DIR / "video_to_masks.py", stubs)
+
+    session_counter = 0
+    prop_calls: list[dict] = []
+    closed: list[str] = []
+
+    class FakePredictor:
+        def start_session(self, resource_path):
+            nonlocal session_counter
+            session_counter += 1
+            return {"session_id": f"s{session_counter}"}
+
+        def add_prompt(self, *, session_id, frame_idx, text=None, output_prob_thresh=0.5, **_kw):
+            return {
+                "frame_index": frame_idx,
+                "outputs": {
+                    "out_obj_ids": np.array([7]),
+                    "out_binary_masks": np.ones((1, 4, 4), dtype=bool),
+                    "out_probs": np.array([0.92]),
+                },
+            }
+
+        def propagate_in_video(self, *, session_id, propagation_direction="both", start_frame_idx=None, output_prob_thresh=0.5, **kwargs):
+            prop_calls.append(
+                {
+                    "session_id": session_id,
+                    "propagation_direction": propagation_direction,
+                    "start_frame_idx": start_frame_idx,
+                    "output_prob_thresh": output_prob_thresh,
+                    **kwargs,
+                }
+            )
+            fidx = 6 if propagation_direction == "forward" else 4
+            yield {
+                "frame_index": fidx,
+                "outputs": {
+                    "out_obj_ids": np.array([7]),
+                    "out_binary_masks": np.ones((1, 4, 4), dtype=bool),
+                },
+            }
+
+        def close_session(self, session_id):
+            closed.append(session_id)
+            return {"is_success": True}
+
+    prompt = _Prompt(frame_index=5, object_id=1, text="white bowl")
+    frames = vtm._run_pcs_prompt(
+        predictor=FakePredictor(),
+        resource="clip.mp4",
+        prompt=prompt,
+        kind="text",
+        width=4,
+        height=4,
+        output_prob_thresh=0.5,
+    )
+
+    assert set(frames.keys()) == {4, 5, 6}
+    assert [c["propagation_direction"] for c in prop_calls] == ["forward", "backward"]
+    assert [c["session_id"] for c in prop_calls] == ["s1", "s2"]
+    assert closed == ["s1", "s2"]
 
 
 def test_container_uv_alias_routes_v2d_sam2_to_v2d_sam3(tmp_path: Path, monkeypatch):

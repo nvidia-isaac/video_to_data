@@ -266,6 +266,51 @@ def test_static_mask_patch_applies_and_is_idempotent(tmp_path, newline):
     assert train_py.read_bytes() == patched_bytes
 
 
+def test_build_and_runtime_compat_patches_are_idempotent(tmp_path):
+    # SOF Python 3.11+ mutable dataclass default patch (CRLF)
+    sof_init = tmp_path / "sof_init.py"
+    sof_init.write_bytes(
+        (
+            "from dataclasses import dataclass, asdict\r\n"
+            "@dataclass\r\nclass SortSettings:\r\n"
+            "    queue_sizes : SortQueueSizes = SortQueueSizes()\r\n"
+            "@dataclass\r\nclass ExtendedSettings:\r\n"
+            "    sort_settings : SortSettings = SortSettings()\r\n"
+            "    culling_settings : CullingSettings = CullingSettings()\r\n"
+            "    meshing_settings : MeshingSettings = MeshingSettings()\r\n"
+        ).encode("utf-8")
+    )
+    assert apply_static_mask_patch.patch_sof_dataclasses(sof_init) is True
+    assert apply_static_mask_patch.patch_sof_dataclasses(sof_init) is False
+    sof_text = sof_init.read_text(encoding="utf-8")
+    assert "from dataclasses import dataclass, asdict, field" in sof_text
+    assert "= field(default_factory=SortQueueSizes)" in sof_text
+    assert "= field(default_factory=MeshingSettings)" in sof_text
+
+    # tetra_triangulation FindTorch.cmake CXX11 ABI patch
+    find_torch = tmp_path / "FindTorch.cmake"
+    find_torch.write_text(
+        'string(APPEND CMAKE_CXX_FLAGS " -Wno-deprecated-declarations -D_GLIBCXX_USE_CXX11_ABI=0")\n',
+        encoding="utf-8",
+    )
+    assert apply_static_mask_patch.patch_tetra_find_torch_abi(find_torch) is True
+    assert apply_static_mask_patch.patch_tetra_find_torch_abi(find_torch) is False
+    assert "TORCH_CXX11_ABI" in find_torch.read_text(encoding="utf-8")
+
+    # scene/mesh.py headless nvdiffrast CUDA default patch
+    mesh_py = tmp_path / "mesh.py"
+    mesh_py.write_text(
+        "        if use_opengl:\n"
+        "            self.gl_context = dr.RasterizeGLContext()\n"
+        "        else:\n"
+        "            self.gl_context = dr.RasterizeCudaContext()\n",
+        encoding="utf-8",
+    )
+    assert apply_static_mask_patch.patch_mesh_rasterizer_cuda(mesh_py) is True
+    assert apply_static_mask_patch.patch_mesh_rasterizer_cuda(mesh_py) is False
+    assert "V2D_GW_NVDIFFRAST_BACKEND" in mesh_py.read_text(encoding="utf-8")
+
+
 def test_command_builders_and_mesh_naming(tmp_path):
     gw_root = tmp_path / "GaussianWrapping"
     train_py = gw_root / "gaussian_wrapping" / "train.py"
