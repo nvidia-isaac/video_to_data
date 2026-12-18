@@ -31,27 +31,25 @@
         │
         ▼
 [Stage 1: 单目第一视角 4D 重建 (reconstruction/)]
-  AnyCalib (去畸变) ─► Depth Pro 2-L (时序一致深度+内参) ─► ViPE4D + Pi4 (动态 SLAM + 静态像素尺度对齐)
-        │                                          │
-        ├─► SAM 3.1 (Object Multiplex 文本 PCS / 点与掩码 PVS 视频分割) ◄──┘
-        ├─► GenIA (多视角测试时输入对齐目标物体 Mesh + 3DGS，静态+Two-Pass 动态视角融合) ─► FoundationPose (TRT 6-DoF 追踪 + EKF)
-        ├─► ViDiHand2 (视频扩散 3D 手部追踪，主线默认)
-        ├─► GeoCalib (重力对齐，同步旋转静态场景 Mesh 与高斯)
-        ├─► gsplat 1.4.0 (2DGS 手/物/相机联合位姿精修)
-        └─► Gaussian Wrapping (diego1401/GaussianWrapping 静态场景表面 Mesh + 碰撞网格 + 定向高斯，支持动态手/物掩码排除与可选 PAM)
-        │  产出: result[_slam][_gravity_aligned]/ {result.npz, mesh.obj, [scene_mesh.ply, scene_mesh.obj, scene_gaussians.ply, scene_collision_mesh.obj], ...}
+  AnyCalib → Depth Pro 2-L → ViDiHand2 原始 MANO + SAM 3.1 手和物体掩码
+        ├─► EgoMatrix 尺度标定 → 校正深度 → ViPE4D + Pi4 相机轨迹
+        ├─► GenIA 两轮物体建模或外部 Mesh → FoundationPose + EKF 追踪
+        ├─► EgoMatrix 手物交互重建 → 源视图对齐、接触时段、支撑面、多起点搜索、手指精修
+        ├─► 可选 Gaussian Wrapping 静态场景 → GeoCalib 重力对齐 → Three.js 接触预览
+        │  产出 result[_slam][_gravity_aligned]/ 下的 result.npz、contacts.npz、mesh.obj、manifest.json 和可选场景资产
         ▼
 [Stage 2: 资产转换与机器人 Retargeting (v2d_task_library_loader + robotic_grounding/)]
-  MANO FK 加载 (支持镜像 MANO_RIGHT fallback) ─► 目标物体 URDF 生成 ─► EMR 运动重定向 (InteractionMesh / DexterousTeleop / Locomotion + frax/ElastiQP CPU float64)
+  MANO FK + 稳定接触点 → 物体 URDF → EMR 关键点重定向 → Vega 双臂 IK + 逐手接触复核
         │  产出: processed parquet + object URDF
         ▼
 [Stage 3: 物理仿真与大规模 RL 训练]
-  ├─ Isaac Lab 3.0.0 (Isaac Sim 6.2 / USD / PhysX) + RSL-RL 5.5.1 PPO
+  ├─ Isaac Lab 3.0.0 (Isaac Sim 6.2 / USD / PhysX) + RSL-RL 5.5.1 PPO，Vega 按参考接触跟踪并惩罚关节功率
   └─ FlashCHORD (Newton 1.2.0 + MuJoCo-Warp 3.8.1 + JAX 0.10.2) + PPO / FlashSAC
         │  产出: Expert 策略 (RSL-RL .pt / ONNX / FlashCHORD)
         ▼
 [Stage 4: 视觉采数、VLA 微调与闭环评估 (robotic_grounding/groot_finetune/)]
-  并行 Rollout ─► 相机重放录制 HDF5 ─► LeRobot 数据集 ─► Isaac-GR00T N1.7 微调 ─► 闭环评估
+  并行 Rollout → 相机重放录制 HDF5 → LeRobot 数据集 → Isaac-GR00T N1.7 微调 → 闭环评估
+        └─► 可选 EgoMatrix 回放 → 源视频或新背景下的 RGB 视频和同步状态、动作
 ```
 
 ---
@@ -66,17 +64,32 @@
 | **单目深度与内参** | **Depth Pro 2-L** | `apple/DepthPro2-L` (334M) + `apple/DepthPro2-focal` (23.5M)（Apple 非商业研究许可） | `reconstruction/modules/v2d_depth_pro2/` | Docker / `uv` | 原生全分辨率、窗口跨帧注意力（`infer_video` buffered 模式）输出时序一致的真实尺度深度与视频级一致内参 `intrinsics_stable.json` |
 | **重力对齐** | **GeoCalib** | `cvg/GeoCalib` (`pinhole` / `distorted`) | `reconstruction/modules/v2d_geocalib/` | Docker / `uv` | 将世界坐标系对齐至重力方向（默认 `z_up`） |
 | **视频分割与追踪** | **SAM 3.1**（Object Multiplex） | ModelScope [`facebook/sam3.1`](https://www.modelscope.cn/models/facebook/sam3.1) (`sam3.1_multiplex.pt`) | `reconstruction/modules/v2d_sam3/`（`v2d_sam2/` 兼容层、MV-HOI 与 `v2d_sam3d_body` 2D 分割均调用此模块） | Docker / `uv` | 默认直连 ModelScope 下载；使用 `build_sam3_multiplex_video_predictor`，支持文本/框 PCS、点/掩码 PVS、单图与多视角 HDF5 分割（非 Hopper GPU 自动回退 SDPA） |
-| **相机位姿 / 动态 SLAM** | **ViPE4D + Pi4** | `nv-tlabs/vipe` + `yyfz233/Pi4` (`model.safetensors`) + `droid.pth` | `reconstruction/modules/v2d_vipe4d/` | Docker / 双 `uv` env（Pi4 独立 `torch 2.12.1`） | 结合动态掩码在静态像素上与 Depth Pro 2-L 深度对齐全局尺度 |
+| **相机位姿 / 动态 SLAM** | **ViPE4D + Pi4** | `nv-tlabs/vipe` + `yyfz233/Pi4` (`model.safetensors`) + `droid.pth` | `reconstruction/modules/v2d_vipe4d/` | Docker / 双 `uv` env（Pi4 独立 `torch 2.12.1`） | 结合动态掩码在静态像素上与 MANO 标定后的 Depth Pro 2-L 深度对齐全局尺度 |
 | **3D 手部追踪** | **ViDiHand2** | `WANG-XIXI/ViDiHand` (`vidihand_v2` vdm + projector) + MANO | `reconstruction/modules/v2d_vidihand/` | Docker / `uv` | 支持可见性感知 seed-frame 选择，输出时序 MANO 手部姿态 |
 | **目标物体 3D 重建** | **GenIA** | `facebookresearch/GenIA`（基于冻结 `facebook/sam-3d-objects` 权重 + MoGe v1 + DINOv2 + LPIPS，CC BY-NC 4.0） | `reconstruction/modules/v2d_genia/` | Docker / `uv`（独立 `torch 2.8.0+cu128`） | 支持单视角与多视角（Pass 1 静态视角 + Pass 2 FoundationPose 物体局部坐标系等效多视角），输出规范 Mesh 与 3DGS PLY（可用 `--object_mesh` 覆盖） |
 | **物体 6-DoF 追踪** | **FoundationPose** + EKF | NVIDIA TAO `deployable_v1.0` ONNX/TensorRT 11.5（FP32） | `reconstruction/modules/v2d_foundation_pose/` | Docker / `uv` | 仅追踪单一刚体目标，依赖深度质量与初始掩码 |
-| **手/物/相机联合精修** | **gsplat 1.4.0**（2DGS） | `gsplat==1.4.0` + VGG16 感知损失 (`refine_simple.py`) | `reconstruction/modules/v2d_gsplat_refinement/` | Docker / `uv` | 背景高斯由 Depth Pro 2-L 深度反投影初始化，仅辅助前景位姿优化，不导出为仿真场景 |
+| **手物交互重建（默认）** | [EgoMatrix](https://arxiv.org/abs/2610.18822) 方法的 Human2Sim 实现 | PyTorch + libigl 2.6，支持 [HACO](https://github.com/dqj5182/HACO_RELEASE) HaMeR 权重或离线概率 | [`v2d_egomatrix`](reconstruction/modules/v2d_egomatrix/README.md) | Docker / `uv` | 单手或双手操作一个刚体。通过 MANO 校准尺度，在物体坐标系稳定接触点，固定物体精修手腕和 15 个关节。未配置 HACO 时显式记录为几何估计 |
 | **静态场景重建** | **Gaussian Wrapping**（`--run_static_scene`） | `diego1401/GaussianWrapping`（ECCV 2026，定向 3DGS + Pivot Marching Tetrahedra + 可选 PAM + 纹理精修；含动态前景掩码排除补丁） | `reconstruction/modules/v2d_gaussian_wrapping/` | Docker / `uv`（独立 `v2d_gaussian_wrapping` env + CGAL `tetra_triangulation`） | 从 Depth Pro 2-L 静态深度点云 + ViPE4D/精修相机位姿 + SAM 3.1 动态掩码重建封闭纹理静态场景 `scene_mesh.{ply,obj}`、定向高斯 `scene_gaussians.ply` 与轻量化碰撞网格 `scene_collision_mesh.obj`，随 GeoCalib 同步重力对齐并导出 Three.js 预览；单目视角覆盖不足区域的补全与多物体/铰接结构拆解仍缺失 |
 | **Retargeting** | **EMR** (`Beat-in-our-hearts/EMR`) + `v2d_task_library_loader` | `emr==0.2.6` + `frax==0.2.0` + `elastiqp[jax]`（CPU float64） | `robotic_grounding/.../retarget/emr_backend.py`、`robotic_grounding/scripts/retarget/` | Docker (`/opt/emr-venv`) / `uv` (`v2d_retarget_emr`) | 支持物体交互网格感知双手 Sharpa Wave (`InteractionMeshRetargeter` / `DexterousTeleopRetargeter`)、SOMA→G1 全身 (`LocomotionRetargeter`)、Vega Sharpa（EMR hand-first + `frax` 双臂 IK）及 Dex3 (`frax` DiffIK) |
 | **仿真与 RL（Isaac Lab）** | **Isaac Lab 3.0.0** + RSL-RL 5.5.1 | `nvcr.io/nvidia/isaac-lab:3.0.0`（Isaac Sim 6.2 / Python 3.12 / PyTorch 2.11 + CUDA 13.0 / USD / PhysX） | `robotic_grounding/` | Docker | 当前为 model-free PPO 训练、相机渲染与 GR00T 采数 |
 | **仿真与 RL（FlashCHORD）** | **Newton 1.2.0 + MuJoCo-Warp 3.8.1** | JAX `0.10.2`, `warp-lang 1.14.0`, `coacd 1.0.11`, `usd-core 26.5`, `viser 1.0.30` | `robotic_grounding/flash_chord/` | Docker / `uv` | 当前仅支持 model-free PPO / FlashSAC 并行物理训练；无照片级场景闭环渲染，尚未实现基于可微世界模型的策略学习（目标对标 Virtuoso） |
+| **源视角回放与背景迁移** | EgoMatrix 回放 | Vega Sharpa 58 关节、URDF FK、libigl、OpenCV | [`egomatrix_replay.py`](robotic_grounding/groot_finetune/egomatrix_replay.py) | `v2d_egomatrix` 的 `replay` 依赖 | 离线导出筛选后的单物体轨迹，使用预清理背景或掩码修补，支持给定目标相机与刚体变换 |
 | **策略微调与闭环评估** | **Isaac-GR00T N1.7** + LeRobot | 外部 `Isaac-GR00T` checkout (`uv run python`) | `robotic_grounding/groot_finetune/` | 独立 Python 3.10 | 当前仅配置 `vega_sharpa_joint` 与 `lift_hold` 任务评估 |
-| **基础设施 / 运行时** | Docker + `uv` 双后端 | PyTorch `2.7.0+cu128`（GenIA 独立 `2.8.0+cu128`，Pi4 独立 `2.12.1`），CUDA 12.8 / 13.0 | `reconstruction/modules/v2d_docker/container.py`、`reconstruction/scripts/setup_cluster_uv.sh`、`tools/e2e/` | `V2D_RUNTIME=auto\|uv\|docker`、`run_e2e.sh --runtime docker\|uv` | 支持单机 Docker 与无 Docker/sudo GPU 集群（14 个按模块隔离的 `uv` 环境 + HF / Apple CDN / ModelScope 多源权重下载） |
+| **基础设施 / 运行时** | Docker + `uv` 双后端 | PyTorch `2.7.0+cu128`（GenIA 独立 `2.8.0+cu128`，Pi4 独立 `2.12.1`），CUDA 12.8 / 13.0 | `reconstruction/modules/v2d_docker/container.py`、`reconstruction/scripts/setup_cluster_uv.sh`、`tools/e2e/` | `V2D_RUNTIME=auto\|uv\|docker`、`run_e2e.sh --runtime docker\|uv` | 支持单机 Docker 与无 Docker/sudo GPU 集群（15 个按模块隔离的 `uv` 环境 + HF / Apple CDN / ModelScope 多源权重下载） |
+
+### 3.1 单目手物交互的输入与验收
+
+`./run_e2e.sh reconstruct` 默认运行 EgoMatrix。已配置 [E2E 工作流](docs/e2e_workflow.md) 的运行目录可以直接使用以下命令。
+
+```bash
+./run_e2e.sh reconstruct --video "$VIDEO" --haco-npz "$CONTACT_NPZ"
+./run_e2e.sh inspect
+./run_e2e.sh retarget --embodiment vega
+```
+
+- `--haco-root` 可直接调用已配置的 HACO_RELEASE。`--haco-npz` 接收按视频帧对齐的左右手逐顶点概率。两者只能选一个。都省略时，使用距离和法向估计接触。
+- `result.npz` 保持原接口。`contacts.npz` 保存左右手接触区间、目标点、法向、权重、间隙和穿透量。先看 `manifest.json` 中的接触来源与稳定目标帧数，再用 Three.js 的 `Contacts` 开关核对抓取、持物和松手。
+- [模块说明](reconstruction/modules/v2d_egomatrix/README.md) 列出安装、重跑、精修参数、回放命令和与论文的差异。
 
 ---
 
@@ -84,6 +97,7 @@
 
 除上述主线外，`reconstruction/modules/` 中同时包含以下可选或专用模块：
 
+- **旧版联合位姿精修** 通过 `--run-gsplat-refinement` 显式启用 `v2d_gsplat_refinement` 的 2DGS 路径，保留旧数据集和对照实验的入口。
 - **备选单目模块**：`v2d_moge`、`v2d_sam2`（SAM 3.1 兼容层）、`v2d_sam3d`、`v2d_grounding_dino`、`v2d_wilor`、`v2d_hamer`、`v2d_hawor`、`v2d_mediapipe`、`v2d_hand_alignment`、`v2d_ego_hand_reconstruction`（ViPE + Dyn-HaMR）、`v2d_unidepth`、`v2d_depth_anything`、`v2d_cari4d`
 - **多视角 / 立体视觉模块**：`v2d_rosbag`、`v2d_mv`、`v2d_mv_calibration`、`v2d_mv_preprocess`、`v2d_mv_postprocess`、`v2d_foundation_stereo`、`v2d_cusfm`、`v2d_bundlesdf`、`v2d_hoi_object_reconstruction`、`v2d_detectron2`、`v2d_sam3d_body`、`v2d_face_detector`
 - **基础库与工具**：`v2d_common`、`v2d_docker`、`v2d_depth`、`v2d_mesh`、`v2d_viz`、`v2d_pipelines`
@@ -104,6 +118,6 @@
 3. **重建链路其余待升级组件（P1）**
    - 标定/深度/重力串联链路（AnyCalib + Depth Pro 2-L + GeoCalib）的一体化精度与鲁棒性。
    - 单刚体 6-DoF 追踪（FoundationPose）向多物体与强遮挡场景扩展。
-   - 2DGS 位姿精修与场景重建的衔接（`v2d_gsplat_refinement` 尚未接入 GenIA 导出的规范物体 3DGS 与静态场景资产）。
+   - EgoMatrix 需要在真实视频上评估接触目标覆盖、穿透、间隙与物理回放成功率。手物优化目前依赖单个刚体和单个支撑平面。
 4. **Stage 0 视频语义切分接入（P2）**
    - NVIDIA Flora 当前默认关闭且未接入 `run_e2e.sh`，启用前需补齐编排入口与面向 SAM 3.1 的结构化物体短语抽取。

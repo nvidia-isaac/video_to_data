@@ -2,6 +2,12 @@
 
 Docker-based modules for video reconstruction, depth estimation, object detection, segmentation, mesh generation, pose tracking, and human body modeling.
 
+## Monocular hand-object reconstruction
+
+The [EgoMatrix module](modules/v2d_egomatrix/README.md) is the default solver for
+[raw videos](../docs/e2e_workflow.md#route-a-reconstruct-a-raw-video).
+It calibrates depth with MANO and publishes stable contact targets for retargeting.
+
 ## Quickstart (MOGE)
 
 Minimal example using MOGE. From `reconstruction/`:
