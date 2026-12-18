@@ -110,7 +110,7 @@ from v2d.hamer.docker.run_render_hands_video import run_render_hands_video
 from v2d.mediapipe.docker.run_image_to_hand_bboxes import run_image_to_hand_bboxes
 from v2d.moge.docker.run_video_to_depth import run_video_to_depth as run_moge_depth
 from v2d.sam2.docker.run_video_to_masks import run_video_to_masks
-from v2d.sam3d.docker.run_image_to_mesh import run_image_to_mesh
+from v2d.genia.docker.run_image_to_mesh import run_image_to_mesh
 
 
 # Distinct colors for up to ~10 tracks. Track id 1 → palette[0], etc.
@@ -1033,7 +1033,8 @@ def parse_args() -> argparse.Namespace:
                         "(e.g. 'blue cup'). When set, runs the full object "
                         "branch: DINO → SAM2 → SAM3D → FoundationPose.")
     p.add_argument("--grounding_dino_weights",  default="data/weights/grounding_dino")
-    p.add_argument("--sam3d_weights",           default="data/weights/sam3d")
+    p.add_argument("--genia_weights", "--sam3d_weights", dest="sam3d_weights",
+                   default="data/weights/genia")
     p.add_argument("--foundation_pose_weights", default="data/weights/foundation_pose")
     p.add_argument("--reregister_iou_thresh", type=float, default=0.3,
                    help="FoundationPose re-register-from-scratch IoU threshold "

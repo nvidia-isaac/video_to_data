@@ -21,7 +21,7 @@ Run from reconstruction/:
 from v2d.pipelines.extract_images import extract_images
 from v2d.sam2.docker.run_video_to_masks import run_video_to_masks
 from v2d.moge.docker.run_video_to_depth import run_video_to_depth
-from v2d.sam3d.docker.run_image_to_mesh import run_image_to_mesh
+from v2d.genia.docker.run_image_to_mesh import run_image_to_mesh
 from v2d.mesh.docker.run_mesh_simplify import run_mesh_simplify
 from v2d.mesh.docker.run_mesh_transform import run_mesh_transform
 from v2d.mesh.docker.run_mesh_align_depth import run_mesh_align_depth
@@ -206,7 +206,7 @@ def main():
         output_dir="data/outputs/object_tracking",
         sam2_weights="data/weights/sam2",
         moge_weights="data/weights/moge",
-        sam3d_weights="data/weights/sam3d",
+        sam3d_weights="data/weights/genia",
         fp_weights="data/weights/foundation_pose",
     )
 

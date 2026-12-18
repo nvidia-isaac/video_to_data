@@ -78,7 +78,7 @@ run_vidihand() {
 
 run_prompt_object() {
   "$PYTHON_BIN" -m v2d.grounding_dino.docker.run_download_weights --output_dir data/weights/grounding_dino
-  "$PYTHON_BIN" -m v2d.sam3d.docker.run_download_weights --output_dir data/weights/sam3d
+  "$PYTHON_BIN" -m v2d.genia.docker.run_download_weights --output_dir data/weights/genia
 }
 
 run_hamer() {
@@ -99,7 +99,7 @@ run_optional_new() {
 if [[ "$MODE" == "vidihand_sam3" ]]; then
   run_common_core
   run_sam3
-  "$PYTHON_BIN" -m v2d.sam3d.docker.run_download_weights --output_dir data/weights/sam3d
+  "$PYTHON_BIN" -m v2d.genia.docker.run_download_weights --output_dir data/weights/genia
   run_vidihand
   run_optional_new
 else

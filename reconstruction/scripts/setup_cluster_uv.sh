@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 # Provision per-module isolated uv virtualenvs for modernized Ego Reconstruction
-# (SAM 3 + ViDiHand2 + MoGe + SAM3D + FoundationPose + ViPE4D + GeoCalib + gsplat)
+# (SAM 3 + ViDiHand2 + MoGe + GenIA + FoundationPose + ViPE4D + GeoCalib + gsplat)
 # on a shared-storage Linux GPU cluster without Docker or sudo.
 #
 # Usage:
@@ -133,6 +133,7 @@ build_v2d_host() {
     -e "$MODS/v2d_moge/docker" \
     -e "$MODS/v2d_sam2/docker" \
     -e "$MODS/v2d_sam3/docker" \
+    -e "$MODS/v2d_genia/docker" \
     -e "$MODS/v2d_sam3d/docker" \
     -e "$MODS/v2d_vidihand/docker" \
     -e "$MODS/v2d_wilor/docker" \
@@ -297,6 +298,77 @@ EOF
   PI4_ROOT="$REPOS/Pi4" PI4_PYTHON="$PI4_PY" "$PY" -c "import vipe, vipe_ext; from vipe.pipeline.vipe4d import ViPE4DPipeline; from v2d.vipe4d.lib import video_to_slam; print('v2d_vipe4d OK')"
 }
 
+build_v2d_genia() {
+  echo ">>> [10/11] v2d_genia (Python 3.12: GenIA + patched SAM 3D Objects)"
+  if [ ! -d "$REPOS/GenIA/.git" ]; then
+    rm -rf "$REPOS/GenIA"
+    git -c http.version=HTTP/1.1 -c http.postBuffer=524288000 clone https://github.com/facebookresearch/GenIA.git "$REPOS/GenIA"
+  fi
+  git -C "$REPOS/GenIA" checkout --detach 502e0ecafd04f269ced216e83cae35db74ad739b
+  git -C "$REPOS/GenIA" submodule update --init --depth 1 \
+    submodules/sam-3d-objects submodules/map-anything
+  if ! git -C "$REPOS/GenIA/submodules/sam-3d-objects" apply --reverse --check ../sam-3d-objects.patch 2>/dev/null; then
+    git -C "$REPOS/GenIA/submodules/sam-3d-objects" checkout -- .
+    git -C "$REPOS/GenIA/submodules/sam-3d-objects" apply ../sam-3d-objects.patch
+  fi
+
+  uv venv --python 3.12 --seed "$ENVS/v2d_genia" --allow-existing
+  local PY="$ENVS/v2d_genia/bin/python"
+  uv_install_torch "$PY" "torch==2.8.0+cu128" "torchvision==0.23.0+cu128"
+  uv_install_pkgs "$PY" \
+    "setuptools==81.0.0" wheel ninja packaging cython \
+    "numpy==1.26.4" "scipy==1.16.3" "Pillow==11.3.0" "opencv-python==4.9.0.80" \
+    "astor==0.8.1" "easydict==1.13" "einops==0.8.1" "huggingface-hub[cli]==0.36.0" \
+    "hydra-core==1.3.8" "imageio==2.37.2" "imageio-ffmpeg==0.6.0" "lightning==2.6.6" \
+    "loguru==0.7.2" "lpips==0.1.4" "matplotlib==3.10.8" "moviepy==1.0.3" \
+    "numba==0.63.1" "omegaconf==2.3.0" "open3d==0.19.0" "optree==0.14.1" \
+    "peft==0.19.1" "plotly==6.5.0" "pytorch-msssim==1.0.0" "pyvista==0.46.4" \
+    "PyYAML==6.0.3" "rich==14.2.0" safetensors "scikit-image==0.23.1" \
+    "seaborn==0.13.2" tifffile "timm==1.0.24" "torchmetrics==1.8.2" \
+    "tqdm==4.67.1" "transformers==4.57.6" "trimesh==4.10.1" "xatlas==0.0.9" \
+    "ccimport==0.4.4" "fire==0.7.1" "pccm==0.4.16" "natsort==8.4.0" \
+    "orjson==3.13.0" "python-box==7.3.2" "requests==2.34.2" \
+    "iopath==0.1.10" networkx modelscope
+  uv pip install --python "$PY" --no-deps \
+    --index-url "$PYPI_INDEX" \
+    --extra-index-url "$PT_INDEX" \
+    --extra-index-url "https://pypi.org/simple" \
+    --index-strategy unsafe-best-match \
+    "xformers==0.0.32.post2" "spconv-cu126==2.3.8" "cumm-cu126==0.7.11" \
+    "uniception==0.1.6" \
+    "moge @ git+https://github.com/microsoft/MoGe.git@07444410f1e33f402353b99d6ccd26bd31e469e8" \
+    "utils3d @ git+https://github.com/EasternJournalist/utils3d.git@3fab839f0be9931dac7c8488eb0e1600c236e183"
+  uv pip install --python "$PY" --no-build-isolation \
+    "git+https://github.com/facebookresearch/pytorch3d.git@v0.7.9" \
+    "git+https://github.com/nerfstudio-project/gsplat.git@v1.5.3" \
+    "git+https://github.com/NVlabs/nvdiffrast.git@v0.4.0"
+  uv pip install --python "$PY" --no-build-isolation --no-deps \
+    "git+https://github.com/rahul-goel/fused-ssim.git"
+  uv pip install --python "$PY" --no-deps \
+    -e "$REPOS/GenIA/submodules/map-anything" \
+    -e "$REPOS/GenIA" \
+    -e "$MODS/v2d_common" \
+    -e "$MODS/v2d_genia/lib"
+  cat > "$ENVS/v2d_genia/v2d_env.json" <<EOF
+{
+  "GENIA_ROOT": "$REPOS/GenIA",
+  "PYOPENGL_PLATFORM": "egl",
+  "LIBGL_ALWAYS_SOFTWARE": "1",
+  "HYDRA_FULL_ERROR": "1",
+  "LIDRA_SKIP_INIT": "1",
+  "CUDA_HOME": "$TC",
+  "PATH": "$TC/bin:$BIN",
+  "CC": "$CC",
+  "CXX": "$CXX",
+  "CUDAHOSTCXX": "$CXX",
+  "CPATH": "$TC/targets/x86_64-linux/include:$TC/include",
+  "LD_LIBRARY_PATH": "$TC/targets/x86_64-linux/lib:$TC/lib",
+  "TORCH_CUDA_ARCH_LIST": "$TORCH_CUDA_ARCH_LIST"
+}
+EOF
+  GENIA_ROOT="$REPOS/GenIA" LIDRA_SKIP_INIT=1 "$PY" -c "import torch, pytorch3d, nvdiffrast, gsplat, spconv, tifffile, genia.core; from v2d.genia.lib import reconstruct_object; print('v2d_genia OK')"
+}
+
 build_v2d_sam3d() {
   echo ">>> [10/11] v2d_sam3d (Python 3.11)"
   clone_retry https://github.com/NVlabs/nvdiffrast.git "$REPOS/nvdiffrast"
@@ -410,7 +482,7 @@ ALL_MODULES=(
   v2d_hand_utils
   v2d_gsplat_refinement
   v2d_vipe4d
-  v2d_sam3d
+  v2d_genia
   v2d_foundation_pose
 )
 

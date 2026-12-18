@@ -15,7 +15,7 @@ SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 cd "$SCRIPT_DIR/.."
 
 # Modules under the v2d.<name>.docker namespace
-MODULES=(anycalib moge grounding_dino sam2 sam3d foundation_pose hamer)
+MODULES=(anycalib moge grounding_dino sam2 genia foundation_pose hamer)
 
 for module in "${MODULES[@]}"; do
   echo "Building v2d_${module}..."

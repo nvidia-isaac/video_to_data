@@ -31,6 +31,7 @@ echo "Installing host packages for ego reconstruction..."
   -e modules/v2d_moge/docker \
   -e modules/v2d_sam2/docker \
   -e modules/v2d_sam3/docker \
+  -e modules/v2d_genia/docker \
   -e modules/v2d_sam3d/docker \
   -e modules/v2d_vidihand/docker \
   -e modules/v2d_wilor/docker \

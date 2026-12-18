@@ -164,7 +164,13 @@ from v2d.moge.docker.run_video_to_depth import run_video_to_depth as run_moge_de
 from v2d.pipelines.run_hand_masks import _plot_pose_grad_from_checkpoint
 from v2d.sam2.docker.run_video_to_masks import run_video_to_masks
 from v2d.sam3.docker.run_video_to_masks import run_video_to_masks as run_sam3_video_to_masks
-from v2d.sam3d.docker.run_image_to_mesh import run_image_to_mesh
+from v2d.genia.docker.run_reconstruct_object import run_reconstruct_object
+from v2d.genia.docker.view_selection import (
+    save_views_manifest,
+    select_static_views,
+    select_tracked_object_views,
+    should_run_second_pass,
+)
 from v2d.vidihand.docker.run_vidihand import run_vidihand
 from v2d.wilor.docker.run_masks_intersect_silhouette import run_masks_intersect_silhouette
 from v2d.wilor.docker.run_render_hands_video import run_render_hands_video as run_wilor_render
@@ -781,7 +787,15 @@ def run_ego_wilor(
     object_mesh_path: str | None = None,
     skip_object_scale_estimation: bool = False,
     grounding_dino_weights: str = "data/weights/grounding_dino",
-    sam3d_weights: str = "data/weights/sam3d",
+    genia_weights: str = "data/weights/genia",
+    sam3d_weights: str | None = None,
+    genia_max_views: int = 6,
+    genia_two_pass: bool = True,
+    genia_min_view_angle_deg: float = 15.0,
+    genia_static_min_angle_deg: float = 8.0,
+    genia_depth_backend: str = "auto",
+    genia_low_vram: bool | None = None,
+    genia_icp: bool = False,
     foundation_pose_weights: str = "data/weights/foundation_pose",
     reregister_iou_thresh: float | None = 0.3,
     run_slam: bool = False,
@@ -981,12 +995,25 @@ def run_ego_wilor(
     mesh_path          = f"{mesh_dir}/textured_mesh.obj"
     mesh_transform     = f"{mesh_dir}/mesh_transform.json"
     mesh_intrinsics    = f"{mesh_dir}/mesh_intrinsics.json"
+    mesh_gaussians     = f"{mesh_dir}/object_gaussians.ply"
+    mesh_pass1_path    = f"{mesh_dir}/textured_mesh_pass1.obj"
+    mesh_pass1_transform = f"{mesh_dir}/mesh_transform_pass1.json"
+    mesh_pass1_intrinsics = f"{mesh_dir}/mesh_intrinsics_pass1.json"
+    mesh_pass1_gaussians = f"{mesh_dir}/object_gaussians_pass1.ply"
+    genia_pass1_manifest = f"{mesh_dir}/genia_pass1_views.json"
+    genia_pass2_manifest = f"{mesh_dir}/genia_pass2_views.json"
+    genia_pass2_status = f"{mesh_dir}/genia_pass2_status.json"
+    mesh_pass1_pretransformed = f"{output_dir}/mesh_pass1_pretransformed.obj"
+    mesh_pass1_scaled  = f"{output_dir}/mesh_pass1_scaled.obj"
+    scale_pass1_path   = f"{output_dir}/scale_pass1.json"
     mesh_pretransformed= f"{output_dir}/mesh_pretransformed.obj"
     mesh_scaled        = f"{output_dir}/mesh_scaled.obj"
     scale_path         = f"{output_dir}/scale.json"
     provided_mesh_scaled = f"{output_dir}/provided_mesh_scaled.obj"
     provided_scale_path  = f"{output_dir}/provided_mesh_scale.json"
     object_mesh_for_pipeline: str | None = None
+    poses_pass1_dir    = f"{output_dir}/poses_pass1"
+    poses_pass1_smooth_dir = f"{output_dir}/poses_pass1_smoothed"
     poses_dir          = f"{output_dir}/poses"
     poses_smooth_dir   = f"{output_dir}/poses_smoothed"
     slam_poses_dir            = f"{output_dir}/slam_poses"
@@ -1391,11 +1418,23 @@ def run_ego_wilor(
             output_path=masks_overlay,
         )
 
-    # 8. Object branch: mesh source + FoundationPose -------------------------
+    # 8. Object branch: GenIA multi-view mesh + FoundationPose ---------------
     if object_prompt is not None:
         ref_obj_mask = f"{masks_dir}/{object_track_id}/{reference_frame:06d}.png"
+        obj_masks_subdir = f"{masks_dir}/{object_track_id}"
+        hand_masks_subdirs = [
+            f"{masks_dir}/{t['object_id']}"
+            for t in track_meta
+            if t.get("role") == "hand" and os.path.isdir(f"{masks_dir}/{t['object_id']}")
+        ]
+        # Resolve GenIA weights: explicit --sam3d_weights alias wins if passed,
+        # otherwise --genia_weights with automatic fallback to existing data/weights/sam3d.
+        eff_genia_weights = sam3d_weights if sam3d_weights is not None else genia_weights
+        if not os.path.exists(eff_genia_weights) and os.path.exists("data/weights/sam3d"):
+            eff_genia_weights = "data/weights/sam3d"
+
         if object_mesh_path is not None:
-            print("  [skip] SAM3D mesh generation (using provided OBJ)")
+            print("  [skip] GenIA mesh generation (using provided OBJ)")
             if skip_object_scale_estimation:
                 object_mesh_for_pipeline = object_mesh_path
                 print("  [skip] FoundationPose scale estimation (using provided OBJ scale)")
@@ -1420,37 +1459,91 @@ def run_ego_wilor(
                         dev                     = dev,
                     )
                 object_mesh_for_pipeline = provided_mesh_scaled
-        else:
-            os.makedirs(mesh_dir, exist_ok=True)
-            if not _step("SAM3D mesh generation", os.path.exists(mesh_path)):
-                run_image_to_mesh(
-                    image_path            = ref_rgb,
-                    mask_path             = ref_obj_mask,
-                    mesh_path             = mesh_path,
-                    transform_path        = mesh_transform,
-                    intrinsics_path       = mesh_intrinsics,
-                    weights_dir           = sam3d_weights,
-                    with_texture_baking   = True,
-                    with_mesh_postprocess = True,
-                    depth_path            = ref_depth,
-                    depth_intrinsics_path = intrinsics_stable,
-                    depth_mask_path       = ref_obj_mask,
-                    dev                   = dev,
+
+            if not _step("FoundationPose tracking", _has_files(poses_dir)):
+                run_video_to_poses(
+                    video_path             = video_path,
+                    depth_folder           = depth_dir,
+                    masks_folder           = obj_masks_subdir,
+                    camera_intrinsics_path = intrinsics_stable,
+                    mesh_path              = object_mesh_for_pipeline,
+                    poses_dir              = poses_dir,
+                    weights_dir            = foundation_pose_weights,
+                    reference_frame        = reference_frame,
+                    mask_depth             = True,
+                    reregister_iou_thresh  = reregister_iou_thresh if reregister_iou_thresh else None,
+                    dev                    = dev,
                 )
 
-            if not _step("Apply SAM3D transform", os.path.exists(mesh_pretransformed)):
-                _apply_sam3d_transform(mesh_path, mesh_transform, mesh_pretransformed)
+            if not _step("EKF pose smoothing", _has_files(poses_smooth_dir)):
+                run_ekf_smoothing(
+                    poses_dir            = poses_dir,
+                    mesh_path            = object_mesh_for_pipeline,
+                    intrinsics_path      = intrinsics_stable,
+                    weights_dir          = foundation_pose_weights,
+                    output_dir           = poses_smooth_dir,
+                    masks_folder         = obj_masks_subdir,
+                    process_noise_xy     = 0.01,
+                    process_noise_z      = 0.01,
+                    process_noise_r      = 0.02,
+                    measurement_noise_xy = 0.01,
+                    measurement_noise_z  = 0.04,
+                    measurement_noise_r  = 0.02,
+                    dev                  = dev,
+                )
+        else:
+            os.makedirs(mesh_dir, exist_ok=True)
+            # Pass 1: select verified static views (using ViPE4D SLAM when available,
+            # else single reference frame) and run GenIA.
+            if not _step("GenIA Pass 1 view selection", os.path.exists(genia_pass1_manifest)):
+                pass1_manifest_data = select_static_views(
+                    frames_dir       = frames_dir,
+                    object_masks_dir = obj_masks_subdir,
+                    depth_dir        = depth_dir,
+                    intrinsics_path  = intrinsics_stable,
+                    reference_frame  = reference_frame,
+                    slam_poses_dir   = slam_poses_dir if (run_slam and _has_files(slam_poses_dir)) else None,
+                    hand_masks_dirs  = hand_masks_subdirs,
+                    max_views        = genia_max_views,
+                    min_angle_deg    = genia_static_min_angle_deg,
+                )
+                save_views_manifest(pass1_manifest_data, genia_pass1_manifest)
+                print(
+                    f"  GenIA Pass 1 views: {len(pass1_manifest_data['views'])} "
+                    f"({pass1_manifest_data['mode']}, "
+                    f"frames={pass1_manifest_data['metadata'].get('selected_frames', [reference_frame])})"
+                )
+            else:
+                with open(genia_pass1_manifest) as f:
+                    pass1_manifest_data = json.load(f)
 
-            if not _step("FoundationPose scale estimation", os.path.exists(mesh_scaled)):
+            if not _step("GenIA Pass 1 reconstruction", os.path.exists(mesh_pass1_path)):
+                run_reconstruct_object(
+                    views_manifest_path = genia_pass1_manifest,
+                    mesh_path           = mesh_pass1_path,
+                    transform_path      = mesh_pass1_transform,
+                    intrinsics_path     = mesh_pass1_intrinsics,
+                    gaussian_ply_path   = mesh_pass1_gaussians,
+                    weights_dir         = eff_genia_weights,
+                    depth_backend       = genia_depth_backend,
+                    low_vram            = genia_low_vram,
+                    icp                 = genia_icp,
+                    dev                 = dev,
+                )
+
+            if not _step("Apply GenIA Pass 1 transform", os.path.exists(mesh_pass1_pretransformed)):
+                _apply_sam3d_transform(mesh_pass1_path, mesh_pass1_transform, mesh_pass1_pretransformed)
+
+            if not _step("FoundationPose Pass 1 scale estimation", os.path.exists(mesh_pass1_scaled)):
                 run_estimate_mesh_scale(
-                    mesh_path               = mesh_pretransformed,
+                    mesh_path               = mesh_pass1_pretransformed,
                     rgb_path                = ref_rgb,
                     depth_path              = ref_depth,
                     mask_path               = ref_obj_mask,
                     intrinsics_path         = intrinsics_stable,
                     weights_dir             = foundation_pose_weights,
-                    scale_path              = scale_path,
-                    rescaled_mesh_path      = mesh_scaled,
+                    scale_path              = scale_pass1_path,
+                    rescaled_mesh_path      = mesh_pass1_scaled,
                     lo                      = 0.5,
                     hi                      = 2.0,
                     n_samples               = 9,
@@ -1460,39 +1553,173 @@ def run_ego_wilor(
                     registration_iterations = 5,
                     dev                     = dev,
                 )
+
+            if not _step("FoundationPose Pass 1 tracking", _has_files(poses_pass1_dir)):
+                run_video_to_poses(
+                    video_path             = video_path,
+                    depth_folder           = depth_dir,
+                    masks_folder           = obj_masks_subdir,
+                    camera_intrinsics_path = intrinsics_stable,
+                    mesh_path              = mesh_pass1_scaled,
+                    poses_dir              = poses_pass1_dir,
+                    weights_dir            = foundation_pose_weights,
+                    reference_frame        = reference_frame,
+                    mask_depth             = True,
+                    reregister_iou_thresh  = reregister_iou_thresh if reregister_iou_thresh else None,
+                    dev                    = dev,
+                )
+
+            if not _step("EKF Pass 1 pose smoothing", _has_files(poses_pass1_smooth_dir)):
+                run_ekf_smoothing(
+                    poses_dir            = poses_pass1_dir,
+                    mesh_path            = mesh_pass1_scaled,
+                    intrinsics_path      = intrinsics_stable,
+                    weights_dir          = foundation_pose_weights,
+                    output_dir           = poses_pass1_smooth_dir,
+                    masks_folder         = obj_masks_subdir,
+                    process_noise_xy     = 0.01,
+                    process_noise_z      = 0.01,
+                    process_noise_r      = 0.02,
+                    measurement_noise_xy = 0.01,
+                    measurement_noise_z  = 0.04,
+                    measurement_noise_r  = 0.02,
+                    dev                  = dev,
+                )
+
+            # Pass 2 (Two-Pass multi-view upgrade): convert tracked 6-DoF object poses
+            # into object-local equivalent cameras so hand-rotated object views refine
+            # the canonical asset whenever significant new viewpoints are observed.
+            run_pass2 = False
+            if genia_two_pass and genia_max_views > 1:
+                if not _step("GenIA Pass 2 view selection", os.path.exists(genia_pass2_status)):
+                    pass2_manifest_data = select_tracked_object_views(
+                        frames_dir       = frames_dir,
+                        object_masks_dir = obj_masks_subdir,
+                        depth_dir        = depth_dir,
+                        object_poses_dir = poses_pass1_smooth_dir,
+                        intrinsics_path  = intrinsics_stable,
+                        reference_frame  = reference_frame,
+                        hand_masks_dirs  = hand_masks_subdirs,
+                        max_views        = genia_max_views,
+                        min_angle_deg    = genia_min_view_angle_deg,
+                    )
+                    save_views_manifest(pass2_manifest_data, genia_pass2_manifest)
+                    run_pass2 = should_run_second_pass(
+                        pass1_manifest_data,
+                        pass2_manifest_data,
+                        min_gain_deg=genia_min_view_angle_deg,
+                    )
+                    with open(genia_pass2_status, "w") as f:
+                        json.dump(
+                            {
+                                "ran_pass2": run_pass2,
+                                "pass1_views": len(pass1_manifest_data.get("views", [])),
+                                "pass2_views": len(pass2_manifest_data.get("views", [])),
+                                "pass1_max_angle_deg": pass1_manifest_data.get("metadata", {}).get("max_angle_from_ref_deg", 0.0),
+                                "pass2_max_angle_deg": pass2_manifest_data.get("metadata", {}).get("max_angle_from_ref_deg", 0.0),
+                                "selected_frames": pass2_manifest_data.get("metadata", {}).get("selected_frames", []),
+                            },
+                            f,
+                            indent=2,
+                        )
+                    print(
+                        f"  GenIA Pass 2 decision: {'RUN' if run_pass2 else 'SKIP'} "
+                        f"(views={len(pass2_manifest_data['views'])}, "
+                        f"span={pass2_manifest_data['metadata'].get('max_angle_from_ref_deg', 0.0):.1f} deg)"
+                    )
+                else:
+                    with open(genia_pass2_status) as f:
+                        run_pass2 = bool(json.load(f).get("ran_pass2", False))
+
+            if run_pass2:
+                if not _step("GenIA Pass 2 multi-view reconstruction", os.path.exists(mesh_path)):
+                    run_reconstruct_object(
+                        views_manifest_path = genia_pass2_manifest,
+                        mesh_path           = mesh_path,
+                        transform_path      = mesh_transform,
+                        intrinsics_path     = mesh_intrinsics,
+                        gaussian_ply_path   = mesh_gaussians,
+                        weights_dir         = eff_genia_weights,
+                        depth_backend       = genia_depth_backend,
+                        low_vram            = genia_low_vram,
+                        icp                 = genia_icp,
+                        dev                 = dev,
+                    )
+
+                if not _step("Apply GenIA Pass 2 transform", os.path.exists(mesh_pretransformed)):
+                    _apply_sam3d_transform(mesh_path, mesh_transform, mesh_pretransformed)
+
+                if not _step("FoundationPose Pass 2 scale estimation", os.path.exists(mesh_scaled)):
+                    run_estimate_mesh_scale(
+                        mesh_path               = mesh_pretransformed,
+                        rgb_path                = ref_rgb,
+                        depth_path              = ref_depth,
+                        mask_path               = ref_obj_mask,
+                        intrinsics_path         = intrinsics_stable,
+                        weights_dir             = foundation_pose_weights,
+                        scale_path              = scale_path,
+                        rescaled_mesh_path      = mesh_scaled,
+                        lo                      = 0.5,
+                        hi                      = 2.0,
+                        n_samples               = 9,
+                        n_levels                = 4,
+                        iou_weight              = 1.0,
+                        depth_weight            = 1.0,
+                        registration_iterations = 5,
+                        dev                     = dev,
+                    )
+
+                if not _step("FoundationPose Pass 2 tracking", _has_files(poses_dir)):
+                    run_video_to_poses(
+                        video_path             = video_path,
+                        depth_folder           = depth_dir,
+                        masks_folder           = obj_masks_subdir,
+                        camera_intrinsics_path = intrinsics_stable,
+                        mesh_path              = mesh_scaled,
+                        poses_dir              = poses_dir,
+                        weights_dir            = foundation_pose_weights,
+                        reference_frame        = reference_frame,
+                        mask_depth             = True,
+                        reregister_iou_thresh  = reregister_iou_thresh if reregister_iou_thresh else None,
+                        dev                    = dev,
+                    )
+
+                if not _step("EKF Pass 2 pose smoothing", _has_files(poses_smooth_dir)):
+                    run_ekf_smoothing(
+                        poses_dir            = poses_dir,
+                        mesh_path            = mesh_scaled,
+                        intrinsics_path      = intrinsics_stable,
+                        weights_dir          = foundation_pose_weights,
+                        output_dir           = poses_smooth_dir,
+                        masks_folder         = obj_masks_subdir,
+                        process_noise_xy     = 0.01,
+                        process_noise_z      = 0.01,
+                        process_noise_r      = 0.02,
+                        measurement_noise_xy = 0.01,
+                        measurement_noise_z  = 0.04,
+                        measurement_noise_r  = 0.02,
+                        dev                  = dev,
+                    )
+            else:
+                # Promote Pass 1 assets + poses directly to canonical output paths.
+                for src, dst in (
+                    (mesh_pass1_path, mesh_path),
+                    (mesh_pass1_transform, mesh_transform),
+                    (mesh_pass1_intrinsics, mesh_intrinsics),
+                    (mesh_pass1_pretransformed, mesh_pretransformed),
+                    (mesh_pass1_scaled, mesh_scaled),
+                    (scale_pass1_path, scale_path),
+                ):
+                    if os.path.exists(src) and not os.path.exists(dst):
+                        shutil.copy2(src, dst)
+                if os.path.exists(mesh_pass1_gaussians) and not os.path.exists(mesh_gaussians):
+                    shutil.copy2(mesh_pass1_gaussians, mesh_gaussians)
+                if _has_files(poses_pass1_dir) and not _has_files(poses_dir):
+                    shutil.copytree(poses_pass1_dir, poses_dir, dirs_exist_ok=True)
+                if _has_files(poses_pass1_smooth_dir) and not _has_files(poses_smooth_dir):
+                    shutil.copytree(poses_pass1_smooth_dir, poses_smooth_dir, dirs_exist_ok=True)
+
             object_mesh_for_pipeline = mesh_scaled
-
-        if not _step("FoundationPose tracking", _has_files(poses_dir)):
-            run_video_to_poses(
-                video_path             = video_path,
-                depth_folder           = depth_dir,
-                masks_folder           = f"{masks_dir}/{object_track_id}",
-                camera_intrinsics_path = intrinsics_stable,
-                mesh_path              = object_mesh_for_pipeline,
-                poses_dir              = poses_dir,
-                weights_dir            = foundation_pose_weights,
-                reference_frame        = reference_frame,
-                mask_depth             = True,
-                reregister_iou_thresh  = reregister_iou_thresh if reregister_iou_thresh else None,
-                dev                    = dev,
-            )
-
-        if not _step("EKF pose smoothing", _has_files(poses_smooth_dir)):
-            run_ekf_smoothing(
-                poses_dir            = poses_dir,
-                mesh_path            = object_mesh_for_pipeline,
-                intrinsics_path      = intrinsics_stable,
-                weights_dir          = foundation_pose_weights,
-                output_dir           = poses_smooth_dir,
-                masks_folder         = f"{masks_dir}/{object_track_id}",
-                process_noise_xy     = 0.01,
-                process_noise_z      = 0.01,
-                process_noise_r      = 0.02,
-                measurement_noise_xy = 0.01,
-                measurement_noise_z  = 0.04,
-                measurement_noise_r  = 0.02,
-                dev                  = dev,
-            )
 
     # Downstream object overlays/refinement use the object mask from masks/.
     object_masks_dir = (
@@ -2688,7 +2915,24 @@ def parse_args() -> argparse.Namespace:
                    help="With --object_mesh_path, trust the provided mesh scale "
                         "and skip FoundationPose/MoGe scale estimation.")
     p.add_argument("--grounding_dino_weights",  default="data/weights/grounding_dino")
-    p.add_argument("--sam3d_weights",           default="data/weights/sam3d")
+    p.add_argument("--genia_weights", "--sam3d_weights", dest="genia_weights",
+                   default="data/weights/genia",
+                   help="GenIA weights dir (also accepts existing data/weights/sam3d layout).")
+    p.add_argument("--genia_max_views", type=int, default=6,
+                   help="Maximum number of video viewpoints fused by GenIA (1 = single-view).")
+    p.add_argument("--no_genia_two_pass", action="store_true",
+                   help="Disable Two-Pass object-local multi-view GenIA upgrade after Pass 1 tracking.")
+    p.add_argument("--genia_min_view_angle_deg", type=float, default=15.0,
+                   help="Minimum new viewing angle (deg) required to trigger GenIA Pass 2.")
+    p.add_argument("--genia_static_min_angle_deg", type=float, default=8.0,
+                   help="Minimum camera viewing angle separation (deg) for Pass 1 static views.")
+    p.add_argument("--genia_depth_backend", choices=("auto", "gt", "moge", "map_anything", "loopmap"),
+                   default="auto",
+                   help="GenIA depth/camera backend (auto uses gt when depth + intrinsics exist).")
+    p.add_argument("--genia_low_vram", action=argparse.BooleanOptionalAction, default=None,
+                   help="Force GenIA --low-vram mode (default: auto below 44 GiB free VRAM).")
+    p.add_argument("--genia_icp", action="store_true",
+                   help="Use ICP instead of photometric pose refinement inside GenIA.")
     p.add_argument("--foundation_pose_weights", default="data/weights/foundation_pose")
     p.add_argument("--reregister_iou_thresh", type=float, default=0.3,
                    help="FoundationPose re-register-from-scratch IoU threshold "
@@ -2970,7 +3214,14 @@ def run_from_args(args: argparse.Namespace) -> None:
         object_mesh_path        = args.object_mesh_path,
         skip_object_scale_estimation = args.skip_object_scale_estimation,
         grounding_dino_weights  = args.grounding_dino_weights,
-        sam3d_weights           = args.sam3d_weights,
+        genia_weights           = args.genia_weights,
+        genia_max_views         = args.genia_max_views,
+        genia_two_pass          = not args.no_genia_two_pass,
+        genia_min_view_angle_deg = args.genia_min_view_angle_deg,
+        genia_static_min_angle_deg = args.genia_static_min_angle_deg,
+        genia_depth_backend     = args.genia_depth_backend,
+        genia_low_vram          = args.genia_low_vram,
+        genia_icp               = args.genia_icp,
         foundation_pose_weights = args.foundation_pose_weights,
         reregister_iou_thresh   = args.reregister_iou_thresh,
         run_slam                = args.run_slam,

@@ -215,7 +215,8 @@ from v2d.mv.calibration.docker.run_calibrate_extrinsics import run_calibrate_ext
 | `v2d_unidepth` | Monocular depth estimation (UniDepth model) |
 | `v2d_anycalib` | Single-view camera calibration (intrinsics + distortion) and undistortion for image / video / image folder (AnyCalib model) |
 | `v2d_sam2` | Video segmentation with interactive annotation UI. MV: `run_mv_videos_to_masks` (bbox track `.pt` or grounding dino `.json`) |
-| `v2d_sam3d` | 3D mesh reconstruction from image + mask |
+| `v2d_genia` | Test-time input-aligned single/multi-view 3D object reconstruction (GenIA + frozen SAM 3D Objects, Mesh + canonical 3DGS; supports static & Two-Pass object-local multi-view selection) |
+| `v2d_sam3d` | Legacy single-image 3D mesh reconstruction from image + mask + debug/textured video renderers |
 | `v2d_sam3d_body` | Human body pose and shape estimation (SAM3D-Body MHR). MV: `run_mv_optimize_mhr_params` |
 | `v2d_grounding_dino` | Text-guided object detection → bounding boxes. MV: `run_mv_image_list_to_object_bboxes` (reads prompt from `prompt.txt`) |
 | `v2d_mediapipe` | Hand bbox + handedness from a single image (MediaPipe Hands; CPU; Apache 2.0) |
@@ -258,7 +259,7 @@ Multi-camera programs live in `lib/` as `mv_*.py` files. Each has a same-named `
 
 ### CUDA Targets
 
-Dockerfiles build native extensions for `TORCH_CUDA_ARCH_LIST="8.0 8.6 8.9 9.0"` (Ampere and Hopper). Modules with native CUDA extensions (pybind11/nvdiffrast/pytorch3d/kaolin): `v2d_sam3d`, `v2d_sam3d_body`, `v2d_foundation_pose`.
+Dockerfiles build native extensions for `TORCH_CUDA_ARCH_LIST="8.0 8.6 8.9 9.0"` (Ampere and Hopper). Modules with native CUDA extensions (pybind11/nvdiffrast/pytorch3d/kaolin): `v2d_genia`, `v2d_sam3d`, `v2d_sam3d_body`, `v2d_foundation_pose`.
 
 ### Active Refactor (branch: `jwelsh/refactor-shared-packages`)
 

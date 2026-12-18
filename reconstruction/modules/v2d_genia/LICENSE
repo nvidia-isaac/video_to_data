@@ -1,0 +1,7 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+#
+# Wrapper code in this module is Apache-2.0.
+# Upstream GenIA (https://github.com/facebookresearch/GenIA) is licensed under
+# CC BY-NC 4.0 (Creative Commons Attribution-NonCommercial 4.0 International);
+# upstream SAM 3D Objects is licensed under the Meta SAM License.

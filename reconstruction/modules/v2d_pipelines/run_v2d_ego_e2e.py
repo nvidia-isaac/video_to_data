@@ -108,7 +108,7 @@ from v2d.hamer.docker.run_align_hands import run_align_hands
 from v2d.hamer.docker.run_render_hands_aligned_video import run_render_hands_aligned_video
 from v2d.moge.docker.run_video_to_depth import run_video_to_depth as run_moge_depth
 from v2d.sam2.docker.run_video_to_masks import run_video_to_masks
-from v2d.sam3d.docker.run_image_to_mesh import run_image_to_mesh
+from v2d.genia.docker.run_image_to_mesh import run_image_to_mesh
 from v2d_ego_hand_reconstruction.docker.run_reconstruction import run_reconstruction
 
 
@@ -134,8 +134,9 @@ def parse_args() -> argparse.Namespace:
                    help="Grounding DINO weights directory. (default: data/weights/grounding_dino)")
     p.add_argument("--sam2_weights",            default="data/weights/sam2",
                    help="SAM2 weights directory. (default: data/weights/sam2)")
-    p.add_argument("--sam3d_weights",           default="data/weights/sam3d",
-                   help="SAM3D weights directory. (default: data/weights/sam3d)")
+    p.add_argument("--genia_weights", "--sam3d_weights", dest="sam3d_weights",
+                   default="data/weights/genia",
+                   help="GenIA weights directory (also accepts data/weights/sam3d). (default: data/weights/genia)")
     p.add_argument("--foundation_pose_weights", default="data/weights/foundation_pose",
                    help="FoundationPose weights directory. (default: data/weights/foundation_pose)")
     p.add_argument("--hand_reconstruction_weights", default="data/weights/hand",

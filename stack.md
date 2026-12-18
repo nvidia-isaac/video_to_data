@@ -32,7 +32,7 @@
   AnyCalib (去畸变) ─► MoGe-2 (深度+内参) ─► ViPE4D + Pi4 (动态 SLAM + 静态像素尺度对齐)
         │                                          │
         ├─► SAM 3 (文本 PCS / 掩码 PVS 视频分割) ◄──┘
-        ├─► SAM 3D Objects (单图目标物体 Mesh) ─► FoundationPose (TRT 6-DoF 追踪 + EKF)
+        ├─► GenIA (多视角测试时输入对齐目标物体 Mesh + 3DGS，静态+Two-Pass 动态视角融合) ─► FoundationPose (TRT 6-DoF 追踪 + EKF)
         ├─► ViDiHand2 (视频扩散手部追踪，支持切换 HaMeR / WiLoR / HaWoR / DynHaMR)
         ├─► GeoCalib (重力对齐)
         └─► gsplat 1.4.0 (2DGS 手/物/相机联合位姿精修；背景高斯仅用于辅助位姿优化，不导出场景)
@@ -66,7 +66,7 @@
 | **视频分割与追踪** | **SAM 3**（兼容 SAM 3.1） | `facebook/sam3` (`sam3.pt` / `sam3.1_multiplex.pt`) | `reconstruction/modules/v2d_sam3/` | Docker / `uv` | 支持文本 PCS 与点/掩码 PVS；保留 `sam2` 作为可选后端 |
 | **相机位姿 / 动态 SLAM** | **ViPE4D + Pi4** | `nv-tlabs/vipe` + `yyfz233/Pi4` (`model.safetensors`) + `droid.pth` | `reconstruction/modules/v2d_vipe4d/` | Docker / 双 `uv` env（Pi4 独立 `torch 2.12.1`） | 结合动态掩码在静态像素上与 MoGe 深度对齐全局尺度 |
 | **3D 手部追踪** | **ViDiHand2** | `WANG-XIXI/ViDiHand` (`vidihand_v2` vdm + projector) + MANO | `reconstruction/modules/v2d_vidihand/` | Docker / `uv` | 支持可见性感知 seed-frame 选择；同时支持 `hamer` / `hawor` / `dynhamr` |
-| **目标物体 3D 重建** | **SAM 3D Objects** | `facebook/sam-3d-objects`（依赖 MoGe v1 + DINOv2） | `reconstruction/modules/v2d_sam3d/` | Docker / `uv` | 仅从单帧+掩码生成单个刚体网格（可用 `--object_mesh` 覆盖） |
+| **目标物体 3D 重建** | **GenIA** | `facebookresearch/GenIA`（复用冻结 `facebook/sam-3d-objects` 权重 + MoGe v1 + DINOv2 + LPIPS，CC BY-NC 4.0） | `reconstruction/modules/v2d_genia/` | Docker / `uv`（独立 `torch 2.8.0+cu128`） | 支持单视角与多视角（Pass 1 静态视角 + Pass 2 FoundationPose 物体局部坐标系等效多视角），输出规范 Mesh 与 3DGS PLY（可用 `--object_mesh` 覆盖） |
 | **物体 6-DoF 追踪** | **FoundationPose** + EKF | NVIDIA TAO `deployable_v1.0` ONNX/TensorRT 11.5（FP32） | `reconstruction/modules/v2d_foundation_pose/` | Docker / `uv` | 仅追踪单一刚体目标，依赖深度质量与初始掩码 |
 | **手/物/相机联合精修** | **gsplat 1.4.0**（2DGS） | `gsplat==1.4.0` + VGG16 感知损失 (`refine_simple.py`) | `reconstruction/modules/v2d_gsplat_refinement/` | Docker / `uv` | 背景高斯由 MoGe 深度反投影初始化，仅辅助前景位姿优化，无法导出为仿真场景 |
 | **完整场景重建** | **缺失**（仅简易支撑面） | 物体静止帧反推 1cm 厚圆盘 USD | `robotic_grounding/.../retarget/support_recon.py` | — | 无完整背景视觉/碰撞几何、无多物体关系与铰接结构 |
@@ -74,7 +74,7 @@
 | **仿真与 RL（Isaac Lab）** | **Isaac Lab 2.3.2** + RSL-RL | `nvcr.io/nvidia/isaac-lab:2.3.2`（USD / PhysX） | `robotic_grounding/` | Docker | 支持 PPO 训练、相机渲染与 GR00T 采数 |
 | **仿真与 RL（FlashCHORD）** | **Newton 1.2.0 + MuJoCo-Warp 3.8.1** | JAX `0.10.2`, `warp-lang 1.14.0`, `coacd 1.0.11`, `usd-core 26.5`, `viser 1.0.30` | `robotic_grounding/flash_chord/` | Docker / `uv` | 高速并行 PPO / FlashSAC 物理训练；当前无照片级场景闭环渲染 |
 | **策略微调与闭环评估** | **Isaac-GR00T N1.7** + LeRobot | 外部 `Isaac-GR00T` checkout (`uv run python`) | `robotic_grounding/groot_finetune/` | 独立 Python 3.10 | 目前仅配置 `vega_sharpa_joint` 与 `lift_hold` 任务评估 |
-| **基础设施 / 运行时** | Docker + `uv` 双后端 | PyTorch `2.7.0+cu128`（Pi4 独立 `2.12.1`），CUDA 12.8 / 13.0 | `reconstruction/modules/v2d_docker/container.py`、`reconstruction/scripts/setup_cluster_uv.sh` | `V2D_RUNTIME=auto\|uv\|docker` | 支持单机 Docker 与无 Docker/sudo GPU 集群（11 个隔离 `uv` 环境 + HF/ModelScope 双源） |
+| **基础设施 / 运行时** | Docker + `uv` 双后端 | PyTorch `2.7.0+cu128`（GenIA 独立 `2.8.0+cu128`，Pi4 独立 `2.12.1`），CUDA 12.8 / 13.0 | `reconstruction/modules/v2d_docker/container.py`、`reconstruction/scripts/setup_cluster_uv.sh` | `V2D_RUNTIME=auto\|uv\|docker` | 支持单机 Docker 与无 Docker/sudo GPU 集群（11 个隔离 `uv` 环境 + HF/ModelScope 双源） |
 
 ---
 
@@ -82,7 +82,7 @@
 
 除上述主线外，`reconstruction/modules/` 中同时包含以下可选或专用模块：
 
-- **备选单目模块**：`v2d_sam2`、`v2d_grounding_dino`、`v2d_wilor`、`v2d_hamer`、`v2d_hawor`、`v2d_mediapipe`、`v2d_hand_alignment`、`v2d_ego_hand_reconstruction`（ViPE + Dyn-HaMR）、`v2d_unidepth`、`v2d_depth_anything`、`v2d_cari4d`
+- **备选单目模块**：`v2d_sam2`、`v2d_sam3d`、`v2d_grounding_dino`、`v2d_wilor`、`v2d_hamer`、`v2d_hawor`、`v2d_mediapipe`、`v2d_hand_alignment`、`v2d_ego_hand_reconstruction`（ViPE + Dyn-HaMR）、`v2d_unidepth`、`v2d_depth_anything`、`v2d_cari4d`
 - **多视角 / 立体视觉模块**：`v2d_rosbag`、`v2d_mv`、`v2d_mv_calibration`、`v2d_mv_preprocess`、`v2d_mv_postprocess`、`v2d_foundation_stereo`、`v2d_cusfm`、`v2d_bundlesdf`、`v2d_hoi_object_reconstruction`、`v2d_detectron2`、`v2d_sam3d_body`、`v2d_face_detector`
 - **基础库与工具**：`v2d_common`、`v2d_docker`、`v2d_depth`、`v2d_mesh`、`v2d_viz`、`v2d_pipelines`
 
@@ -96,9 +96,8 @@
    - 仅支持单个刚体目标，缺少多物体、支撑/接触关系、铰接结构及物理参数重建，无法支撑视觉与物理同步更新的闭环 Rollout。
 2. **重建链路其余可升级组件（P1）**
    - 深度/标定/重力串联（MoGe-2 + AnyCalib + GeoCalib）
-   - 单图物体网格重建（SAM 3D Objects）
    - 单刚体 6-DoF 追踪（FoundationPose）
-   - 2DGS 位姿精修与场景重建的衔接（`v2d_gsplat_refinement`）
+   - 2DGS 位姿精修与场景重建的衔接（`v2d_gsplat_refinement`，含接入 GenIA 导出的规范物体 3DGS）
 3. **E2E 编排对齐（P2）**
-   - `tools/e2e/stages.py` 当前默认参数仍偏向 `hamer` + Docker，尚未与 `sam3` + `vidihand` + `vipe4d` + `uv` + FlashCHORD 主线对齐。
+   - `tools/e2e/stages.py` 当前默认参数仍偏向 `hamer` + Docker，尚未与 `sam3` + `vidihand` + `vipe4d` + `genia` + `uv` + FlashCHORD 主线对齐。
    - Stage 0 时序语义切分已定为 NVIDIA Flora（默认不运行），后续启用时需接入 `run_e2e.sh` 并补齐面向 SAM 3 的结构化物体短语抽取。

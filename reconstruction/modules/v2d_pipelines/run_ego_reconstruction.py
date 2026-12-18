@@ -360,7 +360,25 @@ def _add_weight_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--grounding_dino_weights", default="data/weights/grounding_dino")
     p.add_argument("--sam2_weights", default="data/weights/sam2")
     p.add_argument("--sam3_weights", default="data/weights/sam3")
-    p.add_argument("--sam3d_weights", default="data/weights/sam3d")
+    p.add_argument(
+        "--genia_weights",
+        "--sam3d_weights",
+        dest="genia_weights",
+        default="data/weights/genia",
+    )
+    p.add_argument("--genia_max_views", type=int, default=6)
+    p.add_argument("--no_genia_two_pass", action="store_true")
+    p.add_argument("--genia_min_view_angle_deg", type=float, default=15.0)
+    p.add_argument("--genia_static_min_angle_deg", type=float, default=8.0)
+    p.add_argument(
+        "--genia_depth_backend",
+        choices=("auto", "gt", "moge", "map_anything", "loopmap"),
+        default="auto",
+    )
+    p.add_argument(
+        "--genia_low_vram", action=argparse.BooleanOptionalAction, default=None
+    )
+    p.add_argument("--genia_icp", action="store_true")
     p.add_argument("--foundation_pose_weights", default="data/weights/foundation_pose")
     p.add_argument("--anycalib_weights", default="data/weights/anycalib")
     p.add_argument("--wilor_weights", default="data/weights/wilor")
@@ -734,7 +752,7 @@ def _run_dynhamr(args: argparse.Namespace) -> Path:
         moge_weights=args.moge_weights,
         grounding_dino_weights=args.grounding_dino_weights,
         sam2_weights=args.sam2_weights,
-        sam3d_weights=args.sam3d_weights,
+        sam3d_weights=args.genia_weights,
         foundation_pose_weights=args.foundation_pose_weights,
         hand_reconstruction_weights=args.hand_reconstruction_weights,
         mano_weights=args.mano_weights,
@@ -785,7 +803,14 @@ def _run_hamer(args: argparse.Namespace) -> Path:
         object_mesh_path=args.object_mesh,
         skip_object_scale_estimation=args.skip_object_scale_estimation,
         grounding_dino_weights=args.grounding_dino_weights,
-        sam3d_weights=args.sam3d_weights,
+        genia_weights=args.genia_weights,
+        genia_max_views=args.genia_max_views,
+        genia_two_pass=not args.no_genia_two_pass,
+        genia_min_view_angle_deg=args.genia_min_view_angle_deg,
+        genia_static_min_angle_deg=args.genia_static_min_angle_deg,
+        genia_depth_backend=args.genia_depth_backend,
+        genia_low_vram=args.genia_low_vram,
+        genia_icp=args.genia_icp,
         foundation_pose_weights=args.foundation_pose_weights,
         reregister_iou_thresh=args.reregister_iou_thresh,
         run_slam=args.run_slam,
