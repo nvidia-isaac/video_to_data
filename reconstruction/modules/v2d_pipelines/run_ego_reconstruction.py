@@ -3,8 +3,8 @@
 """Unified egocentric reconstruction entrypoint.
 
 Runs the modernized monocular egocentric reconstruction stack:
-AnyCalib -> Depth Pro 2-L -> SAM 3.1 -> ViDiHand2 -> GenIA -> FoundationPose ->
-ViPE4D SLAM -> optional 2DGS gsplat refinement -> optional Gaussian Wrapping
+AnyCalib -> Depth Pro 2-L -> ViDiHand2 -> SAM 3.1 -> MANO scale -> ViPE4D ->
+GenIA -> FoundationPose -> EgoMatrix refinement -> optional Gaussian Wrapping
 static scene reconstruction -> GeoCalib gravity alignment -> Three.js scene export.
 
 Run from ``reconstruction/``.
@@ -147,6 +147,17 @@ def _copy_result_bundle(src: Path, dst: Path) -> None:
         raise FileNotFoundError(f"Missing source result bundle: {src}")
     dst.parent.mkdir(parents=True, exist_ok=True)
     shutil.copytree(src, dst, dirs_exist_ok=True)
+    if not (src / "contacts.npz").exists():
+        (dst / "contacts.npz").unlink(missing_ok=True)
+
+
+def _bundle_current(src: Path, dst: Path) -> bool:
+    """A previously exported GS bundle cannot satisfy an EgoMatrix run."""
+    return (
+        (dst / "result.npz").is_file()
+        and (src / "result.npz").stat().st_mtime_ns <= (dst / "result.npz").stat().st_mtime_ns
+        and (src / "contacts.npz").is_file() == (dst / "contacts.npz").is_file()
+    )
 
 
 def _run_geocalib_postprocess(args: argparse.Namespace) -> Path:
@@ -186,7 +197,7 @@ def _copy_stage_result(
     require_static = bool(getattr(args, "run_static_scene", False))
     if not _step(
         f"Copy {suffix}/",
-        _result_bundle_done(dst, require_static_scene=require_static),
+        _result_bundle_done(dst, require_static_scene=require_static) and _bundle_current(src_result_dir, dst),
     ):
         _copy_result_bundle(src_result_dir, dst)
     return dst
@@ -201,7 +212,7 @@ def _gravity_align_stage_result(
         _import_result_bundle_tools()
     )
     require_static = bool(getattr(args, "run_static_scene", False))
-    needs_copy = not result_bundle_has_gravity_alignment(
+    needs_copy = not _bundle_current(src_result_dir, dst) or not result_bundle_has_gravity_alignment(
         str(dst), target=args.gravity_align_target
     ) or (require_static and not (dst / "scene_mesh.ply").exists())
     if needs_copy:
@@ -260,13 +271,15 @@ def _export_threejs_result(args: argparse.Namespace, result_dir: Path) -> None:
         if args.threejs_output_dir
         else result_dir / "threejs_scene"
     )
-    if not _step("Export Three.js result scene", _threejs_scene_done(output_dir)):
+    current = (_threejs_scene_done(output_dir)
+               and (output_dir / "index.html").stat().st_mtime_ns >= (result_dir / "result.npz").stat().st_mtime_ns)
+    if not _step("Export Three.js result scene", current):
         export_scene = _import_threejs_exporter()
         data = export_scene(
             result_dir=result_dir,
             output_dir=output_dir,
             frames_dir=Path(args.output_dir).resolve() / "frames",
-            depth_dir=Path(args.output_dir).resolve() / "depth",
+            depth_dir=Path(args.output_dir).resolve() / ("depth" if args.run_gsplat_refinement else "egomatrix/depth"),
             intrinsics_dir=Path(args.output_dir).resolve() / "intrinsics",
             frames=args.threejs_frames,
             num_frames=args.threejs_num_frames,
@@ -614,7 +627,13 @@ def parse_args() -> argparse.Namespace:
         help="Run ViPE4D monocular SLAM (scale-aligned to Depth Pro 2-L depth on static pixels).",
     )
     p.add_argument("--run_gravity_alignment", action="store_true")
-    p.add_argument("--run_gsplat_refinement", action="store_true")
+    p.add_argument("--run_gsplat_refinement", action="store_true",
+                   help="Use the legacy 2DGS pipeline instead of EgoMatrix.")
+    contact = p.add_mutually_exclusive_group()
+    contact.add_argument("--haco_root", help="Provisioned HACO_RELEASE checkout with HaMeR checkpoint.")
+    contact.add_argument("--haco_npz", help="Frame-aligned per-vertex HACO probabilities (right/left).")
+    p.add_argument("--egomatrix_coarse_steps", type=int, default=45)
+    p.add_argument("--egomatrix_local_steps", type=int, default=1000)
     p.add_argument(
         "--run_static_scene",
         "--run_scene_reconstruction",
@@ -669,6 +688,12 @@ def parse_args() -> argparse.Namespace:
 
 
 def _validate_args(args: argparse.Namespace) -> None:
+    if args.run_gsplat_refinement and (args.haco_npz or args.haco_root):
+        raise ValueError("HACO requires EgoMatrix")
+    if args.haco_npz and not Path(args.haco_npz).is_file():
+        raise FileNotFoundError(args.haco_npz)
+    if min(args.egomatrix_coarse_steps, args.egomatrix_local_steps) < 1:
+        raise ValueError("EgoMatrix step counts must be positive")
     if args.object_mesh is not None:
         args.object_mesh = os.path.abspath(args.object_mesh)
         if not os.path.isfile(args.object_mesh):
@@ -694,10 +719,11 @@ def _run_vidihand(args: argparse.Namespace) -> Path:
         output_dir=args.output_dir,
         segmentation_backend=args.segmentation_backend,
         sam3_weights=args.sam3_weights,
+        sam2_weights=args.sam3_weights,  # required compatibility argument in run_ego_wilor
         reference_frame=args.reference_frame,
         undistort=args.undistort,
         anycalib_weights=args.anycalib_weights,
-        run_geocalib=False,
+        run_geocalib=args.run_gravity_alignment and not args.run_gsplat_refinement,
         geocalib_weights_path=args.geocalib_weights_path,
         geocalib_weights=args.geocalib_weights,
         geocalib_camera_model=args.geocalib_camera_model,
@@ -739,6 +765,11 @@ def _run_vidihand(args: argparse.Namespace) -> Path:
         vidihand_mode=args.vidihand_mode,
         vidihand_decode=args.vidihand_decode,
         vidihand_resize=args.vidihand_resize,
+        egomatrix=not args.run_gsplat_refinement,
+        haco_npz=args.haco_npz,
+        haco_root=args.haco_root,
+        egomatrix_coarse_steps=args.egomatrix_coarse_steps,
+        egomatrix_local_steps=args.egomatrix_local_steps,
         run_refinement=False,
         run_refinement_simple=args.run_gsplat_refinement,
         simple_refinement_epochs=args.gsplat_refine_epochs,

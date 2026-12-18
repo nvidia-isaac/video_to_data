@@ -7,9 +7,6 @@ from __future__ import annotations
 import argparse
 import json
 import math
-import pickle
-import sys
-import types
 from pathlib import Path
 from urllib.request import urlopen
 from typing import Any
@@ -61,6 +58,7 @@ HTML = """<!doctype html>
       <label><input id="showDepth" type="checkbox" checked />Depth</label>
       <label><input id="showObject" type="checkbox" checked />Object</label>
       <label><input id="showHands" type="checkbox" checked />Hands</label>
+      <label id="contactsControl"><input id="showContacts" type="checkbox" checked />Contacts</label>
       <label><input id="showCameras" type="checkbox" checked />Cameras</label>
       <label><input id="showGrid" type="checkbox" checked />Grid</label>
     </div>
@@ -233,6 +231,13 @@ HTML = """<!doctype html>
     scene.add(handGroups.left);
     scene.add(handGroups.right);
 
+    const contactPoints = new THREE.Points(
+      new THREE.BufferGeometry(),
+      new THREE.PointsMaterial({ color: 0xffcc00, size: 5, sizeAttenuation: false, depthTest: false })
+    );
+    contactPoints.renderOrder = 10;
+    scene.add(contactPoints);
+    document.getElementById("contactsControl").hidden = !data.meta.contact_source;
     const handMeshes = {};
     for (const side of ["left", "right"]) {
       if (data.hand_meshes && data.hand_meshes[side] && data.hand_meshes[side].faces && data.hand_meshes[side].frames.length) {
@@ -292,10 +297,19 @@ HTML = """<!doctype html>
         }
       }
 
+      const targets = Object.values(frame.hands).flatMap(hand => hand.contact_targets || []);
+      contactPoints.geometry.setAttribute("position", new THREE.Float32BufferAttribute(targets.flat(), 3));
+      contactPoints.geometry.computeBoundingSphere();
+      const contactText = data.meta.contact_source
+        ? " | " + data.meta.contact_source + " " + Object.entries(frame.hands)
+            .filter(([, hand]) => hand.contact !== undefined)
+            .map(([side, hand]) => side + (hand.contact ? " grasp (" + hand.contact_targets.length + ")" : " free"))
+            .join(", ")
+        : "";
       const handMode = data.meta.hand_mesh_status;
       const sceneFaces = data.static_scene_mesh ? data.static_scene_mesh.faces.length : 0;
       document.getElementById("stats").textContent =
-        `frame ${frame.frame_index} | depth points ${frame.depth.points.length} | object faces ${data.object_mesh.faces.length} | scene faces ${sceneFaces} | hands ${handMode}`;
+        `frame ${frame.frame_index} | depth points ${frame.depth.points.length} | object faces ${data.object_mesh.faces.length} | scene faces ${sceneFaces} | hands ${handMode}${contactText}`;
     }
 
     function applyVisibility() {
@@ -304,6 +318,7 @@ HTML = """<!doctype html>
       objectMesh.visible = document.getElementById("showObject").checked;
       handGroups.left.visible = document.getElementById("showHands").checked;
       handGroups.right.visible = document.getElementById("showHands").checked;
+      contactPoints.visible = document.getElementById("showContacts").checked;
       cameraGhostGroup.visible = document.getElementById("showCameras").checked;
       activeCameraGroup.visible = document.getElementById("showCameras").checked;
       grid.visible = document.getElementById("showGrid").checked;
@@ -314,7 +329,7 @@ HTML = """<!doctype html>
     slider.addEventListener("input", () => setFrame(Number(slider.value)));
     document.getElementById("prevBtn").addEventListener("click", () => setFrame(Math.max(0, Number(slider.value) - 1)));
     document.getElementById("nextBtn").addEventListener("click", () => setFrame(Math.min(data.frames.length - 1, Number(slider.value) + 1)));
-    for (const id of ["showScene", "showDepth", "showObject", "showHands", "showCameras", "showGrid"]) {
+    for (const id of ["showScene", "showDepth", "showObject", "showHands", "showContacts", "showCameras", "showGrid"]) {
       document.getElementById(id).addEventListener("change", applyVisibility);
     }
 
@@ -353,83 +368,6 @@ def _rodrigues(r: np.ndarray) -> np.ndarray:
         dtype=np.float64,
     )
     return np.eye(3, dtype=np.float64) + math.sin(theta) * K + (1.0 - math.cos(theta)) * (K @ K)
-
-
-def _install_chumpy_stub() -> None:
-    if "chumpy" in sys.modules:
-        return
-
-    class _Ch:
-        def __new__(cls, *args, **kwargs):
-            return object.__new__(cls)
-
-        def __init__(self, x=None, *args, **kwargs):
-            self._state = {"x": np.asarray(x)} if x is not None else {}
-
-        def __setstate__(self, state):
-            self._state = state if isinstance(state, dict) else {"x": state}
-
-        def _resolve(self) -> np.ndarray:
-            state = self._state
-            if "x" in state:
-                x = state["x"]
-                return x._resolve() if isinstance(x, _Ch) else np.asarray(x)
-            if "a" in state and "idxs" in state:
-                a = state["a"]
-                a = a._resolve() if isinstance(a, _Ch) else np.asarray(a)
-                result = a.reshape(-1)[np.asarray(state["idxs"])]
-                preferred_shape = state.get("preferred_shape")
-                return result.reshape(preferred_shape) if preferred_shape is not None else result
-            return np.array([])
-
-        def __array__(self, dtype=None):
-            return np.asarray(self._resolve(), dtype=dtype)
-
-        @property
-        def r(self):
-            return self._resolve()
-
-    class _ChumpyModule(types.ModuleType):
-        def __getattr__(self, name: str):
-            return _Ch
-
-    stub = _ChumpyModule("chumpy")
-    stub.__path__ = []
-    stub.Ch = _Ch
-    sys.modules["chumpy"] = stub
-    for submodule in ("reordering", "utils", "ch", "logic"):
-        child = _ChumpyModule(f"chumpy.{submodule}")
-        sys.modules[f"chumpy.{submodule}"] = child
-        setattr(stub, submodule, child)
-
-
-def _resolve_mano_right_path(root: Path) -> Path:
-    candidates = (
-        root / "MANO_RIGHT.pkl",
-        root / "models" / "MANO_RIGHT.pkl",
-        root / "mano" / "MANO_RIGHT.pkl",
-    )
-    for path in candidates:
-        if path.exists():
-            return path
-    raise FileNotFoundError(f"Could not find MANO_RIGHT.pkl under {root}")
-
-
-def _load_mano_right_model(root: Path) -> dict[str, np.ndarray]:
-    _install_chumpy_stub()
-    path = _resolve_mano_right_path(root)
-    with path.open("rb") as f:
-        raw = pickle.load(f, encoding="latin1")
-    model = {
-        "v_template": np.asarray(raw["v_template"], dtype=np.float64),
-        "shapedirs": np.asarray(raw["shapedirs"], dtype=np.float64),
-        "posedirs": np.asarray(raw["posedirs"], dtype=np.float64),
-        "weights": np.asarray(raw["weights"], dtype=np.float64),
-        "faces": np.asarray(raw["f"], dtype=np.int32),
-        "parents": np.asarray(raw["kintree_table"][0], dtype=np.int32),
-    }
-    model["J_regressor"] = np.asarray(raw["J_regressor"].todense(), dtype=np.float64)
-    return model
 
 
 def _mano_forward_camera(
@@ -677,7 +615,9 @@ def _try_hand_meshes(
         return empty, "wrist axes only: no --mano_assets_root"
 
     try:
-        model = _load_mano_right_model(mano_assets_root)
+        from v2d.common.mano import load_mano_right_model
+
+        model = load_mano_right_model(mano_assets_root)
     except Exception as exc:
         return empty, f"wrist axes only: MANO model load failed ({exc})"
 
@@ -701,6 +641,9 @@ def _try_hand_meshes(
         hand_scales = np.asarray(arrays.get(f"{prefix}_scale", default_scales), dtype=np.float64)
         frames = []
         for frame_idx in frame_ids:
+            if not arrays[valid_key][frame_idx]:
+                frames.append(None)
+                continue
             verts_cam = _mano_forward_camera(
                 model=model,
                 global_orient=np.asarray(arrays[f"{prefix}_wrist_orient_in_camera"][frame_idx], dtype=np.float64),
@@ -778,12 +721,17 @@ def export_scene(
     manifest = _load_json(result_dir / "manifest.json") if (result_dir / "manifest.json").exists() else {}
     n_frames = int(arrays["camera_to_world_transform"].shape[0])
     frame_ids = _frame_indices(n_frames, frames, num_frames, manifest)
+    contacts = {}
+    if (result_dir / "contacts.npz").exists():
+        from v2d.common.interaction import load_contacts
+
+        contacts = load_contacts(result_dir / "contacts.npz", n_frames)
 
     if frames_dir is None:
         src = (manifest.get("sources") or {}).get("frames_dir")
         frames_dir = Path(src) if src else None
     if depth_dir is None:
-        candidate = _default_sibling_dir(result_dir, "depth")
+        candidate = _default_sibling_dir(result_dir, "egomatrix/depth" if contacts else "depth")
         depth_dir = candidate if candidate.exists() else None
     if intrinsics_dir is None:
         candidate = _default_sibling_dir(result_dir, "intrinsics")
@@ -821,6 +769,11 @@ def export_scene(
                 "valid": valid,
                 "wrist_to_world": _round_array(arrays[T_key][idx], 6) if valid and T_key in arrays else None,
             }
+            if side in contacts:
+                track = contacts[side]
+                _, _, xyz, _ = track.in_world(idx, arrays["object_to_world_transform"][idx])
+                hands[side]["contact"] = bool(track.active[idx])
+                hands[side]["contact_targets"] = _round_array(xyz, 6)
         frame_entries.append({
             "frame_index": int(idx),
             "camera_to_world": _round_array(c2w, 6),
@@ -839,6 +792,7 @@ def export_scene(
             "world_coordinate_convention": manifest.get("world_coordinate_convention"),
             "gravity_alignment": manifest.get("gravity_alignment"),
             "hand_mesh_status": hand_mesh_status,
+            "contact_source": manifest.get("egomatrix", {}).get("contact_source"),
         },
         "axis_length": max(radius * 0.18, 0.08),
         "frustum_depth": max(radius * 0.16, 0.08),

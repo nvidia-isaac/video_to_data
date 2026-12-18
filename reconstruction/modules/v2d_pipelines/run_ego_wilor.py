@@ -14,17 +14,14 @@ Steps:
   0b. GeoCalib intrinsics + gravity    [optional, --run_geocalib/--gravity_align]
   1.  Extract frames
   2.  Depth Pro 2-L depth + intrinsics → depth/ + intrinsics_stable.json
-  2c. ViPE4D SLAM trajectory          [optional, --run_slam]
-                                       → slam_poses/<frame:06d>.json
-                                       (scale-aligned to Depth Pro 2-L depth on
-                                       static pixels; seeds gsplat's background
-                                       pose field at step 15 when --run_refinement)
   3.  WiLoR over all frames           → wilor_raw/<frame:06d>.json
   4.  (Object) Grounding DINO          [only when --object_prompt is set]
   5.  Build SAM2 prompts (object + WiLoR hand box/mask prompts)
                                        → sam2_prompts.json + hand_tracks.json
   6.  SAM2 mask propagation            → masks/{1,2,…}/*.png
   7.  Render prompts overlay + masks overlay
+  7a. EgoMatrix scale registration    [--egomatrix with ViDiHand2]
+  7b. ViPE4D SLAM trajectory          [optional, --run_slam]
   8.  Object branch (SAM3D + FoundationPose + EKF)   [--object_prompt]
   9.  Match wilor detections to SAM2 tracks via silhouette IoU
                                        → wilor/<track_id>/<frame:06d>.json
@@ -98,6 +95,7 @@ Run from reconstruction/.
 
 import argparse
 import glob
+import hashlib
 import json
 import math
 import os
@@ -957,6 +955,11 @@ def run_ego_wilor(
     gw_target_collision_faces: int = 50000,
     gw_data_device: str = "cpu",
     dev: bool = False,
+    egomatrix: bool = False,
+    haco_npz: str | None = None,
+    haco_root: str | None = None,
+    egomatrix_coarse_steps: int = 45,
+    egomatrix_local_steps: int = 1000,
 ) -> None:
     video_path = os.path.abspath(video_path)
     output_dir = os.path.abspath(output_dir)
@@ -999,6 +1002,10 @@ def run_ego_wilor(
     use_hamer_primary = hand_pose_source == "hamer"
     use_hawor_primary = hand_pose_source == "hawor"
     use_vidihand_primary = hand_pose_source == "vidihand"
+    if (haco_npz and haco_root) or ((haco_npz or haco_root) and not egomatrix):
+        raise ValueError("Choose one HACO source and enable EgoMatrix")
+    if egomatrix and (not use_vidihand_primary or not object_prompt or run_refinement or run_refinement_simple):
+        raise ValueError("EgoMatrix requires ViDiHand, an object prompt and no gsplat refinement")
     # All SAM backends now run SAM 3.1 (facebook/sam3.1 via ModelScope).
     use_sam3 = True
     eff_sam_weights = sam3_weights
@@ -1040,34 +1047,6 @@ def run_ego_wilor(
     masks_refined_overlay = f"{output_dir}/masks_refined_overlay.mp4"
     prompts_overlay    = f"{output_dir}/prompts_overlay.png"
     masks_overlay      = f"{output_dir}/masks_overlay.mp4"
-    # Object-branch outputs (only used when --object_prompt is set)
-    mesh_dir           = f"{output_dir}/mesh"
-    mesh_path          = f"{mesh_dir}/textured_mesh.obj"
-    mesh_transform     = f"{mesh_dir}/mesh_transform.json"
-    mesh_intrinsics    = f"{mesh_dir}/mesh_intrinsics.json"
-    mesh_gaussians     = f"{mesh_dir}/object_gaussians.ply"
-    mesh_pass1_path    = f"{mesh_dir}/textured_mesh_pass1.obj"
-    mesh_pass1_transform = f"{mesh_dir}/mesh_transform_pass1.json"
-    mesh_pass1_intrinsics = f"{mesh_dir}/mesh_intrinsics_pass1.json"
-    mesh_pass1_gaussians = f"{mesh_dir}/object_gaussians_pass1.ply"
-    genia_pass1_manifest = f"{mesh_dir}/genia_pass1_views.json"
-    genia_pass2_manifest = f"{mesh_dir}/genia_pass2_views.json"
-    genia_pass2_status = f"{mesh_dir}/genia_pass2_status.json"
-    mesh_pass1_pretransformed = f"{output_dir}/mesh_pass1_pretransformed.obj"
-    mesh_pass1_scaled  = f"{output_dir}/mesh_pass1_scaled.obj"
-    scale_pass1_path   = f"{output_dir}/scale_pass1.json"
-    mesh_pretransformed= f"{output_dir}/mesh_pretransformed.obj"
-    mesh_scaled        = f"{output_dir}/mesh_scaled.obj"
-    scale_path         = f"{output_dir}/scale.json"
-    provided_mesh_scaled = f"{output_dir}/provided_mesh_scaled.obj"
-    provided_scale_path  = f"{output_dir}/provided_mesh_scale.json"
-    object_mesh_for_pipeline: str | None = None
-    poses_pass1_dir    = f"{output_dir}/poses_pass1"
-    poses_pass1_smooth_dir = f"{output_dir}/poses_pass1_smoothed"
-    poses_dir          = f"{output_dir}/poses"
-    poses_smooth_dir   = f"{output_dir}/poses_smoothed"
-    slam_poses_dir            = f"{output_dir}/slam_poses"
-    slam_trajectory           = f"{output_dir}/slam_trajectory.txt"
     # Hand outputs
     wilor_tracks_dir          = f"{output_dir}/wilor"
     wilor_filled_dir          = f"{output_dir}/wilor_filled"
@@ -1100,11 +1079,14 @@ def run_ego_wilor(
     vidihand_aligned_filled_dir = f"{output_dir}/vidihand_aligned_filled"
     vidihand_aligned_filled_overlay = f"{output_dir}/vidihand_aligned_filled_overlay.mp4"
     ref_rgb            = f"{frames_dir}/{reference_frame:06d}.png"
-    ref_depth          = f"{depth_dir}/{reference_frame:06d}.png"
     mano_assets_root   = os.path.join(wilor_weights, "pretrained_models")
-    vidihand_mano_assets_root = _resolve_vidihand_mano_assets_root(
-        vidihand_weights, vidihand_mano_dir
-    )
+    if egomatrix and vidihand_mano_dir:
+        # The shared MANO reader also handles a flat model directory.
+        vidihand_mano_assets_root = os.path.abspath(vidihand_mano_dir)
+    else:
+        vidihand_mano_assets_root = _resolve_vidihand_mano_assets_root(
+            vidihand_weights, vidihand_mano_dir
+        )
 
     print(f"\n{'='*60}")
     print(f"  video           : {os.path.basename(video_path)}")
@@ -1121,10 +1103,8 @@ def run_ego_wilor(
         print(f"  object_mesh     : {object_mesh_path}")
     print(f"  run_slam        : {run_slam}")
     print(f"  min_iou         : {min_iou}")
-    if run_static_scene:
-        print(f"  static_scene                 : {static_scene_dir}/")
-        print(f"  static_scene_mesh            : {static_scene_mesh}")
-        print(f"  static_scene_collision_mesh  : {static_scene_collision}")
+    print(f"  run_static_scene: {run_static_scene}")
+    print(f"  egomatrix       : {egomatrix}")
     print(f"{'='*60}\n")
 
     # 0. AnyCalib undistortion (optional) ------------------------------------
@@ -1197,24 +1177,6 @@ def run_ego_wilor(
         )
     if not _step("Stabilise intrinsics", os.path.exists(intrinsics_stable)):
         stabilize_intrinsics(intrinsics_dir, intrinsics_stable)
-
-    # 2c. Optional ViPE4D SLAM ---------------------------------------------
-    # Per-frame camera-to-world Transform3d JSONs. Static-masked scale-aligned
-    # to Depth Pro 2-L depth so the trajectory is in metric units consistent
-    # with the rest of the pipeline. Used downstream to seed gsplat's background
-    # pose field (see step 15) — the identity-init basin in gsplat is only good
-    # for near-static cameras; ego sequences need this seed.
-    if run_slam:
-        if not _step("ViPE4D SLAM trajectory", _has_files(slam_poses_dir)):
-            run_video_to_slam(
-                video_path            = video_path,
-                poses_folder          = slam_poses_dir,
-                weights_path          = vipe4d_weights,
-                input_intrinsics_path = intrinsics_stable,
-                align_to_depth_folder = depth_dir,
-                trajectory_path       = slam_trajectory,
-                dev                   = dev,
-            )
 
     # 3. Hand detection / tracking -------------------------------------------
     # In ViDiHand2 mode, run whole-video ViDiHand2 directly (no WiLoR needed)
@@ -1469,6 +1431,69 @@ def run_ego_wilor(
             tracks=overlay_tracks,
             output_path=masks_overlay,
         )
+
+    # Use raw MANO before fitting any object, camera or background scale.
+    # Never consume a previous per-frame depth alignment or gsplat cache here.
+    metric_dir = output_dir
+    if egomatrix:
+        from v2d.egomatrix.docker.run_egomatrix import run_egomatrix
+
+        work = f"{output_dir}/egomatrix"
+        run_egomatrix("anchor", output_dir, work, vidihand_mano_assets_root, dev=dev)
+        depth_dir = f"{work}/depth"
+        with open(f"{work}/anchor.json") as f:
+            scale = json.load(f)["depth_scale"]
+        # Caches for one metric scale must never seed a differently scaled run.
+        mesh_key = None
+        if object_mesh_path:
+            mesh_key = (object_mesh_path, os.stat(object_mesh_path).st_mtime_ns)
+        inputs = [scale, mesh_key, skip_object_scale_estimation, object_prompt, run_slam]
+        key = hashlib.sha256(json.dumps(inputs).encode()).hexdigest()[:16]
+        metric_dir = f"{work}/tracking-{key}"
+        os.makedirs(metric_dir, exist_ok=True)
+
+    ref_depth = f"{depth_dir}/{reference_frame:06d}.png"
+    # Object-branch outputs (only used when --object_prompt is set)
+    mesh_dir           = f"{metric_dir}/mesh"
+    mesh_path          = f"{mesh_dir}/textured_mesh.obj"
+    mesh_transform     = f"{mesh_dir}/mesh_transform.json"
+    mesh_intrinsics    = f"{mesh_dir}/mesh_intrinsics.json"
+    mesh_gaussians     = f"{mesh_dir}/object_gaussians.ply"
+    mesh_pass1_path    = f"{mesh_dir}/textured_mesh_pass1.obj"
+    mesh_pass1_transform = f"{mesh_dir}/mesh_transform_pass1.json"
+    mesh_pass1_intrinsics = f"{mesh_dir}/mesh_intrinsics_pass1.json"
+    mesh_pass1_gaussians = f"{mesh_dir}/object_gaussians_pass1.ply"
+    genia_pass1_manifest = f"{mesh_dir}/genia_pass1_views.json"
+    genia_pass2_manifest = f"{mesh_dir}/genia_pass2_views.json"
+    genia_pass2_status = f"{mesh_dir}/genia_pass2_status.json"
+    mesh_pass1_pretransformed = f"{metric_dir}/mesh_pass1_pretransformed.obj"
+    mesh_pass1_scaled  = f"{metric_dir}/mesh_pass1_scaled.obj"
+    scale_pass1_path   = f"{metric_dir}/scale_pass1.json"
+    mesh_pretransformed= f"{metric_dir}/mesh_pretransformed.obj"
+    mesh_scaled        = f"{metric_dir}/mesh_scaled.obj"
+    scale_path         = f"{metric_dir}/scale.json"
+    provided_mesh_scaled = f"{metric_dir}/provided_mesh_scaled.obj"
+    provided_scale_path  = f"{metric_dir}/provided_mesh_scale.json"
+    object_mesh_for_pipeline: str | None = None
+    poses_pass1_dir    = f"{metric_dir}/poses_pass1"
+    poses_pass1_smooth_dir = f"{metric_dir}/poses_pass1_smoothed"
+    poses_dir          = f"{metric_dir}/poses"
+    poses_smooth_dir   = f"{metric_dir}/poses_smoothed"
+    slam_poses_dir            = f"{metric_dir}/slam_poses"
+    slam_trajectory           = f"{metric_dir}/slam_trajectory.txt"
+
+    # ViPE4D, GenIA, FoundationPose and Gaussian Wrapping share metric depth.
+    if run_slam:
+        if not _step("ViPE4D SLAM trajectory", _has_files(slam_poses_dir)):
+            run_video_to_slam(
+                video_path            = video_path,
+                poses_folder          = slam_poses_dir,
+                weights_path          = vipe4d_weights,
+                input_intrinsics_path = intrinsics_stable,
+                align_to_depth_folder = depth_dir,
+                trajectory_path       = slam_trajectory,
+                dev                   = dev,
+            )
 
     # 8. Object branch: GenIA multi-view mesh + FoundationPose ---------------
     if object_prompt is not None:
@@ -2152,8 +2177,8 @@ def run_ego_wilor(
                 dev                = dev,
             )
 
-    # 14v. ViDiHand2 post-processing (align to MoGe depth, interpolate, render).
-    if use_vidihand_primary:
+    # Legacy depth alignment would erase the sequence-wide MANO scale.
+    if use_vidihand_primary and not egomatrix:
         vidihand_meta_path = os.path.join(vidihand_dir, "_metadata.json")
         vidihand_dependent_outputs = (
             vidihand_overlay,
@@ -2700,14 +2725,14 @@ def run_ego_wilor(
             )
 
     # Static scene reconstruction via Gaussian Wrapping ----------------------
-    static_scene_dir = f"{output_dir}/static_scene"
+    static_scene_dir = f"{metric_dir}/static_scene"
     static_scene_mesh = f"{static_scene_dir}/scene_mesh.ply"
     static_scene_obj = f"{static_scene_dir}/scene_mesh.obj"
     static_scene_gaussians = f"{static_scene_dir}/scene_gaussians.ply"
     static_scene_collision = f"{static_scene_dir}/scene_collision_mesh.obj"
     static_scene_camera_dir = None
     static_scene_camera_convention = "camera_to_world"
-    if _has_files(refined_simple_camera_dir):
+    if run_refinement_simple and _has_files(refined_simple_camera_dir):
         static_scene_camera_dir = refined_simple_camera_dir
         static_scene_camera_convention = "world_to_camera"
     elif run_slam and _has_files(slam_poses_dir):
@@ -2771,13 +2796,13 @@ def run_ego_wilor(
     # Final: packaged result/ folder (mesh + textures + result.npz). The
     # object branch is required because the bundle is centered on the final
     # object mesh and object-to-camera trajectory; hand tracks are optional.
-    result_dir = f"{output_dir}/result"
+    result_dir = f"{work}/initial" if egomatrix else f"{output_dir}/result"
     result_npz = f"{result_dir}/result.npz"
     result_mesh = f"{result_dir}/mesh.obj"
     if object_mesh_for_pipeline is not None:
         final_object_poses_dir = _first_populated_dir([
-            refined_simple_poses_dir,
-            refined_poses_dir,
+            refined_simple_poses_dir if run_refinement_simple else None,
+            refined_poses_dir if run_refinement else None,
             poses_smooth_dir,
             poses_dir,
         ])
@@ -2827,9 +2852,9 @@ def run_ego_wilor(
                     hamer_dir,
                 ])
         final_hand_root = _first_populated_dir([
-            refined_simple_hand_dir,
-            refined_hand_dir,
-            *primary_hand_roots,
+            refined_simple_hand_dir if run_refinement_simple else None,
+            refined_hand_dir if run_refinement else None,
+            *([vidihand_dir] if egomatrix else primary_hand_roots),
         ])
         final_left_hand_dir, final_right_hand_dir = _result_hand_dirs(
             final_hand_root,
@@ -2839,7 +2864,7 @@ def run_ego_wilor(
 
         final_camera_dir = None
         final_camera_convention = "camera_to_world"
-        if _has_files(refined_simple_camera_dir):
+        if run_refinement_simple and _has_files(refined_simple_camera_dir):
             final_camera_dir = refined_simple_camera_dir
             final_camera_convention = "world_to_camera"
         elif run_slam and _has_files(slam_poses_dir):
@@ -2851,7 +2876,9 @@ def run_ego_wilor(
             final_object_scale = _load_scale_json(refined_object_scale_json, 1.0)
 
         result_bundle_ready = (
-            os.path.exists(result_npz)
+            not egomatrix
+            and not os.path.exists(f"{result_dir}/contacts.npz")
+            and os.path.exists(result_npz)
             and os.path.exists(result_mesh)
             and (
                 not run_static_scene
@@ -2878,6 +2905,7 @@ def run_ego_wilor(
                 scene_collision_mesh_path=static_scene_collision if run_static_scene and os.path.exists(static_scene_collision) else None,
                 source_manifest={
                     "pipeline": "ego_wilor",
+                    "trust_object_scale": using_provided_object_mesh and skip_object_scale_estimation,
                     "object_prompt": object_prompt,
                     "object_track_id": object_track_id,
                     "hand_pose_source": hand_pose_source,
@@ -2892,6 +2920,23 @@ def run_ego_wilor(
                 },
             )
 
+        if egomatrix:
+            if final_object_poses_dir is None:
+                raise RuntimeError("EgoMatrix requires FoundationPose tracks")
+            if haco_root:
+                from v2d.egomatrix.docker.run_egomatrix import run_haco
+
+                haco_npz = run_haco(output_dir, haco_root)
+            result_dir = f"{output_dir}/result"
+            run_egomatrix(
+                "refine", output_dir, result_dir, vidihand_mano_assets_root,
+                haco_npz=haco_npz, coarse_steps=egomatrix_coarse_steps,
+                local_steps=egomatrix_local_steps, dev=dev,
+            )
+        elif not result_bundle_ready and final_object_poses_dir is not None:
+            # A user explicitly selected legacy reconstruction in the same run.
+            _remove_generated_path(f"{result_dir}/contacts.npz")
+
         if gravity_align and final_object_poses_dir is not None:
             if not _step("Gravity-align result bundle",
                          result_bundle_has_gravity_alignment(result_dir, target=gravity_align_target)):
@@ -2904,7 +2949,14 @@ def run_ego_wilor(
         print("  [skip] Gravity-align result bundle (no object result bundle was produced)")
 
     print(f"\n{'='*60}")
-    print(f"  Done.")
+    print("  Done.")
+    if run_static_scene:
+        print(f"  static_scene                 : {static_scene_dir}/")
+        print(f"  static_scene_mesh            : {static_scene_mesh}")
+        print(f"  static_scene_collision_mesh  : {static_scene_collision}")
+    if egomatrix:
+        print(f"  contacts        : {result_dir}/contacts.npz")
+        print(f"  metric depth    : {depth_dir}/")
     if undistort:
         print(f"  anycalib        : {anycalib_dir}/")
     if run_geocalib_eff:
@@ -2926,7 +2978,7 @@ def run_ego_wilor(
         print(f"  wilor (raw tracks)           : {wilor_tracks_dir}/")
         print(f"  wilor_overlay                : {wilor_overlay}")
         print(f"  wilor_aligned                : {wilor_aligned_dir}/  (real only)")
-        print(f"  wilor_aligned/hand_scale.json: per-track multiplicative correction")
+        print("  wilor_aligned/hand_scale.json: per-track multiplicative correction")
         print(f"  wilor_aligned_overlay        : {wilor_aligned_overlay}")
         print(f"  wilor_aligned_filled         : {wilor_aligned_filled_dir}/  (real + interpolated)")
         print(f"  wilor_aligned_filled_overlay : {wilor_aligned_filled_overlay}")
@@ -3199,6 +3251,11 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--run_refinement", action="store_true",
                    help="After alignment, jointly refine hand+object poses via "
                         "Gaussian splatting. Requires --object_prompt.")
+    p.add_argument("--egomatrix", action="store_true")
+    p.add_argument("--haco_npz")
+    p.add_argument("--haco_root")
+    p.add_argument("--egomatrix_coarse_steps", type=int, default=45)
+    p.add_argument("--egomatrix_local_steps", type=int, default=1000)
     p.add_argument("--run_refinement_simple", action="store_true",
                    help="Run the simplified 2DGS refinement path: face-anchored "
                         "object/hand Gaussians, depth-initialized background, "
@@ -3435,6 +3492,11 @@ def run_from_args(args: argparse.Namespace) -> None:
         vidihand_decode                   = args.vidihand_decode,
         vidihand_resize                   = args.vidihand_resize,
         run_refinement                    = args.run_refinement,
+        egomatrix=args.egomatrix,
+        haco_npz=args.haco_npz,
+        haco_root=args.haco_root,
+        egomatrix_coarse_steps=args.egomatrix_coarse_steps,
+        egomatrix_local_steps=args.egomatrix_local_steps,
         run_refinement_simple             = args.run_refinement_simple,
         simple_refinement_epochs          = args.simple_refinement_epochs,
         simple_refinement_batch_size      = args.simple_refinement_batch_size,
