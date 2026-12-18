@@ -1,0 +1,46 @@
+defaults:
+  - task: default
+  - sim: rl
+  - scene: train
+  - collision: manipulation
+  - embodiment: dexmate_sharpa
+  - action: residual_joint_position
+  - observation: articulated_arm
+  - objective: tracking
+  - termination: tracking
+  - reset: reference
+  - env: rl
+  - logging: wandb
+  - _self_
+  - experiment: dexmate_sharpa_virtuoso
+
+output_dir: null
+logging:
+  mode: disabled
+  run_name: vega_virtuoso
+  log_interval: 25
+training:
+  device: cuda:0
+  seed: ${reset.seed}
+  iterations: 256
+  capacity: 256
+  batch: 128
+  width: 256
+  warmup: 32
+  updates: 2
+  k: 4
+  h: 8
+  gamma: 0.98
+  lam: 0.95
+  noise: 0.08
+  wm_lr: 0.0005
+  # Conservative first updates keep the learned residual close to the reference grasp.
+  actor_lr: 0.0000005
+  critic_lr: 0.0003
+export:
+  checkpoint: null
+  contract: null
+  directory: null
+hydra:
+  job:
+    chdir: false

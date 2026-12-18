@@ -47,8 +47,11 @@
         ▼
 [Stage 3: 物理仿真与大规模 RL 训练]
   ├─ Isaac Lab 3.0.0 (Isaac Sim 6.2 / USD / PhysX) + RSL-RL 5.5.1 PPO
-  └─ FlashCHORD (Newton 1.2.0 + MuJoCo-Warp 3.8.1 + JAX 0.10.2) + PPO / FlashSAC
-        │  产出: Expert 策略 (RSL-RL .pt / ONNX / FlashCHORD)
+  └─ FlashCHORD (Newton 1.2.0 + MuJoCo-Warp 3.8.1 + JAX 0.10.2)
+      ├─ PPO / FlashSAC
+      └─ 实验选项 virtuoso（Vega + 单刚体）
+          仿真交互 → 连续窗口 → 机器人 / 物体动力学 → 可微轨迹优化 + TD(λ)
+        │  产出: 原有 Expert 策略，或实验策略 .safetensors（单独导出 joint_rollout）
         ▼
 [Stage 4: 视觉采数、VLA 微调与闭环评估 (robotic_grounding/groot_finetune/)]
   并行 Rollout ─► 相机重放录制 HDF5 ─► LeRobot 数据集 ─► Isaac-GR00T N1.7 微调 ─► 闭环评估
@@ -74,7 +77,7 @@
 | **静态场景重建** | **Gaussian Wrapping**（`--run_static_scene`） | `diego1401/GaussianWrapping`（ECCV 2026，定向 3DGS + Pivot Marching Tetrahedra + 可选 PAM + 纹理精修；含动态前景掩码排除补丁） | `reconstruction/modules/v2d_gaussian_wrapping/` | Docker / `uv`（独立 `v2d_gaussian_wrapping` env + CGAL `tetra_triangulation`） | 从 Depth Pro 2-L 静态深度点云 + ViPE4D/精修相机位姿 + SAM 3.1 动态掩码重建封闭纹理静态场景 `scene_mesh.{ply,obj}`、定向高斯 `scene_gaussians.ply` 与轻量化碰撞网格 `scene_collision_mesh.obj`，随 GeoCalib 同步重力对齐并导出 Three.js 预览；单目视角覆盖不足区域的补全与多物体/铰接结构拆解仍缺失 |
 | **Retargeting** | **EMR** (`Beat-in-our-hearts/EMR`) + `v2d_task_library_loader` | `emr==0.2.6` + `frax==0.2.0` + `elastiqp[jax]`（CPU float64） | `robotic_grounding/.../retarget/emr_backend.py`、`robotic_grounding/scripts/retarget/` | Docker (`/opt/emr-venv`) / `uv` (`v2d_retarget_emr`) | 支持物体交互网格感知双手 Sharpa Wave (`InteractionMeshRetargeter` / `DexterousTeleopRetargeter`)、SOMA→G1 全身 (`LocomotionRetargeter`)、Vega Sharpa（EMR hand-first + `frax` 双臂 IK）及 Dex3 (`frax` DiffIK) |
 | **仿真与 RL（Isaac Lab）** | **Isaac Lab 3.0.0** + RSL-RL 5.5.1 | `nvcr.io/nvidia/isaac-lab:3.0.0`（Isaac Sim 6.2 / Python 3.12 / PyTorch 2.11 + CUDA 13.0 / USD / PhysX） | `robotic_grounding/` | Docker | 当前为 model-free PPO 训练、相机渲染与 GR00T 采数 |
-| **仿真与 RL（FlashCHORD）** | **Newton 1.2.0 + MuJoCo-Warp 3.8.1** | JAX `0.10.2`, `warp-lang 1.14.0`, `coacd 1.0.11`, `usd-core 26.5`, `viser 1.0.30` | `robotic_grounding/flash_chord/` | Docker / `uv` | 当前仅支持 model-free PPO / FlashSAC 并行物理训练；无照片级场景闭环渲染，尚未实现基于可微世界模型的策略学习（目标对标 Virtuoso） |
+| **仿真与 RL（FlashCHORD）** | **Newton 1.2.0 + MuJoCo-Warp 3.8.1** | JAX `0.10.2`, `warp-lang 1.14.0`, `coacd 1.0.11`, `usd-core 26.5`, `viser 1.0.30` | `robotic_grounding/flash_chord/` | Docker / `uv` | 默认 FlashSAC，保留 PPO。可选 [Virtuoso 风格实验训练器](robotic_grounding/flash_chord/VIRTUOSO.md)，仅适配 Vega 单刚体。未验证 GPU 任务成功率或加速比 |
 | **策略微调与闭环评估** | **Isaac-GR00T N1.7** + LeRobot | 外部 `Isaac-GR00T` checkout (`uv run python`) | `robotic_grounding/groot_finetune/` | 独立 Python 3.10 | 当前仅配置 `vega_sharpa_joint` 与 `lift_hold` 任务评估 |
 | **基础设施 / 运行时** | Docker + `uv` 双后端 | PyTorch `2.7.0+cu128`（GenIA 独立 `2.8.0+cu128`，Pi4 独立 `2.12.1`），CUDA 12.8 / 13.0 | `reconstruction/modules/v2d_docker/container.py`、`reconstruction/scripts/setup_cluster_uv.sh`、`tools/e2e/` | `V2D_RUNTIME=auto\|uv\|docker`、`run_e2e.sh --runtime docker\|uv` | 支持单机 Docker 与无 Docker/sudo GPU 集群（14 个按模块隔离的 `uv` 环境 + HF / Apple CDN / ModelScope 多源权重下载） |
 
@@ -96,11 +99,10 @@
    - 静态场景目前仅导出独立资产（`scene_mesh.{ply,obj}`、`scene_gaussians.ply`、`scene_collision_mesh.obj`），尚未接入 Isaac Lab / FlashCHORD 的仿真加载与闭环视觉渲染。
    - 低视角覆盖区域补全、多物体支撑/接触关系、铰接结构及物理参数重建仍缺失。
 2. **可微世界模型 RL 训练范式（P0，目标对标 [Virtuoso](https://virtuoso-piano.github.io/)）**
-   - 当前 RL 训练后端仍以 model-free 算法为主（Isaac Lab RSL-RL PPO、FlashCHORD PPO / FlashSAC），样本效率与多任务泛化/快速微调能力受限。
-   - 待基于 MuJoCo-Warp 并行仿真构建 Virtuoso 风格的可微世界模型 RL 框架：
-     - **模块化可微世界模型**：拆分为机器人动力学网络与物体/环境交互网络，基于并行仿真回放缓冲进行多步自回归 Rollout 监督。
-     - **可微想象 Rollout 策略优化**：在世界模型想象轨迹上结合 TD($\lambda$) Critic 通过一阶梯度直接反传优化策略，支持多任务通用策略预训练与新任务分钟级微调。
-     - **真机控制闭环**：面向高频机械臂/灵巧手部署的动作平滑（如 B-spline）与动力学前馈控制接口。
+   - `train-expert --rl-backend flash_chord --embodiment vega --algo virtuoso` 使用自研 JAX 原型。机器人网络预测关节和指尖，物体网络结合指尖运动预测物体位姿与速度。策略在模型中直接反传，物理仿真提供训练数据和独立检验。
+   - 单条轨迹通过 `scripts/train_virtuoso.py` 的导出模式生成，含按关节名排列的绝对控制目标。标准 `collect` 仍使用 Isaac 的 RSL-RL / ONNX 入口。
+   - [Vega Sharpa 抓纸巾盒验证](robotic_grounding/flash_chord/VIRTUOSO.md)已在单环境 CPU 仿真跑通。关闭物体辅助力后，实验策略与零残差对照均通过抬升、保持和放置评估。尚无跨任务或相对 FlashSAC 的性能结论。
+   - 待验证长期接触稳定性、模型预测误差和相同预算下的收益。GPU 回放、多任务预训练、跨任务微调、批量采数及真机控制仍待开发。
 3. **重建链路其余待升级组件（P1）**
    - 标定/深度/重力串联链路（AnyCalib + Depth Pro 2-L + GeoCalib）的一体化精度与鲁棒性。
    - 单刚体 6-DoF 追踪（FoundationPose）向多物体与强遮挡场景扩展。

@@ -6,6 +6,7 @@ from itertools import combinations
 from types import SimpleNamespace
 
 import newton
+import numpy as np
 import pytest
 
 from flash_chord.embodiments.base import BodyFrame, EmbodimentLayout, HandLayout, HandLinkGeometry
@@ -77,7 +78,7 @@ def _active(builder: _Builder) -> set[int]:
 
 
 def _pairs(builder: _Builder) -> set[tuple[int, int]]:
-    return {tuple(sorted(pair)) for pair in builder.shape_collision_filter_pairs}
+    return {(min(a, b), max(a, b)) for a, b in builder.shape_collision_filter_pairs}
 
 
 def test_capture_preserves_exact_component_and_hand_shape_ownership():
@@ -271,3 +272,33 @@ def test_real_vega_manipulation_policy_reaches_exact_backend_contact_roles():
     assert hand_hand == expected_hand_hand
     assert hand_object == expected_hand_object
     assert backend_pairs == hand_hand | hand_object
+
+
+def test_optional_ground_uses_only_the_initial_collision_mesh():
+    from flash_chord.scene.builder import _ground_height
+
+    with pytest.raises(ValueError, match="requires ground=True"):
+        CollisionPolicy(ground=False, ground_at_object_start=True)
+    policy = CollisionPolicy(ground_at_object_start=True)
+    mesh = SimpleNamespace(vertices=[[0.0, 0.0, -0.05], [0.0, 0.0, 0.05]])
+    builder = SimpleNamespace(
+        shape_flags=[int(newton.ShapeFlags.COLLIDE_SHAPES)],
+        shape_type=[int(newton.GeoType.MESH)],
+        shape_source=[mesh],
+        shape_body=[1],
+        shape_scale=[(1.0, 1.0, 2.0)],
+        shape_transform=[(0, 0, 0.02, 0, 0, 0, 1)],
+    )
+    obj = SimpleNamespace(
+        bodies=(SimpleNamespace(body_id=1, reference_body_id=0),),
+        articulations=(),
+        shapes=ShapeSpan(0, 1),
+    )
+    reference = SimpleNamespace(
+        object_body_pos_w=lambda: np.array([[[0, 0, 0.9]], [[0, 0, 1.1]]]),
+        object_body_quat_w=lambda: np.array([[[1.0, 0, 0, 0]], [[1.0, 0, 0, 0]]]),
+    )
+    assert _ground_height(builder, [obj], reference, CollisionPolicy()) == 0.0
+    assert _ground_height(builder, [obj], reference, policy) == pytest.approx(0.82)
+    with pytest.raises(ValueError, match="one free rigid object"):
+        _ground_height(builder, [obj, obj], reference, policy)
