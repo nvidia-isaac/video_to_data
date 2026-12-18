@@ -39,6 +39,38 @@ def run_haco(root: str, haco_root: str) -> str:
     return str(output)
 
 
+def run_point2pose(
+    *,
+    root: str,
+    mesh_path: str,
+    depth_dir: str,
+    output_dir: str,
+    weights_dir: str,
+    slam_dir: str | None = None,
+    mano_assets_root: str | None = None,
+    trust_scale: bool = False,
+    dev: bool = False,
+) -> None:
+    """Run the model-based tracker in the same isolated environment as EgoMatrix."""
+    run_in_container(
+        image=IMAGE_NAME,
+        module="v2d.egomatrix.lib.point2pose_tracking",
+        inputs={
+            "root": root,
+            "mesh_path": mesh_path,
+            "depth_dir": depth_dir,
+            "weights_dir": weights_dir,
+            "slam_dir": slam_dir,
+            "mano_assets_root": mano_assets_root,
+        },
+        outputs={"output_dir": output_dir},
+        extra_args={"trust_scale": trust_scale},
+        gpus=True,
+        dev=dev,
+        modules_dir=MODULES_DIR,
+    )
+
+
 def run_egomatrix(
     stage: str,
     root: str,

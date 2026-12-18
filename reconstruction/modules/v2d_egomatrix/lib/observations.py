@@ -40,6 +40,13 @@ def load_depth(path):
         return DepthImage.load(str(path)).depth
 
 
+def mano_vertices(hand, rec):
+    params = rec["mano"]
+    pose = torch.tensor(params["hand_pose"], dtype=torch.float32).reshape(1, 15, 3)
+    rot = rotation(torch.tensor(params["global_orient"], dtype=torch.float32) * hand.axis_sign)
+    return array(hand(pose)[0] @ rot.T + hand.pivot) + rec["camera"]["cam_t"]
+
+
 def estimate_scale(root: Path, model):
     """Robust median of per-frame log ratios on visible MANO raster samples."""
     intr = CameraIntrinsics.load(str(root / "intrinsics_stable.json"))
@@ -52,11 +59,7 @@ def estimate_scale(root: Path, model):
             params = rec["mano"]
             if hand is None:
                 hand = Mano(model, params["betas"], side, "cpu")
-            pose = torch.tensor(params["hand_pose"], dtype=torch.float32).reshape(1, 15, 3)
-            rot = rotation(
-                torch.tensor(params["global_orient"], dtype=torch.float32) * hand.axis_sign
-            )
-            v = array(hand(pose)[0] @ rot.T + hand.pivot) + rec["camera"]["cam_t"]
+            v = mano_vertices(hand, rec)
             if not np.isfinite(v).all() or v[:, 2].min() <= 0:
                 continue
             depth = load_depth(root / "depth" / name)

@@ -74,3 +74,33 @@ def fill_hand_gaps(valid, translations, orientations, fingers):
         else:
             interp = Slerp(known, Rotation.from_rotvec(angles[known]))
             angles[missing] = interp(sample).as_rotvec()
+
+
+def object_reference(data):
+    """Densify world-frame object targets for the fixed-rate retargeter only.
+
+    Missing pose JSONs yield identity placeholders in result.npz. Keep those
+    frames invalid in the original bundle and never synthesize contact labels.
+    """
+    from scipy.spatial.transform import Rotation, Slerp
+
+    poses = data["object_to_world_transform"].astype(np.float64)
+    valid = np.ones(len(poses), bool)
+    for key in ("object_is_valid", "camera_is_valid"):
+        if key in data:
+            valid &= data[key]
+    known = np.flatnonzero(valid)
+    missing = np.flatnonzero(~valid)
+    if not len(known):
+        raise ValueError("No valid object and camera pose for retargeting")
+    if not len(missing):
+        return poses
+    if len(known) == 1:
+        poses[missing] = poses[known[0]]
+        return poses
+    sample = missing.clip(known[0], known[-1])
+    for axis in range(3):
+        poses[missing, axis, 3] = np.interp(sample, known, poses[known, axis, 3])
+    interpolate = Slerp(known, Rotation.from_matrix(poses[known, :3, :3]))
+    poses[missing, :3, :3] = interpolate(sample).as_matrix()
+    return poses
