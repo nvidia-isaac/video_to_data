@@ -1,0 +1,53 @@
+# @package _global_
+# Vega + one rigid object. No object assistance, including after resets.
+scene:
+  world_count: 32
+  # The tissue box is convex. Keep its collision geometry as a single hull.
+  decompose_objects: false
+collision:
+  ground: true
+  ground_at_object_start: true
+sim:
+  fps: 20
+  substeps: 10
+  njmax: 1024
+embodiment:
+  config:
+    interpolated_frame_position_tolerance: null
+    interpolated_frame_orientation_tolerance: null
+    arm_feedback_scale: 20.0
+action:
+  input_mode: normalized
+  normalized_mapping: rational
+  arm_scale: 0.075
+  finger_scale: 0.15
+  rate_semantics: processed_target
+  final_target:
+    mode: ema
+    arm_ema: 0.75
+    finger_ema: 0.75
+observation:
+  object_body_velocity:
+    enabled: true
+objective:
+  hand_keypoint_frame: fingertip
+  object_keypoints:
+    weight: 20.0
+  hand_keypoints:
+    weight: 0.25
+  hand_joint_pos:
+    weight: 0.25
+  action_rate_l2:
+    weight: -0.05
+  contact_wrench_support:
+    weight: 20.0
+    excluded_sim_link_names: []
+env:
+  auto_reset: false
+  voc_scale: 0.0
+  arm_position_integral:
+    gain_s_inv2: 0.02
+    max_effort_fraction: 0.15
+reset:
+  voc_decay_steps: 0
+  reset_finger_openness: 0.0
