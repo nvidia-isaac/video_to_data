@@ -275,8 +275,8 @@ def build_parser() -> argparse.ArgumentParser:
     train.add_argument("--rl-backend", choices=("isaac_lab", "flash_chord"))
     train.add_argument(
         "--algo",
-        choices=("flash_sac", "ppo"),
-        help="FlashCHORD algorithm when --rl-backend flash_chord (default: flash_sac)",
+        choices=("flash_sac", "ppo", "virtuoso"),
+        help="FlashCHORD learner (default: flash_sac). virtuoso is an experimental Vega-only learner.",
     )
     train.add_argument("--max-iterations", type=_positive_int)
     train.add_argument("--num-envs", type=_positive_int)
@@ -952,17 +952,27 @@ def main(argv: Sequence[str] | None = None) -> int:
             algo = str(
                 _stage_value(args, config, "train_expert", "algo", default="flash_sac")
             )
+            if rl_backend != "flash_chord" and args.algo is None:
+                algo = "flash_sac"  # Ignore a previously saved FlashCHORD-only setting.
+            if algo == "virtuoso" and (rl_backend != "flash_chord" or embodiment != "vega"):
+                raise ConfigError("virtuoso requires --rl-backend flash_chord --embodiment vega")
             if rl_backend == "flash_chord" and algo == "ppo" and embodiment != "floating":
                 raise ConfigError(
                     "FlashCHORD PPO recipe is only available for --embodiment floating; "
                     "use --algo flash_sac for vega or both"
                 )
+            previous = config.stage("train_expert")
+            # A model-based update needs a replay warmup. Do not carry its budget
+            # into a different learner, or reuse the one-step smoke budget here.
+            uses_virtuoso = algo == "virtuoso"
+            if uses_virtuoso != (previous.get("algo") == "virtuoso"):
+                previous = {}
             max_iterations = int(
-                _stage_value(args, config, "train_expert", "max_iterations", default=1)
+                args.max_iterations or previous.get("max_iterations", 256 if uses_virtuoso else 1)
             )
-            num_envs = int(
-                _stage_value(args, config, "train_expert", "num_envs", default=1)
-            )
+            num_envs = int(args.num_envs or previous.get("num_envs", 32 if uses_virtuoso else 1))
+            if uses_virtuoso and max_iterations <= 32:
+                raise ConfigError("virtuoso needs --max-iterations > 32 to finish world-model warmup")
             train_params: dict[str, Any] = {
                 "embodiment": embodiment,
                 "rl_backend": rl_backend,

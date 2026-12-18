@@ -1665,6 +1665,44 @@ Path(args.save_plot_path).write_bytes(b'plot')
                 self.assertEqual(result, 0, error.getvalue())
                 self.assertIn("[DRY-RUN]", output.getvalue())
 
+    def test_virtuoso_vega_expert(self) -> None:
+        config = self.make_ready_config("virtuoso")
+        command_args = [
+            "train-expert",
+            "--config", str(config.path),
+            "--dry-run",
+            "--rl-backend", "flash_chord",
+            "--algo", "virtuoso",
+            "--embodiment", "vega",
+        ]
+        with mock.patch.object(cli.Runner, "run_many", return_value=[]) as run_many:
+            result = cli.main(command_args)
+        self.assertEqual(result, 0)
+        stage = run_many.call_args.args[0][0]
+        command = stage.commands[0].argv
+        self.assertIn("scripts/train_virtuoso.py", command)
+        self.assertIn("experiment=dexmate_sharpa_virtuoso", command)
+        self.assertIn("training.iterations=256", command)
+        self.assertIn("scene.world_count=32", command)
+        self.assertEqual(stage.outputs[0], config.run_root / "train_expert/vega/virtuoso")
+        with mock.patch.object(cli.Runner, "run_many", return_value=[]) as run_many:
+            result = cli.main([*command_args, "--max-iterations", "64", "--num-envs", "1"])
+        self.assertEqual(result, 0)
+        command = run_many.call_args.args[0][0].commands[0].argv
+        self.assertIn("training.iterations=64", command)
+        self.assertIn("scene.world_count=1", command)
+
+        error = io.StringIO()
+        with redirect_stderr(error):
+            result = cli.main([*command_args, "--max-iterations", "32"])
+        self.assertEqual(result, 2)
+        self.assertIn("warmup", error.getvalue())
+        for backend, embodiment in (("isaac_lab", "vega"), ("flash_chord", "both")):
+            with self.assertRaisesRegex(ValueError, "virtuoso requires"):
+                train_expert_stages(
+                    config, embodiment, rl_backend=backend, algo="virtuoso", max_iterations=256, num_envs=16
+                )
+
     def test_train_expert_defaults_to_the_documented_vega_smoke(self) -> None:
         config = self.make_ready_config("train-default")
         with mock.patch.object(cli.Runner, "run_many", return_value=[]) as run_many:

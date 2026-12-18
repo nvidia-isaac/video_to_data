@@ -299,6 +299,19 @@ def _object_lowest_world_z(
     return lowest
 
 
+def _ground_height(
+    builder: newton.ModelBuilder, objects: list[ObjectBinding], reference: Reference, collision: CollisionPolicy
+) -> float:
+    """Place a fixed support at the frame-zero mesh bottom only when requested."""
+    if not collision.ground_at_object_start:
+        return 0.0
+    if len(objects) != 1 or len(objects[0].bodies) != 1 or objects[0].articulations:
+        raise ValueError("ground_at_object_start requires one free rigid object")
+    return _object_lowest_world_z(
+        builder, objects[0], reference.object_body_pos_w()[0], reference.object_body_quat_w()[0]
+    )
+
+
 def _scale_transform_translation(transform, scale: float):
     values = [float(transform[index]) for index in range(7)]
     values[:3] = [scale * value for value in values[:3]]
@@ -456,7 +469,8 @@ def build_scene(
         preserve_bottom_height=collision.ground,
     )
     if collision.ground:
-        builder.add_ground_plane(cfg=replace(builder.default_shape_cfg, mu=float(contact_friction)))
+        height = _ground_height(copy, objects, reference, collision)
+        builder.add_ground_plane(height=height, cfg=replace(builder.default_shape_cfg, mu=float(contact_friction)))
     model = builder.finalize()
     return Scene(
         model=model,

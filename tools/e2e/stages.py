@@ -932,6 +932,8 @@ def train_expert_stages(
 ) -> list[Stage]:
     """Build source-expert training stages for the selected embodiment."""
     backend = rl_backend or config.rl_backend
+    if algo == "virtuoso" and (backend != "flash_chord" or embodiment != "vega"):
+        raise ValueError("virtuoso requires --rl-backend flash_chord --embodiment vega")
     stages: list[Stage] = []
     for name in _embodiments(embodiment):
         robot_name = "sharpa_wave" if name == "floating" else "vega_sharpa"
@@ -956,6 +958,12 @@ def train_expert_stages(
                 script = "scripts/train_rl.py"
                 experiment = "sharpa_ppo"
                 budget_override = f"training.max_iterations={max_iterations}"
+            elif algo == "virtuoso":
+                script = "scripts/train_virtuoso.py"
+                experiment = "dexmate_sharpa_virtuoso"
+                budget_override = f"training.iterations={max_iterations}"
+                output_host = output_host / "virtuoso"
+                output_runtime = output_runtime / "virtuoso"
             elif algo == "flash_sac":
                 script = "scripts/train_flash_sac.py"
                 experiment = (
