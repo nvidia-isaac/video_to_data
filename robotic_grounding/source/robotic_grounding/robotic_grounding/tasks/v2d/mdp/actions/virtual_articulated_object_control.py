@@ -123,14 +123,14 @@ class VirtualArticulatedObjectControl(ActionTerm):
 
         # Object physical properties
         self._root_body_idx = self.object.find_bodies([self.cfg.root_body_name])[0][0]
-        body_masses = self.object.root_physx_view.get_masses().to(self.device)
+        body_masses = self.object.root_view.get_masses().to(self.device)
         self.object_mass = body_masses.sum(dim=-1).unsqueeze(-1)  # (num_envs, 1)
-        body_inertias = self.object.root_physx_view.get_inertias().to(self.device)
+        body_inertias = self.object.root_view.get_inertias().to(self.device)
         self.object_inertia = body_inertias[:, self._root_body_idx, :]  # (num_envs, 9)
-        body_coms = self.object.root_physx_view.get_coms().to(self.device)
+        body_coms = self.object.root_view.get_coms().to(self.device)
         self.object_com = body_coms[:, self._root_body_idx, :]  # (num_envs, 7)
 
-        self.root_com_pose_b = self.object.data._root_physx_view.get_coms()[:, 0].to(
+        self.root_com_pose_b = self.object.root_view.get_coms()[:, 0].to(
             self.device
         )  # quat in xyzw format
 
@@ -229,7 +229,9 @@ class VirtualArticulatedObjectControl(ActionTerm):
             env_ids=env_ids,
             is_global=False,
         )
-        self.object.set_joint_effort_target(self._efforts[env_ids], env_ids=env_ids)
+        self.object.actuators.target_command.set_effort_index(
+            value=self._efforts[env_ids], env_ids=env_ids
+        )
         self.object.write_data_to_sim()
 
     def apply_actions(self) -> None:
@@ -243,8 +245,8 @@ class VirtualArticulatedObjectControl(ActionTerm):
                 :, self._root_body_idx, :
             ],
             root_body_wxyz=self.command.object_orientation_e[:, self._root_body_idx, :],
-            root_link_vel_w=self.object.data.root_com_vel_w,
-            root_link_quat_w=self.object.data.root_link_quat_w,
+            root_link_vel_w=self.object.data.root_com_vel_w.torch.clone(),
+            root_link_quat_w=self.object.data.root_link_quat_w.torch,
             root_com_pos_b=self.root_com_pose_b[..., :3],
             command_position_e=self.command.object_body_position_command_e[
                 :, self._root_body_idx, :
@@ -253,11 +255,11 @@ class VirtualArticulatedObjectControl(ActionTerm):
                 :, self._root_body_idx, :
             ],
             object_mass=self.object_mass,
-            projected_gravity_b=self.object.data.projected_gravity_b,
+            projected_gravity_b=self.object.data.projected_gravity_b.torch,
             scale_factor=self.command.virtual_object_controller_scale_factor_per_env,
             command_joint_pos=command_joint_pos,
-            joint_pos=self.object.data.joint_pos,
-            joint_vel=self.object.data.joint_vel,
+            joint_pos=self.object.data.joint_pos.torch,
+            joint_vel=self.object.data.joint_vel.torch,
             linear_stiffness=self._tracking_controller_linear_stiffness,
             linear_damping=self._tracking_controller_linear_damping,
             angular_stiffness=self._tracking_controller_angular_stiffness,
@@ -276,7 +278,7 @@ class VirtualArticulatedObjectControl(ActionTerm):
         )
 
         # Apply joint effort.
-        self.object.set_joint_effort_target(effort)
+        self.object.actuators.target_command.set_effort_index(value=effort)
         self.object.write_data_to_sim()
 
         self._raw_actions[..., :3] = force

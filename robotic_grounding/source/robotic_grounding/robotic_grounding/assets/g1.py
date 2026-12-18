@@ -7,6 +7,7 @@ import os
 import isaaclab.sim as sim_utils
 from isaaclab.actuators import ImplicitActuatorCfg
 from isaaclab.assets.articulation import ArticulationCfg
+from isaaclab_physx.sim.schemas import PhysxArticulationCfg, PhysxRigidBodyCfg
 
 from robotic_grounding.assets import ASSET_DIR
 from robotic_grounding.assets.actuators import DelayedImplicitActuatorCfg
@@ -39,10 +40,9 @@ VELOCITY_LIMIT_1515 = 23.0
 G1_CYLINDER_DEX_CFG = ArticulationCfg(
     spawn=sim_utils.UrdfFileCfg(
         fix_base=False,
-        replace_cylinders_with_capsules=True,
         asset_path=f"{ASSET_DIR}/urdfs/g1/main.urdf",
         activate_contact_sensors=True,
-        rigid_props=sim_utils.RigidBodyPropertiesCfg(
+        rigid_props=PhysxRigidBodyCfg(
             disable_gravity=False,
             retain_accelerations=False,
             linear_damping=0.0,
@@ -51,7 +51,7 @@ G1_CYLINDER_DEX_CFG = ArticulationCfg(
             max_angular_velocity=1000.0,
             max_depenetration_velocity=1.0,
         ),
-        articulation_props=sim_utils.ArticulationRootPropertiesCfg(
+        articulation_props=PhysxArticulationCfg(
             enabled_self_collisions=True,
             solver_position_iteration_count=8,
             solver_velocity_iteration_count=4,
@@ -85,13 +85,13 @@ G1_CYLINDER_DEX_CFG = ArticulationCfg(
                 ".*_hip_pitch_joint",
                 ".*_knee_joint",
             ],
-            effort_limit_sim={
+            joint_effort_limit={
                 ".*_hip_yaw_joint": 88.0,
                 ".*_hip_roll_joint": 139.0,
                 ".*_hip_pitch_joint": 88.0,
                 ".*_knee_joint": 139.0,
             },
-            velocity_limit_sim={
+            joint_velocity_limit={
                 ".*_hip_yaw_joint": 32.0,
                 ".*_hip_roll_joint": 20.0,
                 ".*_hip_pitch_joint": 32.0,
@@ -117,24 +117,24 @@ G1_CYLINDER_DEX_CFG = ArticulationCfg(
             },
         ),
         "feet": ImplicitActuatorCfg(
-            effort_limit_sim=50.0,
-            velocity_limit_sim=37.0,
+            joint_effort_limit=50.0,
+            joint_velocity_limit=37.0,
             joint_names_expr=[".*_ankle_pitch_joint", ".*_ankle_roll_joint"],
             stiffness=2.0 * STIFFNESS_5020,
             damping=2.0 * DAMPING_5020,
             armature=2.0 * ARMATURE_5020,
         ),
         "waist": ImplicitActuatorCfg(
-            effort_limit_sim=50,
-            velocity_limit_sim=37.0,
+            joint_effort_limit=50,
+            joint_velocity_limit=37.0,
             joint_names_expr=["waist_roll_joint", "waist_pitch_joint"],
             stiffness=2.0 * STIFFNESS_5020,
             damping=2.0 * DAMPING_5020,
             armature=2.0 * ARMATURE_5020,
         ),
         "waist_yaw": ImplicitActuatorCfg(
-            effort_limit_sim=88,
-            velocity_limit_sim=32.0,
+            joint_effort_limit=88,
+            joint_velocity_limit=32.0,
             joint_names_expr=["waist_yaw_joint"],
             stiffness=STIFFNESS_7520_14,
             damping=DAMPING_7520_14,
@@ -150,7 +150,7 @@ G1_CYLINDER_DEX_CFG = ArticulationCfg(
                 ".*_wrist_pitch_joint",
                 ".*_wrist_yaw_joint",
             ],
-            effort_limit_sim={
+            joint_effort_limit={
                 ".*_shoulder_pitch_joint": 25.0,
                 ".*_shoulder_roll_joint": 25.0,
                 ".*_shoulder_yaw_joint": 25.0,
@@ -159,7 +159,7 @@ G1_CYLINDER_DEX_CFG = ArticulationCfg(
                 ".*_wrist_pitch_joint": 5.0,
                 ".*_wrist_yaw_joint": 5.0,
             },
-            velocity_limit_sim={
+            joint_velocity_limit={
                 ".*_shoulder_pitch_joint": 37.0,
                 ".*_shoulder_roll_joint": 37.0,
                 ".*_shoulder_yaw_joint": 37.0,
@@ -204,10 +204,9 @@ asset_abs_path = os.path.abspath(
 G1_CYLINDER_CFG = ArticulationCfg(
     spawn=sim_utils.UrdfFileCfg(
         fix_base=False,
-        replace_cylinders_with_capsules=True,
         asset_path=f"{ASSET_DIR}/urdfs/g1/main_nodex.urdf",
         activate_contact_sensors=True,
-        rigid_props=sim_utils.RigidBodyPropertiesCfg(
+        rigid_props=PhysxRigidBodyCfg(
             disable_gravity=False,
             retain_accelerations=False,
             linear_damping=0.0,
@@ -216,7 +215,7 @@ G1_CYLINDER_CFG = ArticulationCfg(
             max_angular_velocity=1000.0,
             max_depenetration_velocity=1.0,
         ),
-        articulation_props=sim_utils.ArticulationRootPropertiesCfg(
+        articulation_props=PhysxArticulationCfg(
             enabled_self_collisions=True,
             solver_position_iteration_count=8,
             solver_velocity_iteration_count=4,
@@ -230,7 +229,7 @@ G1_CYLINDER_CFG = ArticulationCfg(
     # spawn=sim_utils.UsdFileCfg(
     #         usd_path=asset_abs_path,
     #         activate_contact_sensors=True,
-    #         rigid_props=sim_utils.RigidBodyPropertiesCfg(
+    #         rigid_props=PhysxRigidBodyCfg(
     #             disable_gravity=False,
     #             retain_accelerations=False,
     #             linear_damping=0.0,
@@ -239,7 +238,7 @@ G1_CYLINDER_CFG = ArticulationCfg(
     #             max_angular_velocity=1000.0,
     #             max_depenetration_velocity=1.0,
     #         ),
-    #         articulation_props=sim_utils.ArticulationRootPropertiesCfg(
+    #         articulation_props=PhysxArticulationCfg(
     #             enabled_self_collisions=True, solver_position_iteration_count=8, solver_velocity_iteration_count=4
     #         ),
     # ),
@@ -266,13 +265,13 @@ G1_CYLINDER_CFG = ArticulationCfg(
                 ".*_hip_pitch_joint",
                 ".*_knee_joint",
             ],
-            effort_limit_sim={
+            joint_effort_limit={
                 ".*_hip_yaw_joint": 88.0,
                 ".*_hip_roll_joint": 139.0,
                 ".*_hip_pitch_joint": 88.0,
                 ".*_knee_joint": 139.0,
             },
-            velocity_limit_sim={
+            joint_velocity_limit={
                 ".*_hip_yaw_joint": 32.0,
                 ".*_hip_roll_joint": 20.0,
                 ".*_hip_pitch_joint": 32.0,
@@ -298,24 +297,24 @@ G1_CYLINDER_CFG = ArticulationCfg(
             },
         ),
         "feet": ImplicitActuatorCfg(
-            effort_limit_sim=50.0,
-            velocity_limit_sim=37.0,
+            joint_effort_limit=50.0,
+            joint_velocity_limit=37.0,
             joint_names_expr=[".*_ankle_pitch_joint", ".*_ankle_roll_joint"],
             stiffness=2.0 * STIFFNESS_5020,
             damping=2.0 * DAMPING_5020,
             armature=2.0 * ARMATURE_5020,
         ),
         "waist": ImplicitActuatorCfg(
-            effort_limit_sim=50,
-            velocity_limit_sim=37.0,
+            joint_effort_limit=50,
+            joint_velocity_limit=37.0,
             joint_names_expr=["waist_roll_joint", "waist_pitch_joint"],
             stiffness=2.0 * STIFFNESS_5020,
             damping=2.0 * DAMPING_5020,
             armature=2.0 * ARMATURE_5020,
         ),
         "waist_yaw": ImplicitActuatorCfg(
-            effort_limit_sim=88,
-            velocity_limit_sim=32.0,
+            joint_effort_limit=88,
+            joint_velocity_limit=32.0,
             joint_names_expr=["waist_yaw_joint"],
             stiffness=STIFFNESS_7520_14,
             damping=DAMPING_7520_14,
@@ -331,7 +330,7 @@ G1_CYLINDER_CFG = ArticulationCfg(
                 ".*_wrist_pitch_joint",
                 ".*_wrist_yaw_joint",
             ],
-            effort_limit_sim={
+            joint_effort_limit={
                 ".*_shoulder_pitch_joint": 25.0,
                 ".*_shoulder_roll_joint": 25.0,
                 ".*_shoulder_yaw_joint": 25.0,
@@ -340,7 +339,7 @@ G1_CYLINDER_CFG = ArticulationCfg(
                 ".*_wrist_pitch_joint": 5.0,
                 ".*_wrist_yaw_joint": 5.0,
             },
-            velocity_limit_sim={
+            joint_velocity_limit={
                 ".*_shoulder_pitch_joint": 37.0,
                 ".*_shoulder_roll_joint": 37.0,
                 ".*_shoulder_yaw_joint": 37.0,
@@ -384,10 +383,9 @@ G1_CYLINDER_CFG = ArticulationCfg(
 G1_CYLINDER_MODEL_12_CFG = ArticulationCfg(
     spawn=sim_utils.UrdfFileCfg(
         fix_base=False,
-        replace_cylinders_with_capsules=True,
         asset_path=f"{ASSET_DIR}/urdfs/g1/main_nodex.urdf",
         activate_contact_sensors=True,
-        rigid_props=sim_utils.RigidBodyPropertiesCfg(
+        rigid_props=PhysxRigidBodyCfg(
             disable_gravity=False,
             retain_accelerations=False,
             linear_damping=0.0,
@@ -396,7 +394,7 @@ G1_CYLINDER_MODEL_12_CFG = ArticulationCfg(
             max_angular_velocity=1000.0,
             max_depenetration_velocity=1.0,
         ),
-        articulation_props=sim_utils.ArticulationRootPropertiesCfg(
+        articulation_props=PhysxArticulationCfg(
             enabled_self_collisions=True,
             solver_position_iteration_count=8,
             solver_velocity_iteration_count=4,
@@ -430,13 +428,13 @@ G1_CYLINDER_MODEL_12_CFG = ArticulationCfg(
                 ".*_hip_pitch_joint",
                 ".*_knee_joint",
             ],
-            effort_limit_sim={
+            joint_effort_limit={
                 ".*_hip_yaw_joint": 88.0,
                 ".*_hip_roll_joint": 139.0,
                 ".*_hip_pitch_joint": 139.0,
                 ".*_knee_joint": 139.0,
             },
-            velocity_limit_sim={
+            joint_velocity_limit={
                 ".*_hip_yaw_joint": 32.0,
                 ".*_hip_roll_joint": 20.0,
                 ".*_hip_pitch_joint": 20.0,
@@ -462,24 +460,24 @@ G1_CYLINDER_MODEL_12_CFG = ArticulationCfg(
             },
         ),
         "feet": ImplicitActuatorCfg(
-            effort_limit_sim=50.0,
-            velocity_limit_sim=37.0,
+            joint_effort_limit=50.0,
+            joint_velocity_limit=37.0,
             joint_names_expr=[".*_ankle_pitch_joint", ".*_ankle_roll_joint"],
             stiffness=2.0 * STIFFNESS_5020,
             damping=2.0 * DAMPING_5020,
             armature=2.0 * ARMATURE_5020,
         ),
         "waist": ImplicitActuatorCfg(
-            effort_limit_sim=50,
-            velocity_limit_sim=37.0,
+            joint_effort_limit=50,
+            joint_velocity_limit=37.0,
             joint_names_expr=["waist_roll_joint", "waist_pitch_joint"],
             stiffness=2.0 * STIFFNESS_5020,
             damping=2.0 * DAMPING_5020,
             armature=2.0 * ARMATURE_5020,
         ),
         "waist_yaw": ImplicitActuatorCfg(
-            effort_limit_sim=88,
-            velocity_limit_sim=32.0,
+            joint_effort_limit=88,
+            joint_velocity_limit=32.0,
             joint_names_expr=["waist_yaw_joint"],
             stiffness=STIFFNESS_7520_14,
             damping=DAMPING_7520_14,
@@ -495,7 +493,7 @@ G1_CYLINDER_MODEL_12_CFG = ArticulationCfg(
                 ".*_wrist_pitch_joint",
                 ".*_wrist_yaw_joint",
             ],
-            effort_limit_sim={
+            joint_effort_limit={
                 ".*_shoulder_pitch_joint": 25.0,
                 ".*_shoulder_roll_joint": 25.0,
                 ".*_shoulder_yaw_joint": 25.0,
@@ -504,7 +502,7 @@ G1_CYLINDER_MODEL_12_CFG = ArticulationCfg(
                 ".*_wrist_pitch_joint": 5.0,
                 ".*_wrist_yaw_joint": 5.0,
             },
-            velocity_limit_sim={
+            joint_velocity_limit={
                 ".*_shoulder_pitch_joint": 37.0,
                 ".*_shoulder_roll_joint": 37.0,
                 ".*_shoulder_yaw_joint": 37.0,
@@ -547,10 +545,9 @@ G1_CYLINDER_MODEL_12_CFG = ArticulationCfg(
 G1_CYLINDER_MODEL_12_DEX_CFG = ArticulationCfg(
     spawn=sim_utils.UrdfFileCfg(
         fix_base=False,
-        replace_cylinders_with_capsules=True,
         asset_path=f"{ASSET_DIR}/urdfs/g1/main.urdf",
         activate_contact_sensors=True,
-        rigid_props=sim_utils.RigidBodyPropertiesCfg(
+        rigid_props=PhysxRigidBodyCfg(
             disable_gravity=False,
             retain_accelerations=False,
             linear_damping=0.0,
@@ -559,7 +556,7 @@ G1_CYLINDER_MODEL_12_DEX_CFG = ArticulationCfg(
             max_angular_velocity=1000.0,
             max_depenetration_velocity=1.0,
         ),
-        articulation_props=sim_utils.ArticulationRootPropertiesCfg(
+        articulation_props=PhysxArticulationCfg(
             enabled_self_collisions=True,
             solver_position_iteration_count=8,
             solver_velocity_iteration_count=4,
@@ -573,7 +570,7 @@ G1_CYLINDER_MODEL_12_DEX_CFG = ArticulationCfg(
     # spawn=sim_utils.UsdFileCfg(
     #         usd_path=os.path.abspath("groot/rl/data/robots/g1/g1_29dof_with_hand_rev_1_0_homie.usd"),
     #         activate_contact_sensors=True,
-    #         rigid_props=sim_utils.RigidBodyPropertiesCfg(
+    #         rigid_props=PhysxRigidBodyCfg(
     #             disable_gravity=False,
     #             retain_accelerations=False,
     #             linear_damping=0.0,
@@ -582,7 +579,7 @@ G1_CYLINDER_MODEL_12_DEX_CFG = ArticulationCfg(
     #             max_angular_velocity=1000.0,
     #             max_depenetration_velocity=1.0,
     #         ),
-    #         articulation_props=sim_utils.ArticulationRootPropertiesCfg(
+    #         articulation_props=PhysxArticulationCfg(
     #             enabled_self_collisions=True, solver_position_iteration_count=8, solver_velocity_iteration_count=4
     #         ),
     # ),
@@ -609,13 +606,13 @@ G1_CYLINDER_MODEL_12_DEX_CFG = ArticulationCfg(
                 ".*_hip_pitch_joint",
                 ".*_knee_joint",
             ],
-            effort_limit_sim={
+            joint_effort_limit={
                 ".*_hip_yaw_joint": 88.0,
                 ".*_hip_roll_joint": 139.0,
                 ".*_hip_pitch_joint": 139.0,
                 ".*_knee_joint": 139.0,
             },
-            velocity_limit_sim={
+            joint_velocity_limit={
                 ".*_hip_yaw_joint": 32.0,
                 ".*_hip_roll_joint": 20.0,
                 ".*_hip_pitch_joint": 20.0,
@@ -641,24 +638,24 @@ G1_CYLINDER_MODEL_12_DEX_CFG = ArticulationCfg(
             },
         ),
         "feet": ImplicitActuatorCfg(
-            effort_limit_sim=50.0,
-            velocity_limit_sim=37.0,
+            joint_effort_limit=50.0,
+            joint_velocity_limit=37.0,
             joint_names_expr=[".*_ankle_pitch_joint", ".*_ankle_roll_joint"],
             stiffness=2.0 * STIFFNESS_5020,
             damping=2.0 * DAMPING_5020,
             armature=2.0 * ARMATURE_5020,
         ),
         "waist": ImplicitActuatorCfg(
-            effort_limit_sim=50,
-            velocity_limit_sim=37.0,
+            joint_effort_limit=50,
+            joint_velocity_limit=37.0,
             joint_names_expr=["waist_roll_joint", "waist_pitch_joint"],
             stiffness=2.0 * STIFFNESS_5020,
             damping=2.0 * DAMPING_5020,
             armature=2.0 * ARMATURE_5020,
         ),
         "waist_yaw": ImplicitActuatorCfg(
-            effort_limit_sim=88,
-            velocity_limit_sim=32.0,
+            joint_effort_limit=88,
+            joint_velocity_limit=32.0,
             joint_names_expr=["waist_yaw_joint"],
             stiffness=STIFFNESS_7520_14,
             damping=DAMPING_7520_14,
@@ -674,7 +671,7 @@ G1_CYLINDER_MODEL_12_DEX_CFG = ArticulationCfg(
                 ".*_wrist_pitch_joint",
                 ".*_wrist_yaw_joint",
             ],
-            effort_limit_sim={
+            joint_effort_limit={
                 ".*_shoulder_pitch_joint": 25.0,
                 ".*_shoulder_roll_joint": 25.0,
                 ".*_shoulder_yaw_joint": 25.0,
@@ -683,7 +680,7 @@ G1_CYLINDER_MODEL_12_DEX_CFG = ArticulationCfg(
                 ".*_wrist_pitch_joint": 5.0,
                 ".*_wrist_yaw_joint": 5.0,
             },
-            velocity_limit_sim={
+            joint_velocity_limit={
                 ".*_shoulder_pitch_joint": 37.0,
                 ".*_shoulder_roll_joint": 37.0,
                 ".*_shoulder_yaw_joint": 37.0,
@@ -726,10 +723,9 @@ G1_CYLINDER_MODEL_12_DEX_CFG = ArticulationCfg(
 G1_CYLINDER_MODEL_12_DEX_WAIST_CFG = ArticulationCfg(
     spawn=sim_utils.UrdfFileCfg(
         fix_base=False,
-        replace_cylinders_with_capsules=True,
         asset_path=f"{ASSET_DIR}/urdfs/g1/main.urdf",
         activate_contact_sensors=True,
-        rigid_props=sim_utils.RigidBodyPropertiesCfg(
+        rigid_props=PhysxRigidBodyCfg(
             disable_gravity=False,
             retain_accelerations=False,
             linear_damping=0.0,
@@ -738,7 +734,7 @@ G1_CYLINDER_MODEL_12_DEX_WAIST_CFG = ArticulationCfg(
             max_angular_velocity=1000.0,
             max_depenetration_velocity=1.0,
         ),
-        articulation_props=sim_utils.ArticulationRootPropertiesCfg(
+        articulation_props=PhysxArticulationCfg(
             enabled_self_collisions=True,
             solver_position_iteration_count=8,
             solver_velocity_iteration_count=4,
@@ -772,13 +768,13 @@ G1_CYLINDER_MODEL_12_DEX_WAIST_CFG = ArticulationCfg(
                 ".*_hip_pitch_joint",
                 ".*_knee_joint",
             ],
-            effort_limit_sim={
+            joint_effort_limit={
                 ".*_hip_yaw_joint": 88.0,
                 ".*_hip_roll_joint": 139.0,
                 ".*_hip_pitch_joint": 139.0,
                 ".*_knee_joint": 139.0,
             },
-            velocity_limit_sim={
+            joint_velocity_limit={
                 ".*_hip_yaw_joint": 32.0,
                 ".*_hip_roll_joint": 20.0,
                 ".*_hip_pitch_joint": 20.0,
@@ -804,24 +800,24 @@ G1_CYLINDER_MODEL_12_DEX_WAIST_CFG = ArticulationCfg(
             },
         ),
         "feet": ImplicitActuatorCfg(
-            effort_limit_sim=50.0,
-            velocity_limit_sim=37.0,
+            joint_effort_limit=50.0,
+            joint_velocity_limit=37.0,
             joint_names_expr=[".*_ankle_pitch_joint", ".*_ankle_roll_joint"],
             stiffness=2.0 * STIFFNESS_5020,
             damping=2.0 * DAMPING_5020,
             armature=2.0 * ARMATURE_5020,
         ),
         "waist": ImplicitActuatorCfg(
-            effort_limit_sim=50,
-            velocity_limit_sim=37.0,
+            joint_effort_limit=50,
+            joint_velocity_limit=37.0,
             joint_names_expr=["waist_roll_joint", "waist_pitch_joint"],
             stiffness=300.0,
             damping=5.0,
             armature=2.0 * ARMATURE_5020,
         ),
         "waist_yaw": ImplicitActuatorCfg(
-            effort_limit_sim=88,
-            velocity_limit_sim=32.0,
+            joint_effort_limit=88,
+            joint_velocity_limit=32.0,
             joint_names_expr=["waist_yaw_joint"],
             stiffness=300.0,
             damping=5.0,
@@ -837,7 +833,7 @@ G1_CYLINDER_MODEL_12_DEX_WAIST_CFG = ArticulationCfg(
                 ".*_wrist_pitch_joint",
                 ".*_wrist_yaw_joint",
             ],
-            effort_limit_sim={
+            joint_effort_limit={
                 ".*_shoulder_pitch_joint": 25.0,
                 ".*_shoulder_roll_joint": 25.0,
                 ".*_shoulder_yaw_joint": 25.0,
@@ -846,7 +842,7 @@ G1_CYLINDER_MODEL_12_DEX_WAIST_CFG = ArticulationCfg(
                 ".*_wrist_pitch_joint": 5.0,
                 ".*_wrist_yaw_joint": 5.0,
             },
-            velocity_limit_sim={
+            joint_velocity_limit={
                 ".*_shoulder_pitch_joint": 37.0,
                 ".*_shoulder_roll_joint": 37.0,
                 ".*_shoulder_yaw_joint": 37.0,
@@ -889,10 +885,9 @@ G1_CYLINDER_MODEL_12_DEX_WAIST_CFG = ArticulationCfg(
 G1_CYLINDER_MODEL_12_DEX_DELAYED_CFG = ArticulationCfg(
     spawn=sim_utils.UrdfFileCfg(
         fix_base=False,
-        replace_cylinders_with_capsules=True,
         asset_path=f"{ASSET_DIR}/urdfs/g1/main.urdf",
         activate_contact_sensors=True,
-        rigid_props=sim_utils.RigidBodyPropertiesCfg(
+        rigid_props=PhysxRigidBodyCfg(
             disable_gravity=False,
             retain_accelerations=False,
             linear_damping=0.0,
@@ -901,7 +896,7 @@ G1_CYLINDER_MODEL_12_DEX_DELAYED_CFG = ArticulationCfg(
             max_angular_velocity=1000.0,
             max_depenetration_velocity=1.0,
         ),
-        articulation_props=sim_utils.ArticulationRootPropertiesCfg(
+        articulation_props=PhysxArticulationCfg(
             enabled_self_collisions=True,
             solver_position_iteration_count=8,
             solver_velocity_iteration_count=4,
@@ -937,13 +932,13 @@ G1_CYLINDER_MODEL_12_DEX_DELAYED_CFG = ArticulationCfg(
                 ".*_hip_pitch_joint",
                 ".*_knee_joint",
             ],
-            effort_limit_sim={
+            joint_effort_limit={
                 ".*_hip_yaw_joint": 88.0,
                 ".*_hip_roll_joint": 139.0,
                 ".*_hip_pitch_joint": 139.0,
                 ".*_knee_joint": 139.0,
             },
-            velocity_limit_sim={
+            joint_velocity_limit={
                 ".*_hip_yaw_joint": 32.0,
                 ".*_hip_roll_joint": 20.0,
                 ".*_hip_pitch_joint": 20.0,
@@ -971,8 +966,8 @@ G1_CYLINDER_MODEL_12_DEX_DELAYED_CFG = ArticulationCfg(
         "feet": DelayedImplicitActuatorCfg(
             min_delay=0,
             max_delay=2,
-            effort_limit_sim=50.0,
-            velocity_limit_sim=37.0,
+            joint_effort_limit=50.0,
+            joint_velocity_limit=37.0,
             joint_names_expr=[".*_ankle_pitch_joint", ".*_ankle_roll_joint"],
             stiffness=2.0 * STIFFNESS_5020,
             damping=2.0 * DAMPING_5020,
@@ -981,8 +976,8 @@ G1_CYLINDER_MODEL_12_DEX_DELAYED_CFG = ArticulationCfg(
         "waist": DelayedImplicitActuatorCfg(
             min_delay=0,
             max_delay=2,
-            effort_limit_sim=50,
-            velocity_limit_sim=37.0,
+            joint_effort_limit=50,
+            joint_velocity_limit=37.0,
             joint_names_expr=["waist_roll_joint", "waist_pitch_joint"],
             stiffness=2.0 * STIFFNESS_5020,
             damping=2.0 * DAMPING_5020,
@@ -991,8 +986,8 @@ G1_CYLINDER_MODEL_12_DEX_DELAYED_CFG = ArticulationCfg(
         "waist_yaw": DelayedImplicitActuatorCfg(
             min_delay=0,
             max_delay=2,
-            effort_limit_sim=88,
-            velocity_limit_sim=32.0,
+            joint_effort_limit=88,
+            joint_velocity_limit=32.0,
             joint_names_expr=["waist_yaw_joint"],
             stiffness=STIFFNESS_7520_14,
             damping=DAMPING_7520_14,
@@ -1010,7 +1005,7 @@ G1_CYLINDER_MODEL_12_DEX_DELAYED_CFG = ArticulationCfg(
                 ".*_wrist_pitch_joint",
                 ".*_wrist_yaw_joint",
             ],
-            effort_limit_sim={
+            joint_effort_limit={
                 ".*_shoulder_pitch_joint": 25.0,
                 ".*_shoulder_roll_joint": 25.0,
                 ".*_shoulder_yaw_joint": 25.0,
@@ -1019,7 +1014,7 @@ G1_CYLINDER_MODEL_12_DEX_DELAYED_CFG = ArticulationCfg(
                 ".*_wrist_pitch_joint": 5.0,
                 ".*_wrist_yaw_joint": 5.0,
             },
-            velocity_limit_sim={
+            joint_velocity_limit={
                 ".*_shoulder_pitch_joint": 37.0,
                 ".*_shoulder_roll_joint": 37.0,
                 ".*_shoulder_yaw_joint": 37.0,
@@ -1066,7 +1061,7 @@ G1_CYLINDER_MODEL_12_HANDS_DEX_DELAYED_CFG = ArticulationCfg(
         merge_fixed_joints=False,  # Keep palm_link separate from wrist_yaw_link
         asset_path=f"{ASSET_DIR}/urdfs/g1/main_with_hand.urdf",
         activate_contact_sensors=True,
-        rigid_props=sim_utils.RigidBodyPropertiesCfg(
+        rigid_props=PhysxRigidBodyCfg(
             disable_gravity=False,
             retain_accelerations=False,
             linear_damping=0.0,
@@ -1075,7 +1070,7 @@ G1_CYLINDER_MODEL_12_HANDS_DEX_DELAYED_CFG = ArticulationCfg(
             max_angular_velocity=1000.0,
             max_depenetration_velocity=1.0,
         ),
-        articulation_props=sim_utils.ArticulationRootPropertiesCfg(
+        articulation_props=PhysxArticulationCfg(
             enabled_self_collisions=True,
             solver_position_iteration_count=8,
             solver_velocity_iteration_count=4,
@@ -1111,13 +1106,13 @@ G1_CYLINDER_MODEL_12_HANDS_DEX_DELAYED_CFG = ArticulationCfg(
                 ".*_hip_pitch_joint",
                 ".*_knee_joint",
             ],
-            effort_limit_sim={
+            joint_effort_limit={
                 ".*_hip_yaw_joint": 88.0,
                 ".*_hip_roll_joint": 139.0,
                 ".*_hip_pitch_joint": 139.0,
                 ".*_knee_joint": 139.0,
             },
-            velocity_limit_sim={
+            joint_velocity_limit={
                 ".*_hip_yaw_joint": 32.0,
                 ".*_hip_roll_joint": 20.0,
                 ".*_hip_pitch_joint": 20.0,
@@ -1145,8 +1140,8 @@ G1_CYLINDER_MODEL_12_HANDS_DEX_DELAYED_CFG = ArticulationCfg(
         "feet": DelayedImplicitActuatorCfg(
             min_delay=0,
             max_delay=2,
-            effort_limit_sim=50.0,
-            velocity_limit_sim=37.0,
+            joint_effort_limit=50.0,
+            joint_velocity_limit=37.0,
             joint_names_expr=[".*_ankle_pitch_joint", ".*_ankle_roll_joint"],
             stiffness=2.0 * STIFFNESS_5020,
             damping=2.0 * DAMPING_5020,
@@ -1155,8 +1150,8 @@ G1_CYLINDER_MODEL_12_HANDS_DEX_DELAYED_CFG = ArticulationCfg(
         "waist": DelayedImplicitActuatorCfg(
             min_delay=0,
             max_delay=2,
-            effort_limit_sim=50,
-            velocity_limit_sim=37.0,
+            joint_effort_limit=50,
+            joint_velocity_limit=37.0,
             joint_names_expr=["waist_roll_joint", "waist_pitch_joint"],
             stiffness=2.0 * STIFFNESS_5020,
             damping=2.0 * DAMPING_5020,
@@ -1165,8 +1160,8 @@ G1_CYLINDER_MODEL_12_HANDS_DEX_DELAYED_CFG = ArticulationCfg(
         "waist_yaw": DelayedImplicitActuatorCfg(
             min_delay=0,
             max_delay=2,
-            effort_limit_sim=88,
-            velocity_limit_sim=32.0,
+            joint_effort_limit=88,
+            joint_velocity_limit=32.0,
             joint_names_expr=["waist_yaw_joint"],
             stiffness=STIFFNESS_7520_14,
             damping=DAMPING_7520_14,
@@ -1184,7 +1179,7 @@ G1_CYLINDER_MODEL_12_HANDS_DEX_DELAYED_CFG = ArticulationCfg(
                 ".*_wrist_pitch_joint",
                 ".*_wrist_yaw_joint",
             ],
-            effort_limit_sim={
+            joint_effort_limit={
                 ".*_shoulder_pitch_joint": 25.0,
                 ".*_shoulder_roll_joint": 25.0,
                 ".*_shoulder_yaw_joint": 25.0,
@@ -1193,7 +1188,7 @@ G1_CYLINDER_MODEL_12_HANDS_DEX_DELAYED_CFG = ArticulationCfg(
                 ".*_wrist_pitch_joint": 5.0,
                 ".*_wrist_yaw_joint": 5.0,
             },
-            velocity_limit_sim={
+            joint_velocity_limit={
                 ".*_shoulder_pitch_joint": 37.0,
                 ".*_shoulder_roll_joint": 37.0,
                 ".*_shoulder_yaw_joint": 37.0,
@@ -1231,8 +1226,8 @@ G1_CYLINDER_MODEL_12_HANDS_DEX_DELAYED_CFG = ArticulationCfg(
             },
         ),
         "hands": DelayedImplicitActuatorCfg(
-            effort_limit_sim=EFFORT_LIMIT_1515,
-            velocity_limit_sim=VELOCITY_LIMIT_1515,
+            joint_effort_limit=EFFORT_LIMIT_1515,
+            joint_velocity_limit=VELOCITY_LIMIT_1515,
             joint_names_expr=[
                 "left_hand_thumb_0_joint",
                 "left_hand_thumb_1_joint",
@@ -1260,7 +1255,7 @@ G1_CYLINDER_MODEL_12_HANDS_DEX_DELAYED_CFG = ArticulationCfg(
 
 G1_ACTION_SCALE = {}
 for a in G1_CYLINDER_CFG.actuators.values():
-    e = a.effort_limit_sim
+    e = a.joint_effort_limit
     s = a.stiffness
     names = a.joint_names_expr
     if not isinstance(e, dict):
@@ -1274,7 +1269,7 @@ for a in G1_CYLINDER_CFG.actuators.values():
 
 G1_MODEL_12_ACTION_SCALE = {}
 for a in G1_CYLINDER_MODEL_12_CFG.actuators.values():
-    e = a.effort_limit_sim
+    e = a.joint_effort_limit
     s = a.stiffness
     names = a.joint_names_expr
     if not isinstance(e, dict):
@@ -1287,7 +1282,7 @@ for a in G1_CYLINDER_MODEL_12_CFG.actuators.values():
 
 G1_MODEL_12_DEX_WAIST_ACTION_SCALE = {}
 for a in G1_CYLINDER_MODEL_12_DEX_WAIST_CFG.actuators.values():
-    e = a.effort_limit_sim
+    e = a.joint_effort_limit
     s = a.stiffness
     names = a.joint_names_expr
     if not isinstance(e, dict):

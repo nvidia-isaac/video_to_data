@@ -141,17 +141,32 @@ def build_parser() -> argparse.ArgumentParser:
     use.add_argument("path", type=Path, help="run directory or e2e_config.json")
 
     setup = subparsers.add_parser(
-        "setup", help="install dependencies and build/start containers"
+        "setup", help="install dependencies and provision Docker or uv runtimes"
     )
     setup.add_argument("--mano-dir", type=Path)
     setup.add_argument("--isaac-groot-dir", type=Path)
+    setup.add_argument(
+        "--runtime",
+        choices=("docker", "uv"),
+        help="execution runtime for reconstruction, retargeting, and RL (default: docker)",
+    )
+    setup.add_argument(
+        "--uv-env-root",
+        type=Path,
+        help="root directory of per-module uv virtualenvs (used with --runtime uv)",
+    )
+    setup.add_argument(
+        "--rl-backend",
+        choices=("isaac_lab", "flash_chord"),
+        help="RL simulator/training backend (default: isaac_lab for docker, flash_chord for uv)",
+    )
     setup.add_argument("--image-version")
     setup.add_argument("--gpu", type=_nonnegative_int)
     setup.add_argument(
         "--skip-reconstruction",
         action="store_true",
         default=None,
-        help="skip reconstruction package, image, and weight setup",
+        help="skip reconstruction package, image/venv, and weight setup",
     )
     setup.add_argument(
         "--accept-nvidia-model-eula",
@@ -165,15 +180,25 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     reconstruct = subparsers.add_parser(
-        "reconstruct", help="reconstruct a source video"
+        "reconstruct", help="reconstruct a source video (SAM 3 + ViDiHand2 + GenIA + ViPE4D)"
     )
     reconstruct.add_argument("--video", type=Path)
-    reconstruct.add_argument("--hand-tracking", choices=("hamer", "dynhamr"))
+    reconstruct.add_argument(
+        "--object-mesh",
+        type=Path,
+        help="optional external object mesh OBJ to use instead of GenIA generation",
+    )
+    reconstruct.add_argument(
+        "--skip-object-scale-estimation",
+        action="store_true",
+        default=None,
+        help="trust --object-mesh scale directly instead of estimating scale with MoGe/FoundationPose",
+    )
     reconstruct.add_argument(
         "--run-gsplat-refinement",
         action="store_true",
         default=None,
-        help="refine the HaMeR reconstruction with gsplat",
+        help="refine hand, object, and camera poses with 2DGS gsplat",
     )
     reconstruct.add_argument(
         "--dev",
@@ -192,15 +217,24 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     retarget = subparsers.add_parser(
-        "retarget", help="retarget the reconstructed motion"
+        "retarget", help="retarget the reconstructed motion with EMR"
     )
     retarget.add_argument("--embodiment", choices=("floating", "vega", "both"))
 
-    simulate = subparsers.add_parser("simulate", help="run Isaac Lab task smoke checks")
+    simulate = subparsers.add_parser(
+        "simulate", help="run Isaac Lab or FlashCHORD task smoke checks"
+    )
     simulate.add_argument("--embodiment", choices=("floating", "vega", "both"))
+    simulate.add_argument("--rl-backend", choices=("isaac_lab", "flash_chord"))
 
     train = subparsers.add_parser("train-expert", help="train source RL experts")
     train.add_argument("--embodiment", choices=("floating", "vega", "both"))
+    train.add_argument("--rl-backend", choices=("isaac_lab", "flash_chord"))
+    train.add_argument(
+        "--algo",
+        choices=("flash_sac", "ppo"),
+        help="FlashCHORD algorithm when --rl-backend flash_chord (default: flash_sac)",
+    )
     train.add_argument("--max-iterations", type=_positive_int)
     train.add_argument("--num-envs", type=_positive_int)
 
@@ -393,7 +427,16 @@ def _status(config: E2EConfig, *, as_json: bool) -> None:
         print(f"  {name:<32} {value['status']}{suffix}")
 
 
+def _require_docker_runtime(config: E2EConfig, stage_name: str) -> None:
+    if config.runtime_backend != "docker":
+        raise ConfigError(
+            f"{stage_name} requires Isaac Lab with --runtime docker "
+            f"(current runtime is {config.runtime_backend!r})"
+        )
+
+
 def _run_collect(args: argparse.Namespace, config: E2EConfig) -> None:
+    _require_docker_runtime(config, "collect")
     stage = "collect"
     sequence_id = config.workflow.get("sequence_id")
     if not isinstance(sequence_id, str):
@@ -579,7 +622,41 @@ def main(argv: Sequence[str] | None = None) -> int:
             _status(config, as_json=args.as_json)
         elif args.command == "setup":
             mano = _input_value(args, config, "setup", "mano_dir")
-            groot = _input_value(args, config, "setup", "isaac_groot_dir")
+            groot_raw = _stage_value(args, config, "setup", "isaac_groot_dir")
+            if groot_raw is None and config.has_input("isaac_groot_dir"):
+                groot_raw = config.input_path("isaac_groot_dir")
+            groot = Path(groot_raw) if groot_raw is not None else None
+            runtime_backend = str(
+                _stage_value(
+                    args,
+                    config,
+                    "setup",
+                    "runtime",
+                    default=config.runtime_backend,
+                )
+            )
+            default_rl_backend = (
+                "flash_chord" if runtime_backend == "uv" else config.rl_backend
+            )
+            if args.runtime is not None and args.rl_backend is None:
+                default_rl_backend = (
+                    "flash_chord" if runtime_backend == "uv" else "isaac_lab"
+                )
+            rl_backend = str(
+                args.rl_backend
+                if args.rl_backend is not None
+                else config.stage("setup").get("rl_backend", default_rl_backend)
+            )
+            if runtime_backend == "uv" and rl_backend == "isaac_lab":
+                raise ConfigError(
+                    "Isaac Lab requires --runtime docker; use --rl-backend flash_chord with --runtime uv"
+                )
+            uv_env_root_raw = _stage_value(args, config, "setup", "uv_env_root")
+            uv_env_root = (
+                Path(uv_env_root_raw)
+                if uv_env_root_raw is not None
+                else (config.uv_env_root if runtime_backend == "uv" else None)
+            )
             image = _stage_value(
                 args,
                 config,
@@ -610,21 +687,35 @@ def main(argv: Sequence[str] | None = None) -> int:
                     default=False,
                 )
             )
-            parameters = {
+            parameters: dict[str, Any] = {
                 "mano_dir": mano,
-                "isaac_groot_dir": groot,
+                "runtime": runtime_backend,
+                "rl_backend": rl_backend,
                 "image_version": image,
                 "gpu": gpu,
                 "skip_reconstruction": skip_reconstruction,
                 "accept_nvidia_model_eula": accept_nvidia_model_eula,
             }
+            inputs: dict[str, Path] = {"mano_dir": mano}
+            if groot is not None:
+                parameters["isaac_groot_dir"] = groot
+                inputs["isaac_groot_dir"] = groot
+            runtime_updates: dict[str, Any] = {
+                "backend": runtime_backend,
+                "rl_backend": rl_backend,
+                "image_version": image,
+                "gpu": gpu,
+                "uv_env_root": uv_env_root,
+            }
+            if uv_env_root is not None:
+                parameters["uv_env_root"] = uv_env_root
             config = _configure(
                 args,
                 config,
                 "setup",
                 parameters,
-                inputs={"mano_dir": mano, "isaac_groot_dir": groot},
-                runtime={"image_version": image, "gpu": gpu},
+                inputs=inputs,
+                runtime=runtime_updates,
             )
             _runner(args, config).run_many(
                 setup_stages(
@@ -638,9 +729,23 @@ def main(argv: Sequence[str] | None = None) -> int:
         elif args.command == "reconstruct":
             video = _input_value(args, config, "reconstruct", "video")
             prompt = config.workflow["object_prompt"]
-            hand_tracking = _stage_value(
-                args, config, "reconstruct", "hand_tracking", default="hamer"
+            object_mesh_raw = _stage_value(args, config, "reconstruct", "object_mesh")
+            if object_mesh_raw is None and config.has_input("object_mesh"):
+                object_mesh_raw = config.input_path("object_mesh")
+            object_mesh = Path(object_mesh_raw) if object_mesh_raw is not None else None
+            skip_object_scale_estimation = bool(
+                _stage_value(
+                    args,
+                    config,
+                    "reconstruct",
+                    "skip_object_scale_estimation",
+                    default=False,
+                )
             )
+            if skip_object_scale_estimation and object_mesh is None:
+                raise ConfigError(
+                    "--skip-object-scale-estimation requires --object-mesh"
+                )
             run_gsplat_refinement = bool(
                 _stage_value(
                     args,
@@ -651,27 +756,29 @@ def main(argv: Sequence[str] | None = None) -> int:
                 )
             )
             dev = bool(_stage_value(args, config, "reconstruct", "dev", default=False))
-            if hand_tracking == "dynhamr" and run_gsplat_refinement:
-                raise ConfigError(
-                    "--run-gsplat-refinement is only supported with "
-                    "--hand-tracking hamer"
-                )
             parameters = {
                 "video": video,
                 "object_prompt": prompt,
-                "hand_tracking": hand_tracking,
+                "hand_tracking": "vidihand",
+                "segmentation_backend": "sam3",
+                "skip_object_scale_estimation": skip_object_scale_estimation,
                 "run_gsplat_refinement": run_gsplat_refinement,
                 "dev": dev,
             }
+            recon_inputs: dict[str, Path] = {"video": video}
+            if object_mesh is not None:
+                parameters["object_mesh"] = object_mesh
+                recon_inputs["object_mesh"] = object_mesh
             config = _configure(
                 args,
                 config,
                 "reconstruct",
                 parameters,
-                inputs={"video": video},
+                inputs=recon_inputs,
                 workflow={
                     "object_prompt": prompt,
-                    "hand_tracking": hand_tracking,
+                    "hand_tracking": "vidihand",
+                    "segmentation_backend": "sam3",
                 },
             )
             _runner(args, config).run_many(reconstruct_stages(config))
@@ -712,37 +819,75 @@ def main(argv: Sequence[str] | None = None) -> int:
             embodiment = _stage_value(
                 args, config, "simulate", "embodiment", default="vega"
             )
+            rl_backend = str(
+                _stage_value(
+                    args, config, "simulate", "rl_backend", default=config.rl_backend
+                )
+            )
+            if config.runtime_backend == "uv" and rl_backend == "isaac_lab":
+                raise ConfigError(
+                    "Isaac Lab simulation requires --runtime docker; use --rl-backend flash_chord with --runtime uv"
+                )
             config = _configure(
                 args,
                 config,
                 "simulate",
-                {"embodiment": embodiment},
+                {"embodiment": embodiment, "rl_backend": rl_backend},
             )
-            _runner(args, config).run_many(simulate_stages(config, embodiment))
+            _runner(args, config).run_many(
+                simulate_stages(config, embodiment, rl_backend=rl_backend)
+            )
         elif args.command == "train-expert":
             embodiment = _stage_value(
                 args, config, "train_expert", "embodiment", default="vega"
             )
+            rl_backend = str(
+                _stage_value(
+                    args,
+                    config,
+                    "train_expert",
+                    "rl_backend",
+                    default=config.rl_backend,
+                )
+            )
+            if config.runtime_backend == "uv" and rl_backend == "isaac_lab":
+                raise ConfigError(
+                    "Isaac Lab training requires --runtime docker; use --rl-backend flash_chord with --runtime uv"
+                )
+            algo = str(
+                _stage_value(args, config, "train_expert", "algo", default="flash_sac")
+            )
+            if rl_backend == "flash_chord" and algo == "ppo" and embodiment != "floating":
+                raise ConfigError(
+                    "FlashCHORD PPO recipe is only available for --embodiment floating; "
+                    "use --algo flash_sac for vega or both"
+                )
             max_iterations = int(
                 _stage_value(args, config, "train_expert", "max_iterations", default=1)
             )
             num_envs = int(
                 _stage_value(args, config, "train_expert", "num_envs", default=1)
             )
+            train_params: dict[str, Any] = {
+                "embodiment": embodiment,
+                "rl_backend": rl_backend,
+                "max_iterations": max_iterations,
+                "num_envs": num_envs,
+            }
+            if rl_backend == "flash_chord":
+                train_params["algo"] = algo
             config = _configure(
                 args,
                 config,
                 "train_expert",
-                {
-                    "embodiment": embodiment,
-                    "max_iterations": max_iterations,
-                    "num_envs": num_envs,
-                },
+                train_params,
             )
             _runner(args, config).run_many(
                 train_expert_stages(
                     config,
                     embodiment,
+                    rl_backend=rl_backend,
+                    algo=algo,
                     max_iterations=max_iterations,
                     num_envs=num_envs,
                 )
@@ -750,6 +895,7 @@ def main(argv: Sequence[str] | None = None) -> int:
         elif args.command == "collect":
             _run_collect(args, config)
         elif args.command == "finetune":
+            _require_docker_runtime(config, "finetune")
             instruction = str(config.workflow["instruction"])
             epochs = float(
                 _stage_value(args, config, "finetune", "epochs", default=1.0)
@@ -804,6 +950,7 @@ def main(argv: Sequence[str] | None = None) -> int:
                 runner.run(finetune_stages(config, checkpoint=checkpoint)[-1])
                 print(f"Checkpoint: {checkpoint}")
         elif args.command == "evaluate":
+            _require_docker_runtime(config, "evaluate")
             episodes = int(
                 _stage_value(args, config, "evaluate", "episodes", default=20)
             )

@@ -68,6 +68,8 @@ def validate_input_path(name: str, path: str | os.PathLike[str]) -> Path:
     resolved = _absolute(path)
     if name == "video":
         _require_file(resolved, "input video")
+    elif name == "object_mesh":
+        _require_file(resolved, "object mesh")
     elif name == "mano_dir":
         _require_dir(resolved, "MANO directory")
         _require_file(resolved / "models/MANO_LEFT.pkl", "left MANO model")
@@ -116,7 +118,6 @@ def _base_paths(run_root: Path) -> dict[str, dict[str, str]]:
         "host": {
             "reconstruction": str(run_root / "reconstruction"),
             "bundle": str(run_root / "reconstruction" / "result_slam_gravity_aligned"),
-            "ego_raw": str(run_root / "ego_recon_raw"),
             "loaded": str(run_root / "intermediate/ego_recon/loaded"),
             "human_motion_data": str(run_root / "human_motion_data"),
             "processed": str(run_root / "human_motion_data/ego_recon/processed"),
@@ -184,6 +185,7 @@ def build_config(
         "run_root": str(host_run_root),
         "inputs": {},
         "runtime": {
+            "backend": "docker",
             "gpu": 0,
             "image_version": "latest",
             "container_name": _default_container_name("latest", 0),
@@ -232,6 +234,7 @@ def validate_config_data(data: Mapping[str, Any]) -> None:
     for key, value in inputs.items():
         if key not in {
             "video",
+            "object_mesh",
             "mano_dir",
             "isaac_groot_dir",
             "rl_checkpoint",
@@ -246,6 +249,22 @@ def validate_config_data(data: Mapping[str, Any]) -> None:
     runtime = data["runtime"]
     if not isinstance(runtime, Mapping):
         raise ConfigError("runtime must be an object")
+    backend = str(runtime.get("backend", "docker"))
+    if backend not in {"docker", "uv"}:
+        raise ConfigError("runtime.backend must be 'docker' or 'uv'")
+    if "rl_backend" in runtime and runtime["rl_backend"] not in {
+        "isaac_lab",
+        "flash_chord",
+    }:
+        raise ConfigError("runtime.rl_backend must be 'isaac_lab' or 'flash_chord'")
+    if backend == "uv" and runtime.get("rl_backend") == "isaac_lab":
+        raise ConfigError(
+            "Isaac Lab requires runtime.backend='docker'; use rl_backend='flash_chord' with 'uv'"
+        )
+    if "uv_env_root" in runtime:
+        uv_root = runtime["uv_env_root"]
+        if not isinstance(uv_root, str) or not Path(uv_root).is_absolute():
+            raise ConfigError("runtime.uv_env_root must be an absolute path")
     if not str(runtime.get("image_version", "")).strip():
         raise ConfigError("runtime image version cannot be empty")
     if int(runtime.get("gpu", -1)) < 0:
@@ -290,11 +309,15 @@ def validate_config_data(data: Mapping[str, Any]) -> None:
     }
     if mismatches:
         raise ConfigError(f"workflow does not match its contracts: {mismatches}")
-    if "hand_tracking" in workflow and workflow["hand_tracking"] not in {
-        "hamer",
-        "dynhamr",
-    }:
-        raise ConfigError("hand tracking must be 'hamer' or 'dynhamr'")
+    if "hand_tracking" in workflow and workflow["hand_tracking"] != "vidihand":
+        raise ConfigError(
+            "hand tracking must be 'vidihand' (legacy 'hamer' and 'dynhamr' have been removed)"
+        )
+    if (
+        "segmentation_backend" in workflow
+        and workflow["segmentation_backend"] != "sam3"
+    ):
+        raise ConfigError("segmentation backend must be 'sam3'")
     for key in (
         "target_successes",
         "pilot_attempts",
@@ -358,6 +381,27 @@ class E2EConfig:
     @property
     def runtime(self) -> Mapping[str, Any]:
         return self.data["runtime"]  # type: ignore[return-value]
+
+    @property
+    def runtime_backend(self) -> str:
+        return str(self.runtime.get("backend", "docker"))
+
+    @property
+    def rl_backend(self) -> str:
+        configured = self.runtime.get("rl_backend")
+        if configured is not None:
+            return str(configured)
+        return "flash_chord" if self.runtime_backend == "uv" else "isaac_lab"
+
+    @property
+    def uv_env_root(self) -> Path:
+        configured = self.runtime.get("uv_env_root")
+        if configured:
+            return Path(str(configured))
+        env_root = os.environ.get("V2D_UV_ENV_ROOT")
+        if env_root:
+            return Path(env_root).expanduser().resolve()
+        return (REPO_ROOT / "reconstruction" / ".uv_envs").resolve()
 
     def stage(self, name: str) -> Mapping[str, Any]:
         stages = self.data.get("stage_parameters", {})
@@ -430,7 +474,13 @@ def update_stage_config(
         for name, value in inputs.items():
             data["inputs"][name] = str(validate_input_path(name, value))
     if runtime:
-        data["runtime"].update(runtime)
+        for key, value in runtime.items():
+            if value is None:
+                data["runtime"].pop(key, None)
+            elif isinstance(value, Path):
+                data["runtime"][key] = str(_absolute(value))
+            else:
+                data["runtime"][key] = value
         image = str(data["runtime"]["image_version"])
         gpu = int(data["runtime"]["gpu"])
         if gpu < 0:
@@ -472,6 +522,8 @@ def load_config(path: str | os.PathLike[str]) -> E2EConfig:
         raise ConfigError(f"configuration must contain a JSON object: {candidate}")
     data.setdefault("stage_parameters", {})
     data.setdefault("updated_at", data.get("created_at", _utc_now()))
+    if isinstance(data.get("runtime"), dict):
+        data["runtime"].setdefault("backend", "docker")
     validate_config_data(data)
     expected = Path(str(data["run_root"])) / CONFIG_FILENAME
     if candidate != expected.resolve():

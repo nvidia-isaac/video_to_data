@@ -35,11 +35,11 @@ setup(
     install_requires=INSTALL_REQUIRES,
     license="Apache 2.0",
     include_package_data=True,
-    python_requires=">=3.11,<3.12",
+    python_requires=">=3.11,<3.13",
     classifiers=[
         "Natural Language :: English",
-        "Programming Language :: Python :: 3.11",
-        "Isaac Sim :: 5.1.0",
+        "Programming Language :: Python :: 3.12",
+        "Isaac Sim :: 6.2.0",
     ],
     zip_safe=False,
 )

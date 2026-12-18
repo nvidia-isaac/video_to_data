@@ -5,6 +5,7 @@ import math
 import isaaclab.sim as sim_utils
 from isaaclab.actuators import ImplicitActuatorCfg
 from isaaclab.assets.articulation import ArticulationCfg
+from isaaclab_physx.sim.schemas import PhysxArticulationCfg, PhysxRigidBodyCfg
 
 from robotic_grounding.assets import ASSET_DIR
 
@@ -58,7 +59,7 @@ left_sharpa_wave_primitive_urdf_path = (
     f"{sharpa_wave_urdf_dir}/left_sharpa_wave_primitive.urdf"
 )
 
-rigid_props = sim_utils.RigidBodyPropertiesCfg(
+rigid_props = PhysxRigidBodyCfg(
     disable_gravity=False,
     retain_accelerations=False,
     enable_gyroscopic_forces=False,
@@ -70,7 +71,7 @@ rigid_props = sim_utils.RigidBodyPropertiesCfg(
     max_contact_impulse=1e3,
 )
 
-articulation_props = sim_utils.ArticulationRootPropertiesCfg(
+articulation_props = PhysxArticulationCfg(
     enabled_self_collisions=True,
     solver_position_iteration_count=8,
     solver_velocity_iteration_count=0,
@@ -91,7 +92,7 @@ finger_actuators = ImplicitActuatorCfg(
         ".*_PIP",
         ".*_DIP",
     ],
-    effort_limit_sim={
+    joint_effort_limit={
         ".*_CMC_.*": CMC_EFFORT_LIMIT,
         ".*_pinky_CMC": PCMC_EFFORT_LIMIT,
         ".*_MCP_.*": MCP_EFFORT_LIMIT,
@@ -99,7 +100,7 @@ finger_actuators = ImplicitActuatorCfg(
         ".*_PIP": PIP_EFFORT_LIMIT,
         ".*_DIP": DIP_EFFORT_LIMIT,
     },
-    velocity_limit_sim={
+    joint_velocity_limit={
         ".*_CMC_.*": FINGER_VELOCITY_LIMIT,
         ".*_pinky_CMC": FINGER_VELOCITY_LIMIT,
         ".*_MCP_.*": FINGER_VELOCITY_LIMIT,
@@ -173,7 +174,7 @@ DUAL_SHARPA_WAVE_CFG = ArticulationCfg(
                 ".*_wrist_pitch",
                 ".*_wrist_yaw",
             ],
-            effort_limit_sim={
+            joint_effort_limit={
                 ".*_wrist_x": WRIST_EFFORT_LIMIT,
                 ".*_wrist_y": WRIST_EFFORT_LIMIT,
                 ".*_wrist_z": WRIST_EFFORT_LIMIT,
@@ -181,7 +182,7 @@ DUAL_SHARPA_WAVE_CFG = ArticulationCfg(
                 ".*_wrist_pitch": WRIST_EFFORT_LIMIT,
                 ".*_wrist_yaw": WRIST_EFFORT_LIMIT,
             },
-            velocity_limit_sim={
+            joint_velocity_limit={
                 ".*_wrist_x": WRIST_VELOCITY_LIMIT,
                 ".*_wrist_y": WRIST_VELOCITY_LIMIT,
                 ".*_wrist_z": WRIST_VELOCITY_LIMIT,
@@ -228,7 +229,7 @@ DUAL_SHARPA_WAVE_CFG = ArticulationCfg(
 
 DUAL_SHARPA_WAVE_ACTION_SCALE = {}
 for a in DUAL_SHARPA_WAVE_CFG.actuators.values():
-    e = a.effort_limit_sim
+    e = a.joint_effort_limit
     s = a.stiffness
     names = a.joint_names_expr
     if not isinstance(e, dict):

@@ -5,8 +5,8 @@ python modules/v2d_pipelines/run_ego_reconstruction.py \
     --object_prompt "a tissue box" \
     --reference_frame 0 \
     --undistort \
-    --hand_tracking hamer \
-    --run_droid_slam \
+    --hand_tracking vidihand \
+    --run_slam \
     --run_gravity_alignment \
     --run_gsplat_refinement \
     --export_threejs_result

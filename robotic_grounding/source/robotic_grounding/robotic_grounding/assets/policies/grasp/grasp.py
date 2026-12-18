@@ -58,7 +58,7 @@ class G1GraspPolicy:
         )
         self.right_hand_joint_limits = env.scene[
             self.cfg.asset_name
-        ].data.joint_pos_limits[:, self.right_hand_joints_ids, :]
+        ].data.joint_pos_limits.torch[:, self.right_hand_joints_ids, :]
 
         # get left hand joints
         left_hand_pairs = [
@@ -73,7 +73,7 @@ class G1GraspPolicy:
         )
         self.left_hand_joint_limits = env.scene[
             self.cfg.asset_name
-        ].data.joint_pos_limits[:, self.left_hand_joints_ids, :]
+        ].data.joint_pos_limits.torch[:, self.left_hand_joints_ids, :]
 
         # Create masks for joints that need inverted close direction (all thumb joints go to lower limit when closing)
         self.left_hand_invert_mask = torch.tensor(

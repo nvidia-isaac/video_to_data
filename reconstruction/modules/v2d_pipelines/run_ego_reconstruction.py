@@ -2,16 +2,10 @@
 # SPDX-License-Identifier: Apache-2.0
 """Unified egocentric reconstruction entrypoint.
 
-This script keeps the old pipeline scripts untouched and maps a smaller public
-CLI onto the existing runners:
-
-- ``--hand_tracking dynhamr`` runs the legacy ViPE + DynHaMR path with MoGe as
-  the only downstream depth source.
-- ``--hand_tracking hamer`` runs the WiLoR/SAM2/HaMeR path, with optional
-  ViPE4D SLAM, GeoCalib gravity alignment, and refine_simple.py gsplat
-  refinement.
-- ``--hand_tracking hawor`` runs the same object/SAM2 path but uses HaWoR as
-  the canonical hand-track producer.
+Runs the modernized monocular egocentric reconstruction stack:
+AnyCalib -> Depth Pro 2-L -> SAM 3 -> ViDiHand2 -> GenIA -> FoundationPose ->
+ViPE4D SLAM -> GeoCalib gravity alignment -> optional 2DGS gsplat refinement ->
+Three.js scene export.
 
 Run from ``reconstruction/``.
 """
@@ -80,20 +74,6 @@ def _import_run_ego_wilor() -> Callable[..., None]:
     return run_ego_wilor
 
 
-def _import_run_v2d_ego_e2e() -> Callable[..., None]:
-    try:
-        from v2d.pipelines.run_v2d_ego_e2e import run_v2d_ego_e2e  # noqa: PLC0415
-    except ModuleNotFoundError as exc:  # Direct execution before editable install.
-        if exc.name not in {
-            "v2d",
-            "v2d.pipelines",
-            "v2d.pipelines.run_v2d_ego_e2e",
-        }:
-            raise
-        from run_v2d_ego_e2e import run_v2d_ego_e2e  # noqa: PLC0415
-    return run_v2d_ego_e2e
-
-
 def _import_result_bundle_tools() -> (
     tuple[Callable[..., str], Callable[..., str], Callable[..., bool]]
 ):
@@ -108,14 +88,6 @@ def _import_result_bundle_tools() -> (
         gravity_align_result_bundle,
         result_bundle_has_gravity_alignment,
     )
-
-
-def _import_vipe4d_slam() -> Callable[..., None]:
-    from v2d.vipe4d.docker.run_video_to_slam import (  # noqa: PLC0415
-        run_video_to_slam,
-    )
-
-    return run_video_to_slam
 
 
 def _import_geocalib() -> Callable[..., None]:
@@ -172,24 +144,6 @@ def _copy_result_bundle(src: Path, dst: Path) -> None:
     shutil.copytree(src, dst, dirs_exist_ok=True)
 
 
-def _run_vipe4d_slam_postprocess(args: argparse.Namespace) -> Path:
-    output_dir = Path(args.output_dir).resolve()
-    slam_poses_dir = output_dir / "slam_poses"
-    slam_trajectory = output_dir / "slam_trajectory.txt"
-    if not _step("ViPE4D SLAM trajectory", _has_files(slam_poses_dir)):
-        run_video_to_slam = _import_vipe4d_slam()
-        run_video_to_slam(
-            video_path=str(_postprocess_video_path(args)),
-            poses_folder=str(slam_poses_dir),
-            weights_path=args.vipe4d_weights,
-            input_intrinsics_path=str(output_dir / "intrinsics_stable.json"),
-            align_to_depth_folder=str(output_dir / "depth"),
-            trajectory_path=str(slam_trajectory),
-            dev=args.dev,
-        )
-    return slam_poses_dir
-
-
 def _run_geocalib_postprocess(args: argparse.Namespace) -> Path:
     output_dir = Path(args.output_dir).resolve()
     geocalib_dir = output_dir / "geocalib"
@@ -217,36 +171,6 @@ def _run_geocalib_postprocess(args: argparse.Namespace) -> Path:
             dev=args.dev,
         )
     return calibration_path
-
-
-def _write_dynhamr_slam_result(
-    args: argparse.Namespace, camera_to_world_dir: Path
-) -> Path:
-    output_dir = Path(args.output_dir).resolve()
-    result_dir = output_dir / "result_slam"
-    if not _step("Package result_slam/", _result_bundle_done(result_dir)):
-        write_result_bundle, _, _ = _import_result_bundle_tools()
-        write_result_bundle(
-            result_dir=str(result_dir),
-            frames_dir=str(output_dir / "frames"),
-            intrinsics_path=str(output_dir / "intrinsics_stable.json"),
-            mesh_path=str(output_dir / "mesh_scaled_moge.obj"),
-            object_poses_dir=str(output_dir / "poses_smoothed_moge"),
-            object_scale=1.0,
-            camera_to_world_dir=str(camera_to_world_dir),
-            left_hand_dir=str(output_dir / "hamer_aligned_from_dynhamr_moge" / "2"),
-            right_hand_dir=str(output_dir / "hamer_aligned_from_dynhamr_moge" / "3"),
-            source_manifest={
-                "pipeline": "ego_reconstruction",
-                "base_pipeline": "ego_e2e",
-                "depth_source": "moge",
-                "camera_pose_source": "vipe4d",
-                "object_id": 1,
-                "left_hand_id": 2,
-                "right_hand_id": 3,
-            },
-        )
-    return result_dir
 
 
 def _copy_stage_result(
@@ -284,18 +208,12 @@ def _gravity_align_stage_result(
     return dst
 
 
-def _finalize_result_bundle(
-    args: argparse.Namespace, base_result_dir: Path, *, dynhamr: bool
-) -> Path:
+def _finalize_result_bundle(args: argparse.Namespace, base_result_dir: Path) -> Path:
     final_result_dir = base_result_dir
     if args.run_slam:
-        if dynhamr:
-            slam_poses_dir = _run_vipe4d_slam_postprocess(args)
-            final_result_dir = _write_dynhamr_slam_result(args, slam_poses_dir)
-        else:
-            # The HaMeR/WiLoR/ViDiHand runner already packages result/ with SLAM poses when
-            # --run_slam is set. Keep a named copy for comparison.
-            final_result_dir = _copy_stage_result(args, base_result_dir, "result_slam")
+        # The pipeline already packages result/ with ViPE4D SLAM poses when
+        # --run_slam is set. Keep a named copy for downstream consumers.
+        final_result_dir = _copy_stage_result(args, base_result_dir, "result_slam")
 
     if args.run_gravity_alignment:
         suffix = (
@@ -311,11 +229,7 @@ def _finalize_result_bundle(
 def _default_threejs_mano_assets_root(args: argparse.Namespace) -> Path:
     if args.threejs_mano_assets_root is not None:
         return Path(args.threejs_mano_assets_root)
-    if args.hand_tracking == "vidihand":
-        return Path(args.mano_weights or args.vidihand_weights)
-    if args.hand_tracking in {"hamer", "hawor"}:
-        return Path(args.hamer_weights) / "_DATA" / "data"
-    return Path(args.mano_weights or args.hand_reconstruction_weights)
+    return Path(args.mano_weights or args.vidihand_weights)
 
 
 def _threejs_scene_done(output_dir: Path) -> bool:
@@ -356,9 +270,24 @@ def _export_threejs_result(args: argparse.Namespace, result_dir: Path) -> None:
 
 
 def _add_weight_args(p: argparse.ArgumentParser) -> None:
-    p.add_argument("--moge_weights", default="data/weights/moge")
-    p.add_argument("--grounding_dino_weights", default="data/weights/grounding_dino")
-    p.add_argument("--sam2_weights", default="data/weights/sam2")
+    p.add_argument(
+        "--depth_pro2_weights",
+        "--moge_weights",
+        dest="depth_pro2_weights",
+        default="data/weights/depth_pro2",
+    )
+    p.add_argument("--depth_pro2_window", type=int, default=16)
+    p.add_argument("--depth_pro2_overlap", type=int, default=4)
+    p.add_argument(
+        "--depth_pro2_mode",
+        choices=("buffered", "unbuffered"),
+        default="buffered",
+    )
+    p.add_argument(
+        "--depth_pro2_precision",
+        choices=("auto", "bf16", "fp16", "fp32"),
+        default="auto",
+    )
     p.add_argument("--sam3_weights", default="data/weights/sam3")
     p.add_argument(
         "--genia_weights",
@@ -381,8 +310,6 @@ def _add_weight_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--genia_icp", action="store_true")
     p.add_argument("--foundation_pose_weights", default="data/weights/foundation_pose")
     p.add_argument("--anycalib_weights", default="data/weights/anycalib")
-    p.add_argument("--wilor_weights", default="data/weights/wilor")
-    p.add_argument("--hamer_weights", default="data/weights/hamer")
     p.add_argument(
         "--vipe4d_weights",
         "--slam_weights",
@@ -390,9 +317,7 @@ def _add_weight_args(p: argparse.ArgumentParser) -> None:
         default="data/weights/vipe4d",
     )
     p.add_argument("--geocalib_weights_path", default="data/weights/geocalib")
-    p.add_argument("--hawor_weights", default="data/weights/hawor")
     p.add_argument("--vidihand_weights", default="data/weights/vidihand")
-    p.add_argument("--hand_reconstruction_weights", default="data/weights/hand")
     p.add_argument("--mano_weights", default=None)
 
 
@@ -608,14 +533,17 @@ def parse_args() -> argparse.Namespace:
     p.add_argument(
         "--skip_object_scale_estimation",
         action="store_true",
-        help="For --object_mesh, trust the provided mesh scale and skip MoGe/FoundationPose scale estimation.",
+        help="For --object_mesh, trust the provided mesh scale and skip Depth Pro 2-L/FoundationPose scale estimation.",
     )
     p.add_argument(
-        "--hand_tracking", choices=("dynhamr", "hamer", "hawor", "vidihand"), required=True
+        "--hand_tracking",
+        choices=("vidihand",),
+        default="vidihand",
+        help="3D hand tracking backend (default: vidihand).",
     )
     p.add_argument(
         "--segmentation_backend",
-        choices=("sam3", "sam2"),
+        choices=("sam3",),
         default="sam3",
         help="Video segmentation backend (default: sam3 with native text prompting).",
     )
@@ -630,42 +558,15 @@ def parse_args() -> argparse.Namespace:
         "--run_droid_slam",
         dest="run_slam",
         action="store_true",
-        help="Run ViPE4D monocular SLAM (scale-aligned to MoGe depth on static pixels).",
+        help="Run ViPE4D monocular SLAM (scale-aligned to Depth Pro 2-L depth on static pixels).",
     )
     p.add_argument("--run_gravity_alignment", action="store_true")
     p.add_argument("--run_gsplat_refinement", action="store_true")
     p.add_argument("--export_threejs_result", action="store_true")
-    p.add_argument(
-        "--depth_source", choices=("moge", "vipe"), default=None, help=argparse.SUPPRESS
-    )
     p.add_argument("--reregister_iou_thresh", type=float, default=0.3)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--dev", action="store_true")
 
-    p.add_argument("--sam2_bbox_pad", type=float, default=0.05)
-    p.set_defaults(sam2_square_wilor_bboxes=False)
-    p.add_argument(
-        "--sam2_square_wilor_bboxes",
-        dest="sam2_square_wilor_bboxes",
-        action="store_true",
-    )
-    p.add_argument(
-        "--no_sam2_square_wilor_bboxes",
-        dest="sam2_square_wilor_bboxes",
-        action="store_false",
-    )
-    p.add_argument(
-        "--sam2_hand_prompt_source", choices=("box", "wilor_mask"), default="wilor_mask"
-    )
-    p.add_argument("--hamer_bbox_expansion", type=float, default=1.7)
-    p.add_argument("--hamer_mask_min_pixels", type=int, default=None)
-    p.add_argument(
-        "--hawor_focal_length",
-        type=float,
-        default=-1.0,
-        help="Optional focal length passed to HaWoR. Negative uses stabilized pipeline intrinsics.",
-    )
-    p.add_argument("--hawor_max_num", type=int, default=1000)
     p.add_argument("--min_iou", type=float, default=0.1)
     p.add_argument("--mask_min_pixels", type=int, default=256)
     p.add_argument("--interp_betas", choices=("fixed", "interp"), default="fixed")
@@ -706,13 +607,6 @@ def parse_args() -> argparse.Namespace:
 
 
 def _validate_args(args: argparse.Namespace) -> None:
-    if args.depth_source is not None and args.depth_source != "moge":
-        print(
-            "WARNING: --depth_source is deprecated and ignored; this pipeline always uses MoGe."
-        )
-    elif args.depth_source is not None:
-        print("WARNING: --depth_source is deprecated and ignored; MoGe is always used.")
-
     if args.object_mesh is not None:
         args.object_mesh = os.path.abspath(args.object_mesh)
         if not os.path.isfile(args.object_mesh):
@@ -721,8 +615,8 @@ def _validate_args(args: argparse.Namespace) -> None:
             print("INFO: --object_mesh will use the provided mesh scale directly.")
         else:
             print(
-                "INFO: --object_mesh will skip SAM3D generation but still run "
-                "MoGe/FoundationPose object scale estimation. Pass "
+                "INFO: --object_mesh will skip GenIA mesh generation but still run "
+                "Depth Pro 2-L/FoundationPose object scale estimation. Pass "
                 "--skip_object_scale_estimation to trust the provided scale directly."
             )
     elif args.skip_object_scale_estimation:
@@ -730,60 +624,15 @@ def _validate_args(args: argparse.Namespace) -> None:
             "WARNING: --skip_object_scale_estimation has no effect without --object_mesh."
         )
 
-    if args.hand_tracking == "dynhamr":
-        unsupported = []
-        if args.object_mesh is not None:
-            unsupported.append("--object_mesh")
-        if args.run_gsplat_refinement:
-            unsupported.append("--run_gsplat_refinement")
-        if unsupported:
-            joined = ", ".join(unsupported)
-            raise ValueError(
-                f"{joined} are only supported with --hand_tracking hamer or hawor in this consolidated entrypoint."
-            )
 
-
-def _run_dynhamr(args: argparse.Namespace) -> Path:
-    run_v2d_ego_e2e = _import_run_v2d_ego_e2e()
-    run_v2d_ego_e2e(
-        video_path=args.video,
-        prompt=args.object_prompt,
-        output_dir=args.output_dir,
-        moge_weights=args.moge_weights,
-        grounding_dino_weights=args.grounding_dino_weights,
-        sam2_weights=args.sam2_weights,
-        sam3d_weights=args.genia_weights,
-        foundation_pose_weights=args.foundation_pose_weights,
-        hand_reconstruction_weights=args.hand_reconstruction_weights,
-        mano_weights=args.mano_weights,
-        anycalib_weights=args.anycalib_weights,
-        undistort=args.undistort,
-        depth_source="moge",
-        reference_frame=args.reference_frame,
-        reregister_iou_thresh=args.reregister_iou_thresh,
-        seed=args.seed,
-        dev=args.dev,
-    )
-    return _finalize_result_bundle(
-        args,
-        Path(args.output_dir).resolve() / "result",
-        dynhamr=True,
-    )
-
-
-def _run_hamer(args: argparse.Namespace) -> Path:
+def _run_vidihand(args: argparse.Namespace) -> Path:
     run_ego_wilor = _import_run_ego_wilor()
     run_ego_wilor(
         video_path=args.video,
         output_dir=args.output_dir,
-        sam2_weights=args.sam2_weights,
         segmentation_backend=args.segmentation_backend,
         sam3_weights=args.sam3_weights,
-        wilor_weights=args.wilor_weights,
         reference_frame=args.reference_frame,
-        sam2_bbox_pad=args.sam2_bbox_pad,
-        sam2_square_wilor_bboxes=args.sam2_square_wilor_bboxes,
-        sam2_hand_prompt_source=args.sam2_hand_prompt_source,
         undistort=args.undistort,
         anycalib_weights=args.anycalib_weights,
         run_geocalib=False,
@@ -794,7 +643,11 @@ def _run_hamer(args: argparse.Namespace) -> Path:
         use_geocalib_intrinsics=args.use_geocalib_intrinsics,
         gravity_align=False,
         gravity_align_target=args.gravity_align_target,
-        moge_weights=args.moge_weights,
+        depth_pro2_weights=args.depth_pro2_weights,
+        depth_pro2_window=args.depth_pro2_window,
+        depth_pro2_overlap=args.depth_pro2_overlap,
+        depth_pro2_mode=args.depth_pro2_mode,
+        depth_pro2_precision=args.depth_pro2_precision,
         min_iou=args.min_iou,
         mask_min_pixels=args.mask_min_pixels,
         interp_betas=args.interp_betas,
@@ -802,7 +655,6 @@ def _run_hamer(args: argparse.Namespace) -> Path:
         object_prompt=args.object_prompt,
         object_mesh_path=args.object_mesh,
         skip_object_scale_estimation=args.skip_object_scale_estimation,
-        grounding_dino_weights=args.grounding_dino_weights,
         genia_weights=args.genia_weights,
         genia_max_views=args.genia_max_views,
         genia_two_pass=not args.no_genia_two_pass,
@@ -818,14 +670,8 @@ def _run_hamer(args: argparse.Namespace) -> Path:
         bg_init_stride=args.bg_init_stride,
         bg_voxel_size=args.bg_voxel_size,
         bg_max_points=args.bg_max_points,
-        hand_pose_source=args.hand_tracking,
-        run_hamer_pass=(args.hand_tracking == "hamer"),
-        hamer_weights=args.hamer_weights,
-        hamer_bbox_expansion=args.hamer_bbox_expansion,
-        hamer_mask_min_pixels=args.hamer_mask_min_pixels,
-        hawor_weights=args.hawor_weights,
-        hawor_focal_length=args.hawor_focal_length,
-        hawor_max_num=args.hawor_max_num,
+        hand_pose_source="vidihand",
+        run_hamer_pass=False,
         vidihand_weights=args.vidihand_weights,
         vidihand_mano_dir=args.mano_weights,
         vidihand_mode=args.vidihand_mode,
@@ -879,19 +725,13 @@ def _run_hamer(args: argparse.Namespace) -> Path:
     return _finalize_result_bundle(
         args,
         Path(args.output_dir).resolve() / "result",
-        dynhamr=False,
     )
 
 
 def run_from_args(args: argparse.Namespace) -> None:
-    """Run the selected reconstruction pipeline from parsed arguments."""
+    """Run the reconstruction pipeline from parsed arguments."""
     _validate_args(args)
-    if args.hand_tracking == "dynhamr":
-        final_result_dir = _run_dynhamr(args)
-    elif args.hand_tracking in {"hamer", "hawor", "vidihand"}:
-        final_result_dir = _run_hamer(args)
-    else:  # pragma: no cover - argparse prevents this.
-        raise ValueError(f"Unsupported hand tracking mode: {args.hand_tracking}")
+    final_result_dir = _run_vidihand(args)
     _export_threejs_result(args, final_result_dir)
     print(f"  final_result_bundle: {final_result_dir}/")
 

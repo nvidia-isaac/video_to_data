@@ -59,7 +59,7 @@ class JointAbsolutePoseAction(JointResidualWithTrackingAction):
         self._processed_actions = torch.zeros(
             self.num_envs, 3 + 4 + n_finger, device=self.device
         )
-        self._processed_actions[..., 3] = 1.0  # identity wxyz
+        self._processed_actions[..., 6] = 1.0  # identity xyzw
 
     @property
     def action_dim(self) -> int:

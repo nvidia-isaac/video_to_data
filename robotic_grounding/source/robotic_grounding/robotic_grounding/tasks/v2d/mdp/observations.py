@@ -22,13 +22,13 @@ def finger_joint_pos(env: ManagerBasedEnv, command_name: str) -> torch.Tensor:
         [
             math_utils.scale_transform(
                 command.right_hand_finger_joint_pos,
-                command.right_robot.data.joint_pos_limits[..., 0],
-                command.right_robot.data.joint_pos_limits[..., 1],
+                command.right_robot.data.joint_pos_limits.torch[..., 0],
+                command.right_robot.data.joint_pos_limits.torch[..., 1],
             ),
             math_utils.scale_transform(
                 command.left_hand_finger_joint_pos,
-                command.left_robot.data.joint_pos_limits[..., 0],
-                command.left_robot.data.joint_pos_limits[..., 1],
+                command.left_robot.data.joint_pos_limits.torch[..., 0],
+                command.left_robot.data.joint_pos_limits.torch[..., 1],
             ),
         ],
         dim=-1,

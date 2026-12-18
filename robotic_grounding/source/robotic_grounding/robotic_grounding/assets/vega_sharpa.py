@@ -12,6 +12,7 @@ import math
 import isaaclab.sim as sim_utils
 from isaaclab.actuators import DelayedPDActuatorCfg, ImplicitActuatorCfg
 from isaaclab.assets.articulation import ArticulationCfg
+from isaaclab_physx.sim.schemas import PhysxArticulationCfg, PhysxRigidBodyCfg
 
 from robotic_grounding.assets import ASSET_DIR
 from robotic_grounding.assets.sharpa_wave import finger_actuators
@@ -97,8 +98,8 @@ _ARM_VELOCITY_LIMIT = {
 
 _DEFAULT_ARM_ACTUATOR_CFG = ImplicitActuatorCfg(
     joint_names_expr=ARM_JOINT_NAMES,
-    effort_limit_sim=_ARM_EFFORT_LIMIT,
-    velocity_limit_sim=_ARM_VELOCITY_LIMIT,
+    joint_effort_limit=_ARM_EFFORT_LIMIT,
+    joint_velocity_limit=_ARM_VELOCITY_LIMIT,
     stiffness={
         ".*_arm_j1": 1000.0,
         ".*_arm_j2": 1000.0,
@@ -121,7 +122,7 @@ _DEFAULT_ARM_ACTUATOR_CFG = ImplicitActuatorCfg(
     friction={joint_name: 0.01 for joint_name in ARM_JOINT_NAMES},
 )
 
-_RIGID_PROPS = sim_utils.RigidBodyPropertiesCfg(
+_RIGID_PROPS = PhysxRigidBodyCfg(
     disable_gravity=False,
     retain_accelerations=False,
     enable_gyroscopic_forces=False,
@@ -133,7 +134,7 @@ _RIGID_PROPS = sim_utils.RigidBodyPropertiesCfg(
     max_contact_impulse=1e3,
 )
 
-_ARTICULATION_PROPS = sim_utils.ArticulationRootPropertiesCfg(
+_ARTICULATION_PROPS = PhysxArticulationCfg(
     enabled_self_collisions=True,
     solver_position_iteration_count=8,
     solver_velocity_iteration_count=0,
@@ -176,9 +177,9 @@ _SYSID_ARM_ACTUATOR_CFG = DelayedPDActuatorCfg(
     # steps in the 100 Hz system-identification setup.
     min_delay=4,
     max_delay=4,
-    effort_limit=_ARM_EFFORT_LIMIT,
-    effort_limit_sim=_ARM_EFFORT_LIMIT,
-    velocity_limit_sim=_ARM_VELOCITY_LIMIT,
+    actuator_effort_limit=_ARM_EFFORT_LIMIT,
+    joint_effort_limit=_ARM_EFFORT_LIMIT,
+    joint_velocity_limit=_ARM_VELOCITY_LIMIT,
     # Identified on the left arm and applied to both arms, which use the same
     # motors. Joint 7 reuses the joint-6 fit.
     stiffness={
@@ -334,7 +335,7 @@ VEGA_SYSID_FINGER_ACTUATOR_CFG = ImplicitActuatorCfg(
     damping={k: v[1] for k, v in _SYSID_FINGER_GROUPS.items()},
     armature={k: v[2] for k, v in _SYSID_FINGER_GROUPS.items()},
     friction={k: v[3] for k, v in _SYSID_FINGER_GROUPS.items()},
-    velocity_limit_sim={k: v[4] for k, v in _SYSID_FINGER_GROUPS.items()},
-    effort_limit_sim={k: v[5] for k, v in _SYSID_FINGER_GROUPS.items()},
+    joint_velocity_limit={k: v[4] for k, v in _SYSID_FINGER_GROUPS.items()},
+    joint_effort_limit={k: v[5] for k, v in _SYSID_FINGER_GROUPS.items()},
 )
 """Both hands' 44 finger joints on the official Sharpa sysid position-mode calibration."""

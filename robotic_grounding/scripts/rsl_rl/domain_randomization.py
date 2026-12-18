@@ -226,6 +226,9 @@ class SceneMaterialRandomizer:
     """
 
     def __init__(self, base_env, scene_config) -> None:
+        from isaaclab.sim.utils import enable_extension
+
+        enable_extension("omni.replicator.core")
         import omni.replicator.core as rep
         import omni.usd
 

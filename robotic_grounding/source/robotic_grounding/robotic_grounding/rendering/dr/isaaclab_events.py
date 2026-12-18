@@ -46,7 +46,7 @@ class randomize_visual_texture_on_prims(ManagerTermBase):  # noqa: N801
                 "Visual texture randomization requires scene replication to be disabled. "
                 "Set scene.replicate_physics=False."
             )
-        from isaacsim.core.utils.extensions import enable_extension
+        from isaaclab.sim.utils import enable_extension
 
         enable_extension("omni.replicator.core")
         self._material_prims: list | None = None
@@ -56,7 +56,7 @@ class randomize_visual_texture_on_prims(ManagerTermBase):  # noqa: N801
     def _lazy_init(self, env: "ManagerBasedEnv", prim_path_pattern: str) -> None:
         import omni.log
         import omni.replicator.core as rep
-        from isaacsim.core.utils.stage import get_current_stage
+        from isaaclab.sim.utils.stage import get_current_stage
 
         pattern = prim_path_pattern.replace("{ENV_REGEX_NS}", env.scene.env_regex_ns)
         prims = rep.functional.get.prims(

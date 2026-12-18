@@ -119,42 +119,46 @@ case "$CMD" in
         cd "$(dirname "$0")/.."
 
         if [ -n "$ARCH_SUFFIX" ]; then
-            SETUP_OK=true
+            if [ "$(uname -m)" = "aarch64" ] || [ "$(uname -m)" = "arm64" ]; then
+                docker build -t ${IMAGE_NAME} -f workflow/Dockerfile .
+            else
+                SETUP_OK=true
 
-            if ! docker buildx version &>/dev/null; then
-                echo ""
-                echo "ERROR: docker buildx plugin is not installed."
-                echo "  Fix:  sudo apt-get install -y docker-buildx-plugin"
-                SETUP_OK=false
+                if ! docker buildx version &>/dev/null; then
+                    echo ""
+                    echo "ERROR: docker buildx plugin is not installed."
+                    echo "  Fix:  sudo apt-get install -y docker-buildx-plugin"
+                    SETUP_OK=false
+                fi
+
+                if ${SETUP_OK} && ! docker buildx ls 2>/dev/null | grep -q "multiarch"; then
+                    echo ""
+                    echo "WARNING: 'multiarch' buildx builder not found."
+                    echo "  Fix:  docker buildx create --name multiarch --use"
+                    echo "        docker buildx inspect --bootstrap"
+                    SETUP_OK=false
+                fi
+
+                if ${SETUP_OK} && ! docker buildx ls 2>/dev/null | grep -q "linux/arm64"; then
+                    echo ""
+                    echo "WARNING: arm64 platform not available in buildx."
+                    echo "  Fix:  docker run --privileged --rm tonistiigi/binfmt --install arm64"
+                    SETUP_OK=false
+                fi
+
+                if ! ${SETUP_OK}; then
+                    echo ""
+                    echo "One-time setup (run in order):"
+                    echo "  1. sudo apt-get install -y docker-buildx-plugin"
+                    echo "  2. docker run --privileged --rm tonistiigi/binfmt --install arm64"
+                    echo "  3. docker buildx create --name multiarch --use"
+                    echo "  4. docker buildx inspect --bootstrap"
+                    exit 1
+                fi
+
+                docker buildx build --platform linux/arm64 --load \
+                    -t ${IMAGE_NAME} -f workflow/Dockerfile .
             fi
-
-            if ${SETUP_OK} && ! docker buildx ls 2>/dev/null | grep -q "multiarch"; then
-                echo ""
-                echo "WARNING: 'multiarch' buildx builder not found."
-                echo "  Fix:  docker buildx create --name multiarch --use"
-                echo "        docker buildx inspect --bootstrap"
-                SETUP_OK=false
-            fi
-
-            if ${SETUP_OK} && ! docker buildx ls 2>/dev/null | grep -q "linux/arm64"; then
-                echo ""
-                echo "WARNING: arm64 platform not available in buildx."
-                echo "  Fix:  docker run --privileged --rm tonistiigi/binfmt --install arm64"
-                SETUP_OK=false
-            fi
-
-            if ! ${SETUP_OK}; then
-                echo ""
-                echo "One-time setup (run in order):"
-                echo "  1. sudo apt-get install -y docker-buildx-plugin"
-                echo "  2. docker run --privileged --rm tonistiigi/binfmt --install arm64"
-                echo "  3. docker buildx create --name multiarch --use"
-                echo "  4. docker buildx inspect --bootstrap"
-                exit 1
-            fi
-
-            docker buildx build --platform linux/arm64 --load \
-                -t ${IMAGE_NAME} -f workflow/Dockerfile.aarch64 .
         else
             docker build -t ${IMAGE_NAME} -f workflow/Dockerfile .
         fi

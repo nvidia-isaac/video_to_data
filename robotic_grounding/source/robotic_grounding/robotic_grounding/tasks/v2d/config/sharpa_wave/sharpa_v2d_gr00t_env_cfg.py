@@ -53,7 +53,7 @@ def _look_at_quat_ros(
     target: tuple[float, float, float],
     up: tuple[float, float, float] = (0.0, 0.0, 1.0),
 ) -> tuple[float, float, float, float]:
-    """Quaternion (w, x, y, z) orienting a ROS-convention camera at eye to look at target.
+    """Quaternion (x, y, z, w) orienting a ROS-convention camera at eye to look at target.
 
     ROS optical frame: +Z forward (toward target), +X right, +Y down. Frame-agnostic --
     passing link-frame eye/target/up yields the link-frame quaternion, which is what the
@@ -95,7 +95,7 @@ def _look_at_quat_ros(
         qx = (r[0, 2] + r[2, 0]) / s
         qy = (r[1, 2] + r[2, 1]) / s
         qz = 0.25 * s
-    return (float(w), float(qx), float(qy), float(qz))
+    return (float(qx), float(qy), float(qz), float(w))
 
 
 #################################################

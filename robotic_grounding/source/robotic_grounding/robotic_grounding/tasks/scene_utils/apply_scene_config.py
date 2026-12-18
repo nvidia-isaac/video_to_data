@@ -20,7 +20,13 @@ import isaaclab.sim as sim_utils
 from isaaclab.actuators import ImplicitActuatorCfg
 from isaaclab.assets import ArticulationCfg, AssetBaseCfg, RigidObjectCfg
 from isaaclab.sensors import ContactSensorCfg, FrameTransformerCfg
-from isaaclab.sim.schemas.schemas_cfg import RigidBodyPropertiesCfg
+from isaaclab.sim.schemas import (
+    MassCfg,
+    UsdPhysicsCollisionCfg,
+    UsdPhysicsRigidBodyCfg,
+)
+from isaaclab.sim.spawners.materials import RigidBodyMaterialBaseCfg
+from isaaclab_physx.sim.schemas import PhysxRigidBodyCfg
 from pxr import Usd, UsdGeom
 
 from robotic_grounding.assets.articulated_object import ARTICULATED_OBJECT_CFG
@@ -49,15 +55,23 @@ virtual_object_control_max_force = 60.0
 virtual_object_control_max_torque = 60.0
 
 
+def _wxyz_to_xyzw(
+    quat: list[float] | tuple[float, ...] | None,
+) -> tuple[float, float, float, float]:
+    """Convert a WXYZ quaternion from SceneConfig/parquet into Isaac Lab 3.0 XYZW."""
+    if not quat:
+        return (0.0, 0.0, 0.0, 1.0)
+    w, x, y, z = (float(r) for r in quat)
+    return (x, y, z, w)
+
+
 def _spawn_articulated(
     obj: ArticulatedObjectConfig,
     prim_path: str,
 ) -> ArticulationCfg:
     """Build an ArticulationCfg for an articulated object."""
     obj_pos = tuple(float(p) for p in obj.init_pos) if obj.init_pos else (0.0, 0.0, 0.0)
-    obj_rot = (
-        tuple(float(r) for r in obj.init_rot) if obj.init_rot else (1.0, 0.0, 0.0, 0.0)
-    )
+    obj_rot = _wxyz_to_xyzw(obj.init_rot)
     joint_pos = float(obj.init_joint_pos) if obj.init_joint_pos is not None else 0.0
     return ARTICULATED_OBJECT_CFG.replace(
         prim_path=prim_path,
@@ -74,8 +88,8 @@ def _spawn_articulated(
         actuators={
             "joint": ImplicitActuatorCfg(
                 joint_names_expr=[".*"],
-                effort_limit_sim={".*": 75.0},
-                velocity_limit_sim={".*": 15.0},
+                joint_effort_limit={".*": 75.0},
+                joint_velocity_limit={".*": 15.0},
                 stiffness={".*": 0.0},
                 damping={".*": 0.0},
                 armature={".*": 0.01},
@@ -91,9 +105,7 @@ def _spawn_rigid(
 ) -> RigidObjectCfg:
     """Build a RigidObjectCfg for a rigid object."""
     obj_pos = tuple(float(p) for p in obj.init_pos) if obj.init_pos else (0.0, 0.0, 0.0)
-    obj_rot = (
-        tuple(float(r) for r in obj.init_rot) if obj.init_rot else (1.0, 0.0, 0.0, 0.0)
-    )
+    obj_rot = _wxyz_to_xyzw(obj.init_rot)
 
     if obj.usd_path.endswith(".urdf"):
         return RIGID_OBJECT_CFG.replace(
@@ -108,8 +120,8 @@ def _spawn_rigid(
         spawn=sim_utils.UsdFileCfg(
             usd_path=obj.usd_path,
             scale=obj_scale,
-            collision_props=sim_utils.CollisionPropertiesCfg(collision_enabled=True),
-            rigid_props=RigidBodyPropertiesCfg(
+            collision_props=UsdPhysicsCollisionCfg(collision_enabled=True),
+            rigid_props=PhysxRigidBodyCfg(
                 # 8/0 rather than 16/1: measurably faster with no loss of grasp
                 # stability. Keep in sync with RIGID_OBJECT_CFG (the URDF path) and
                 # with the robot/articulated-object configs, which already use 8/0.
@@ -237,16 +249,10 @@ def apply_scene_objects(env_cfg: Any, scene_config: SceneConfig) -> None:
             else:
                 continue
 
-            spawn_cfg.rigid_props = sim_utils.RigidBodyPropertiesCfg(
-                kinematic_enabled=True
-            )
-            spawn_cfg.mass_props = sim_utils.MassPropertiesCfg(mass=100.0)
-            spawn_cfg.collision_props = sim_utils.CollisionPropertiesCfg(
-                collision_enabled=True
-            )
-            spawn_cfg.physics_material = sim_utils.RigidBodyMaterialCfg(
-                static_friction=1.0
-            )
+            spawn_cfg.rigid_props = UsdPhysicsRigidBodyCfg(kinematic_enabled=True)
+            spawn_cfg.mass_props = MassCfg(mass=100.0)
+            spawn_cfg.collision_props = UsdPhysicsCollisionCfg(collision_enabled=True)
+            spawn_cfg.physics_material = RigidBodyMaterialBaseCfg(static_friction=1.0)
             spawn_cfg.visual_material = sim_utils.PreviewSurfaceCfg(
                 diffuse_color=(0.14, 0.14, 0.14), metallic=0.7
             )
@@ -256,7 +262,7 @@ def apply_scene_objects(env_cfg: Any, scene_config: SceneConfig) -> None:
                 spawn=spawn_cfg,
                 init_state=AssetBaseCfg.InitialStateCfg(
                     pos=translate,
-                    rot=[1.0, 0.0, 0.0, 0.0],
+                    rot=(0.0, 0.0, 0.0, 1.0),
                 ),
             )
             setattr(env_cfg.scene, attr_name, fixed_cfg)

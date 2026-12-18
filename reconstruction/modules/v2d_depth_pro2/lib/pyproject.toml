@@ -1,0 +1,28 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "v2d-depth-pro2-lib"
+version = "0.1.0"
+description = "Depth Pro 2-L monocular metric depth and focal length estimation library"
+requires-python = ">=3.11"
+dependencies = [
+    "numpy",
+    "Pillow>=11.3",
+    "pillow-heif",
+    "av>=14.1",
+    "safetensors>=0.4.5",
+    "huggingface-hub>=1.0",
+    "timm>=1.0.27,<1.1",
+    "depth_pro_2 @ git+https://github.com/apple-aiml-research/ml-depth-pro-2.git@aa389cbb0b74341664ed663a0966c859905cd6c0",
+    "v2d-common",
+]
+
+[tool.setuptools]
+packages = ["v2d.depth_pro2.lib"]
+
+[tool.setuptools.package-dir]
+"v2d.depth_pro2.lib" = "."

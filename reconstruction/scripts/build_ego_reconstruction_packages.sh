@@ -1,7 +1,8 @@
 #!/bin/bash
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-# Build only Docker images required by run_ego_reconstruction.py.
+# Build Docker images required by run_ego_reconstruction.py
+# (AnyCalib + MoGe-2 + SAM 3 + ViDiHand2 + GenIA + FoundationPose + ViPE4D + GeoCalib + gsplat).
 #
 # Run from reconstruction/ or repo root. Requires Docker and NVIDIA Container Toolkit.
 set -e
@@ -11,26 +12,24 @@ cd "$SCRIPT_DIR/.."
 # Build modules with the same interpreter environment that runs run_e2e.sh.
 PYTHON_BIN="${PYTHON:-python3}"
 
-# The E2E HaMeR route omits unrelated HAWOR and DynHaMR images to limit disk use.
-# Keep `all` as the backward-compatible default for standalone callers.
-MODE="all"
+MODE="vidihand_sam3"
 if [[ $# -gt 0 ]]; then
   if [[ $# -ne 2 || "$1" != "--mode" ]]; then
-    echo "Usage: $0 [--mode all|hamer]" >&2
+    echo "Usage: $0 [--mode vidihand_sam3|all]" >&2
     exit 2
   fi
   MODE="$2"
 fi
 
 case "$MODE" in
-  all)
-    MODULES=(anycalib moge grounding_dino sam2 genia foundation_pose hamer wilor hawor geocalib vipe4d gsplat_refinement)
-    ;;
-  hamer)
-    MODULES=(anycalib moge grounding_dino sam2 genia foundation_pose hamer wilor geocalib vipe4d gsplat_refinement)
+  vidihand_sam3|all)
+    # Note: hamer and wilor images are retained solely for their shared MANO
+    # alignment/interpolation/rendering helpers invoked by run_ego_wilor.py
+    # under Docker runtime (under V2D_RUNTIME=uv these map to v2d_hand_utils).
+    MODULES=(anycalib moge sam3 genia foundation_pose vidihand hamer wilor geocalib vipe4d gsplat_refinement)
     ;;
   *)
-    echo "Unknown mode: $MODE (expected all or hamer)" >&2
+    echo "Unknown mode: $MODE (expected vidihand_sam3 or all)" >&2
     exit 2
     ;;
 esac
@@ -39,14 +38,5 @@ for module in "${MODULES[@]}"; do
   echo "Building v2d_${module}..."
   "$PYTHON_BIN" -m "v2d.${module}.docker.build"
 done
-
-# The legacy ViPE/DynHaMR pipeline and its alignment adapter are not used by
-# the HaMeR path. Keep them in the standalone full-build mode.
-if [[ "$MODE" == "all" ]]; then
-  echo "Building v2d_ego_hand_reconstruction..."
-  "$PYTHON_BIN" modules/v2d_ego_hand_reconstruction/docker/build.py
-  echo "Building v2d_hand_alignment..."
-  "$PYTHON_BIN" modules/v2d_hand_alignment/docker/build.py
-fi
 
 echo "Ego reconstruction containers built successfully (mode: $MODE)."

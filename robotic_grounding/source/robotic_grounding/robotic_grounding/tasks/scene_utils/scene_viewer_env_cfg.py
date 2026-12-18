@@ -69,7 +69,8 @@ def _seed_robot_init_state_from_motion(env_cfg: object, motion_file: str) -> Non
             return
 
         pos = tuple(float(value) for value in replay.robot_root_position[0].tolist())
-        rot = tuple(float(value) for value in replay.robot_root_wxyz[0].tolist())
+        w, x, y, z = (float(value) for value in replay.robot_root_wxyz[0].tolist())
+        rot = (x, y, z, w)
         joint_pos = {
             name: float(value)
             for name, value in zip(
@@ -99,15 +100,17 @@ def _seed_robot_init_state_from_motion(env_cfg: object, motion_file: str) -> Non
     right_pos = tuple(float(value) for value in replay.right_wrist_position[0].tolist())
     left_pos = tuple(float(value) for value in replay.left_wrist_position[0].tolist())
     if replay.wrist_orientation_format == "wxyz":
-        right_rot_values = replay.right_wrist_orientation[0].tolist()
-        left_rot_values = replay.left_wrist_orientation[0].tolist()
+        rw, rx, ry, rz = replay.right_wrist_orientation[0].tolist()
+        lw, lx, ly, lz = replay.left_wrist_orientation[0].tolist()
+        right_rot_values = (rx, ry, rz, rw)
+        left_rot_values = (lx, ly, lz, lw)
     else:
         right_rot_values = R.from_euler(
             "XYZ", replay.right_wrist_orientation[0], degrees=False
-        ).as_quat(scalar_first=True)
+        ).as_quat(scalar_first=False)
         left_rot_values = R.from_euler(
             "XYZ", replay.left_wrist_orientation[0], degrees=False
-        ).as_quat(scalar_first=True)
+        ).as_quat(scalar_first=False)
     right_rot = tuple(float(value) for value in right_rot_values)
     left_rot = tuple(float(value) for value in left_rot_values)
 

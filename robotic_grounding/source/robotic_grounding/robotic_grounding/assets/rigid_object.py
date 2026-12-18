@@ -4,6 +4,7 @@ import math
 
 import isaaclab.sim as sim_utils
 from isaaclab.assets import RigidObjectCfg
+from isaaclab_physx.sim.schemas import PhysxCollisionCfg, PhysxRigidBodyCfg
 
 from robotic_grounding.assets import ASSET_DIR
 
@@ -15,7 +16,7 @@ RIGID_OBJECT_CFG = RigidObjectCfg(
         fix_base=False,
         asset_path=f"{ASSET_DIR}/urdfs/{object_name}.urdf",
         activate_contact_sensors=True,
-        rigid_props=sim_utils.RigidBodyPropertiesCfg(
+        rigid_props=PhysxRigidBodyCfg(
             # Match the robot and articulated-object configs; faster than PhysX's
             # default with no loss of grasp stability.
             solver_position_iteration_count=8,
@@ -35,7 +36,7 @@ RIGID_OBJECT_CFG = RigidObjectCfg(
                 stiffness=0.0, damping=0.0
             )
         ),
-        collision_props=sim_utils.CollisionPropertiesCfg(
+        collision_props=PhysxCollisionCfg(
             contact_offset=0.0,
             rest_offset=0.0,
         ),
@@ -43,7 +44,7 @@ RIGID_OBJECT_CFG = RigidObjectCfg(
     ),
     init_state=RigidObjectCfg.InitialStateCfg(
         pos=(0.0, 0.0, 0.0),
-        rot=[1, 0, 0, 0],
+        rot=(0.0, 0.0, 0.0, 1.0),
     ),
 )
 
@@ -52,7 +53,7 @@ RIGID_OBJECT_NO_COLLISION_CFG = RigidObjectCfg(
         fix_base=False,
         asset_path=f"{ASSET_DIR}/urdfs/{object_no_collision_name}.urdf",
         activate_contact_sensors=True,
-        rigid_props=sim_utils.RigidBodyPropertiesCfg(
+        rigid_props=PhysxRigidBodyCfg(
             # Match the robot and articulated-object configs; faster than PhysX's
             # default with no loss of grasp stability.
             solver_position_iteration_count=8,
@@ -75,6 +76,6 @@ RIGID_OBJECT_NO_COLLISION_CFG = RigidObjectCfg(
     ),
     init_state=RigidObjectCfg.InitialStateCfg(
         pos=(0.0, 0.0, 0.0),
-        rot=[1, 0, 0, 0],
+        rot=(0.0, 0.0, 0.0, 1.0),
     ),
 )

@@ -9,7 +9,7 @@ MANO + object only) consumed downstream by robotic_grounding's IK retarget.
 """
 import os
 
-from v2d.docker.container import run_in_container
+from v2d.docker.container import resolve_runtime, run_in_container
 from v2d.task_library_loader.docker._config import IMAGE_NAME, MODULES_DIR
 
 
@@ -33,9 +33,11 @@ def run_loader(
     num_shards: int | None = None,
     dev: bool = False,
 ) -> None:
-    extra_volumes = [
-        f"{os.path.abspath(human_motion_data_dir)}:/data/human_motion_data"
-    ]
+    use_uv = resolve_runtime(IMAGE_NAME) == "uv"
+    human_motion_root = os.path.abspath(human_motion_data_dir)
+    extra_volumes: list[str] = []
+    if not use_uv:
+        extra_volumes.append(f"{human_motion_root}:/data/human_motion_data")
     extra_args: dict[str, object] = {
         "dataset": dataset,
         "device": device,
@@ -51,29 +53,40 @@ def run_loader(
         "no_ground_align": no_ground_align,
     }
     if dataset_root is not None:
-        human_motion_root = os.path.abspath(human_motion_data_dir)
         absolute_dataset_root = os.path.abspath(dataset_root)
-        relative_dataset_root = os.path.relpath(absolute_dataset_root, human_motion_root)
-        if relative_dataset_root == os.pardir or relative_dataset_root.startswith(
-            os.pardir + os.sep
-        ):
-            extra_volumes.append(f"{absolute_dataset_root}:/data/dataset_root:ro")
-            extra_args["dataset_root"] = "/data/dataset_root"
+        if use_uv:
+            extra_args["dataset_root"] = absolute_dataset_root
         else:
-            extra_args["dataset_root"] = os.path.join(
-                "/data/human_motion_data", relative_dataset_root
+            relative_dataset_root = os.path.relpath(
+                absolute_dataset_root, human_motion_root
             )
+            if relative_dataset_root == os.pardir or relative_dataset_root.startswith(
+                os.pardir + os.sep
+            ):
+                extra_volumes.append(f"{absolute_dataset_root}:/data/dataset_root:ro")
+                extra_args["dataset_root"] = "/data/dataset_root"
+            else:
+                extra_args["dataset_root"] = os.path.join(
+                    "/data/human_motion_data", relative_dataset_root
+                )
 
     # Object assets (rigid URDFs + meshes). Mount the root containing
     # `urdfs/<dataset>/` and `meshes/<dataset>/` as ONE volume so the URDFs'
     # relative `../../meshes/<dataset>/…` refs resolve (MuJoCo loads arctic's
     # articulated URDF by path and follows those refs).
     if object_assets_dir is not None:
-        extra_volumes.append(
-            f"{os.path.abspath(object_assets_dir)}:/data/object_assets"
-        )
-        extra_args["object_model_root"] = f"/data/object_assets/urdfs/{dataset}"
-        extra_args["mesh_dir"] = f"/data/object_assets/meshes/{dataset}"
+        abs_object_assets = os.path.abspath(object_assets_dir)
+        if use_uv:
+            extra_args["object_model_root"] = os.path.join(
+                abs_object_assets, "urdfs", dataset
+            )
+            extra_args["mesh_dir"] = os.path.join(
+                abs_object_assets, "meshes", dataset
+            )
+        else:
+            extra_volumes.append(f"{abs_object_assets}:/data/object_assets")
+            extra_args["object_model_root"] = f"/data/object_assets/urdfs/{dataset}"
+            extra_args["mesh_dir"] = f"/data/object_assets/meshes/{dataset}"
 
     run_in_container(
         image=IMAGE_NAME,
@@ -82,8 +95,12 @@ def run_loader(
         outputs={"output_dir": output_dir},
         extra_args=extra_args,
         # The loaders read raw inputs from $HUMAN_MOTION_DATA_DIR/<dataset>/...
-        env={"HUMAN_MOTION_DATA_DIR": "/data/human_motion_data"},
-        extra_volumes=extra_volumes,
+        env={
+            "HUMAN_MOTION_DATA_DIR": (
+                human_motion_root if use_uv else "/data/human_motion_data"
+            )
+        },
+        extra_volumes=extra_volumes or None,
         dev=dev,
         modules_dir=MODULES_DIR,
         gpus=True,

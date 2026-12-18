@@ -15,7 +15,7 @@ build-backend = "setuptools.build_meta"
 atomic = true
 profile = "black"
 line_length = 120
-py_version = 311
+py_version = 312
 skip_glob = ["docs/*", "logs/*"]
 group_by_package = true
 
@@ -59,7 +59,11 @@ known_isaaclabparty = [
     "isaaclab_tasks",
     "isaaclab_assets",
     "isaaclab_mimic",
-    "isaaclab_rl"
+    "isaaclab_rl",
+    "isaaclab_physx",
+    "isaaclab_newton",
+    "isaaclab_ov",
+    "isaaclab_visualizers",
 ]
 
 # Modify the following to include the package names of your first-party code
@@ -94,7 +98,7 @@ reportPrivateUsage = "warning"
 
 line-length = 120
 
-target-version = "py311"
+target-version = "py312"
 
 [tool.ruff.lint]
 
@@ -174,7 +178,7 @@ description = "IsaacLab for robotic grounding training code."
 authors = [
     {name = "Xinghao Zhu", email = "xinghaoz@nvidia.com"},
 ]
-requires-python = ">=3.11,<3.12"
+requires-python = ">=3.11,<3.13"
 
 [tool.pixi.workspace]
 name = "robotic_grounding"
@@ -197,9 +201,9 @@ extra-index-urls = ["https://pypi.nvidia.com/simple"]
 
 [tool.pixi.pypi-dependencies]
 robotic_grounding = { path = "source/robotic_grounding", editable = true }
-torch = { version = ">=2.7.0", index = "https://download.pytorch.org/whl/cu128" }
-torchvision = { version = ">=0.20.1", index = "https://download.pytorch.org/whl/cu128" }
-isaaclab = { version = "==2.2.0", extras = ["isaacsim", "all"] }
+torch = { version = "==2.11.0", index = "https://download.pytorch.org/whl/cu130" }
+torchvision = { version = "==0.26.0", index = "https://download.pytorch.org/whl/cu130" }
+isaaclab = { version = "==3.0.0", extras = ["isaacsim", "all"] }
 nvidia-cudnn-cu12 = { version = "*", index = "https://pypi.org/simple" }
 viser = { version = ">=0.2.11,<0.3" }
 pre-commit = { version = ">=4.3.0,<5" }

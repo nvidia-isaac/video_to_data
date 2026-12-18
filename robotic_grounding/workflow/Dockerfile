@@ -10,12 +10,16 @@
 # Base Stage
 ##############################################################
 
-FROM nvcr.io/nvidia/isaac-lab:2.3.2 AS base
+FROM nvcr.io/nvidia/isaac-lab:3.0.0 AS base
+
+# Isaac Lab 3.0 base image ends with USER isaaclab; switch to root for system
+# packages, venv setup, and wrapper installation.
+USER root
 
 # Set working directory
 WORKDIR /workspace/video_to_data/robotic_grounding
 
-RUN apt-get update && apt-get install -y \
+RUN apt-get update && apt-get install -y --no-install-recommends \
     curl \
     ffmpeg \
     tmux \
@@ -26,60 +30,45 @@ RUN apt-get update && apt-get install -y \
 ##############################################################
 # Install Python Dependencies (before source copy for caching)
 ##############################################################
+# Isaac Lab 3.0 (Python 3.12, PyTorch 2.11 + CUDA 13.0, numpy>=2) already ships
+# uv (/usr/local/bin/uv), /opt/isaaclab-venv, tensordict, mujoco, pin, scipy,
+# trimesh, coacd, rsl-rl-lib 5.5.1, newton 1.6.1, and usd-exchange (pxr).
+# Do NOT install usd-core (conflicts with usd-exchange's pxr) or numpy<2.0.0.
 
-# Install general dependencies
-RUN ${ISAACLAB_PATH}/isaaclab.sh -p -m pip install --upgrade pip
-RUN ${ISAACLAB_PATH}/isaaclab.sh -p -m pip install --no-cache-dir \
-    tensordict==0.8.3 \
-    datasets==2.19.0 \
-    wandb==0.22.2 \
+# Install general & robotic_grounding dependencies into Isaac Lab's venv
+RUN uv pip install --python "${VIRTUAL_ENV}/bin/python" --no-cache \
+    pyarrow \
+    wandb \
     importlib_metadata \
     plotly \
-    viser==1.0.15 \
-    dearpygui \
-    scipy \
+    "viser>=1.0.15" \
     scikit-learn \
-    tzdata
+    tzdata \
+    deprecation \
+    "py-soma-x==0.2.1" \
+    imageio \
+    imageio-ffmpeg \
+    moviepy \
+    pyrender \
+    pytorch-ignite \
+    pytest \
+    boto3 \
+    pyzmq \
+    msgpack-numpy && \
+    if [ "$(dpkg --print-architecture)" = "amd64" ]; then \
+        uv pip install --python "${VIRTUAL_ENV}/bin/python" --no-cache "onnxruntime-gpu>=1.24.0"; \
+    else \
+        uv pip install --python "${VIRTUAL_ENV}/bin/python" --no-cache "onnxruntime>=1.24.0"; \
+    fi
 
 # GPL hand-model deps (chumpy + MANO layers) removed — the Stage-1 dataset load
 # (raw -> loaded Parquet via hand FK) moved to reconstruction's
 # v2d_task_library_loader. robotic_grounding consumes the loaded Parquet only.
 
-# Install py-soma-x for SOMA body model used by `scripts/retarget/soma_to_g1.py`.
-# Assets are staged by `scripts/setup_soma_assets.py` (pinned SOMA-X revision) into
-# `data_root=BODY_MODELS_DIR / "soma"` inside the bind-mounted repo. Pin the package
-# to the same release as reconstruction (v2d_sam3d_body, v2d_cari4d Dockerfiles) so
-# the exporter and read_soma share one joint contract; bump both sides together.
-RUN ${ISAACLAB_PATH}/isaaclab.sh -p -m pip install --no-cache-dir \
-    py-soma-x==0.2.1
-
-# Optional Pinocchio visualization dependencies (vis_retargeted.py / _offline_video.py).
-# Retargeting itself now runs via Beat-in-our-hearts/EMR in /opt/emr-venv below
-# (Pinocchio and pink are no longer required for retargeting).
-RUN ${ISAACLAB_PATH}/isaaclab.sh -p -m pip install --no-cache-dir \
-    mujoco \
-    judo-rai>=0.0.5 \
-    pin==3.7.0 \
-    coal==3.0.1 \
-    eigenpy==3.10.3 \
-    cmeel==0.57.3 \
-    cmeel-boost==1.87.0.1 \
-    cmeel-urdfdom==4.0.1 \
-    cmeel-console-bridge==1.0.2.3 \
-    cmeel-tinyxml2==10.0.0 \
-    cmeel-tinyxml==2.6.2.3 \
-    cmeel-assimp==5.4.3.1 \
-    cmeel-octomap==1.10.0 \
-    cmeel-qhull==8.0.2.1 \
-    cmeel-zlib==1.3.1 \
-    usd-core \
-    deprecation
-
 # Install EMR retargeting backend in an isolated Python 3.11 venv (/opt/emr-venv)
-# because EMR requires jax>=0.9.1 (numpy>=2) whereas Isaac Lab pins numpy<2.0.0.
-RUN curl -LsSf https://astral.sh/uv/install.sh | sh && \
-    /root/.local/bin/uv venv --python 3.11 --seed /opt/emr-venv && \
-    /root/.local/bin/uv pip install --python /opt/emr-venv/bin/python \
+# to keep JAX/EMR CPU runtime isolated from Isaac Lab's Torch/CUDA stack.
+RUN uv venv --python 3.11 --seed /opt/emr-venv && \
+    uv pip install --python /opt/emr-venv/bin/python --no-cache \
         "numpy>=2.0,<3" \
         "scipy>=1.11,<2" \
         "torch>=2.7,<2.12" \
@@ -94,25 +83,9 @@ RUN curl -LsSf https://astral.sh/uv/install.sh | sh && \
         coacd \
         pyarrow \
         py-soma-x==0.2.1 \
-        viser==1.0.15 \
+        "viser>=1.0.15" \
         tqdm \
         pytest
-
-# Install Robotic Grounding dependencies
-RUN ${ISAACLAB_PATH}/isaaclab.sh -p -m pip install --no-cache-dir \
-    onnxruntime-gpu==1.24.4 \
-    imageio \
-    imageio-ffmpeg \
-    pyrender \
-    pytorch-ignite \
-    pytest \
-    boto3 \
-    pyzmq \
-    msgpack-numpy
-
-# Install numpy < 2.0.0 to avoid compatibility issues in Isaac Lab
-RUN ${ISAACLAB_PATH}/isaaclab.sh -p -m pip install --no-cache-dir \
-    "numpy<2.0.0"
 
 ##############################################################
 # Copy source code and scripts
@@ -130,10 +103,11 @@ COPY scripts/ ./scripts/
 # object is articulated, so there is no rigid-URDF generation step to run.
 
 # Install the project in editable mode (both Isaac Lab env and EMR retarget env)
-RUN ${ISAACLAB_PATH}/isaaclab.sh -p -m pip install --no-cache-dir --no-build-isolation \
+RUN uv pip install --python "${VIRTUAL_ENV}/bin/python" --no-cache --no-build-isolation --no-deps \
     -e ./source/robotic_grounding && \
-    /root/.local/bin/uv pip install --python /opt/emr-venv/bin/python --no-deps \
-    -e ./source/robotic_grounding
+    uv pip install --python /opt/emr-venv/bin/python --no-cache --no-deps \
+    -e ./source/robotic_grounding && \
+    chmod -R a+rX "${VIRTUAL_ENV}" /opt/emr-venv
 
 # Create wrapper scripts for python (Isaac Lab) and emr-python (EMR retargeting)
 RUN echo '#!/bin/bash' > /usr/local/bin/python && \

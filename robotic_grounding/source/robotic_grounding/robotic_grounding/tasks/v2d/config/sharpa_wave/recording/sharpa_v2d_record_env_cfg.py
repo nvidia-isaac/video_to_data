@@ -15,6 +15,7 @@ import isaaclab.sim as sim_utils
 import numpy as np
 from isaaclab.assets import AssetBaseCfg
 from isaaclab.sensors import TiledCameraCfg
+from isaaclab.sim.schemas import UsdPhysicsCollisionCfg
 from isaaclab.utils import configclass
 
 from robotic_grounding.tasks.v2d.config.sharpa_wave.sharpa_v2d_env_cfg import (
@@ -130,7 +131,7 @@ def add_cubicle_walls(
                 spawn=sim_utils.CuboidCfg(
                     size=size,
                     visual_material=sim_utils.PreviewSurfaceCfg(diffuse_color=color),
-                    collision_props=sim_utils.CollisionPropertiesCfg(
+                    collision_props=UsdPhysicsCollisionCfg(
                         collision_enabled=False
                     ),
                 ),
@@ -167,7 +168,7 @@ def add_world_axes(
                     visual_material=sim_utils.PreviewSurfaceCfg(
                         diffuse_color=color, emissive_color=color
                     ),
-                    collision_props=sim_utils.CollisionPropertiesCfg(
+                    collision_props=UsdPhysicsCollisionCfg(
                         collision_enabled=False
                     ),
                 ),
@@ -180,10 +181,11 @@ def lookat_quat_world(
     target: tuple[float, float, float],
     world_up: tuple[float, float, float] = (0.0, 0.0, 1.0),
 ) -> tuple[float, float, float, float]:
-    """Quaternion (w, x, y, z) for a camera at ``eye`` looking at ``target``.
+    """Quaternion (x, y, z, w) for a camera at ``eye`` looking at ``target``.
 
-    Returned in Isaac Lab's ``"world"`` camera convention (forward = +X, up = +Z), so it
-    can be used directly as a ``TiledCameraCfg.OffsetCfg(rot=..., convention="world")``.
+    Returned in Isaac Lab 3.0's ``"world"`` camera convention (forward = +X, up = +Z,
+    XYZW quaternion order), so it can be used directly as a
+    ``TiledCameraCfg.OffsetCfg(rot=..., convention="world")``.
     Baking the orientation into the cfg offset means the camera holds this pose across
     every episode reset (a runtime ``set_world_poses_from_view`` call does NOT survive
     resets), so recorded extrinsics match what is rendered.
@@ -197,7 +199,7 @@ def lookat_quat_world(
     if fwd_norm < 1e-8:
         # eye ≈ target: look direction is undefined. Return identity (no rotation) rather
         # than dividing by ~0, which would produce NaNs and corrupt the camera offset.
-        return (1.0, 0.0, 0.0, 0.0)
+        return (0.0, 0.0, 0.0, 1.0)
     forward /= fwd_norm  # camera +X
     # Project world up onto the plane orthogonal to forward; fall back if degenerate
     # (camera pointing nearly straight up/down).
@@ -235,7 +237,7 @@ def lookat_quat_world(
         x = (rot[0, 2] + rot[2, 0]) / s
         y = (rot[1, 2] + rot[2, 1]) / s
         z = 0.25 * s
-    return (float(w), float(x), float(y), float(z))
+    return (float(x), float(y), float(z), float(w))
 
 
 @configclass

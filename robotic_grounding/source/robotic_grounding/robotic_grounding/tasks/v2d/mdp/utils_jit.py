@@ -165,15 +165,16 @@ def _quat_rotate_broadcast(q: torch.Tensor, v: torch.Tensor) -> torch.Tensor:
     this uses element-wise ops that broadcast naturally.
 
     Args:
-        q: Quaternion (wxyz). Shape is (..., 4), broadcastable against *v*.
+        q: Quaternion (xyzw, Isaac Lab 3.0 convention). Shape is (..., 4),
+            broadcastable against *v*.
         v: Vectors. Shape is (..., 3).
 
     Returns:
         Rotated vectors. Shape is broadcast(q[..., :3], v).
     """
-    xyz = q[..., 1:]
+    xyz = q[..., :3]
     t = torch.linalg.cross(xyz, v) * 2
-    return v + q[..., 0:1] * t + torch.linalg.cross(xyz, t)
+    return v + q[..., 3:4] * t + torch.linalg.cross(xyz, t)
 
 
 @torch.jit.script

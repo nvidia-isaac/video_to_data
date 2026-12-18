@@ -106,12 +106,18 @@ def _compose(parent_t: tuple, child_t: tuple) -> tuple:
     return pos, _quat_mul(q_ab, q_bc)
 
 
+def _wxyz_to_xyzw(q: tuple[float, float, float, float]) -> tuple[float, float, float, float]:
+    return (q[1], q[2], q[3], q[0])
+
+
 def wrist_cam_offset_in_l7(side: str) -> tuple:
-    """Return the calibrated wrist-camera transform in the merged arm-l7 frame."""
+    """Return the calibrated wrist-camera transform ``(pos, quat_xyzw)`` in the merged arm-l7 frame."""
     if side == "right":
-        return _compose(_R_L7_T_HAND, CALIB_RIGHT_WRIST_CAM_OFFSET)
+        pos, q_wxyz = _compose(_R_L7_T_HAND, CALIB_RIGHT_WRIST_CAM_OFFSET)
+        return pos, _wxyz_to_xyzw(q_wxyz)
     if side == "left":
-        return _compose(_L_L7_T_HAND, CALIB_LEFT_WRIST_CAM_OFFSET)
+        pos, q_wxyz = _compose(_L_L7_T_HAND, CALIB_LEFT_WRIST_CAM_OFFSET)
+        return pos, _wxyz_to_xyzw(q_wxyz)
     raise ValueError(f"side must be left/right, got {side!r}")
 
 
@@ -184,6 +190,7 @@ _ZED_T_CAM_RESIDUAL = _transform_mul(
 
 
 def ego_cam_offset_in_base(head_pitch: float | None = None) -> tuple:
-    """Return the ego-camera transform in the reduced URDF's merged root frame."""
+    """Return the ego-camera transform ``(pos, quat_xyzw)`` in the reduced URDF's merged root frame."""
     pitch = EGO_HEAD_PITCH_RAD if head_pitch is None else head_pitch
-    return _transform_mul(_fk_base_t_zed(pitch), _ZED_T_CAM_RESIDUAL)
+    pos, q_wxyz = _transform_mul(_fk_base_t_zed(pitch), _ZED_T_CAM_RESIDUAL)
+    return pos, _wxyz_to_xyzw(q_wxyz)

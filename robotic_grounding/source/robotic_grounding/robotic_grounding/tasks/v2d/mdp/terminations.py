@@ -44,12 +44,12 @@ def hand_to_object_away_from_trajectory(
     )
 
     right_hand_wrist_object_position_difference = torch.norm(
-        command.right_robot.data.body_link_pos_w[:, command.right_wrist_body_id]
+        command.right_robot.data.body_link_pos_w.torch[:, command.right_wrist_body_id]
         - command.object_position_w,
         dim=-1,
     ).squeeze()
     left_hand_wrist_object_position_difference = torch.norm(
-        command.left_robot.data.body_link_pos_w[:, command.left_wrist_body_id]
+        command.left_robot.data.body_link_pos_w.torch[:, command.left_wrist_body_id]
         - command.object_position_w,
         dim=-1,
     ).squeeze()

@@ -92,17 +92,17 @@ class VirtualRigidObjectControl(ActionTerm):
         self.object_idx = self.command.cfg.object_body_names.index(cfg.asset_name)
         self.object = self.command.objects[self.object_idx]
 
-        self.object_mass = self.object.root_physx_view.get_masses().to(
+        self.object_mass = self.object.root_view.get_masses().to(
             self.device
         )  # (num_envs, 1)
-        self.object_inertia = self.object.root_physx_view.get_inertias().to(
+        self.object_inertia = self.object.root_view.get_inertias().to(
             self.device
         )  # (num_envs, 9)
-        self.object_com = self.object.root_physx_view.get_coms().to(
+        self.object_com = self.object.root_view.get_coms().to(
             self.device
         )  # (num_envs, 7)
 
-        self.root_com_pose_b = self.object.data._root_physx_view.get_coms().to(
+        self.root_com_pose_b = self.object.root_view.get_coms().to(
             self.device
         )  # quat in xyzw format
 
@@ -190,15 +190,15 @@ class VirtualRigidObjectControl(ActionTerm):
         force, torque = _compute_wrench(
             object_position_e=self.command.object_position_e[:, self.object_idx],
             object_wxyz=self.command.object_orientation_e[:, self.object_idx],
-            root_link_vel_w=self.object.data.root_com_vel_w,
-            root_link_quat_w=self.object.data.root_link_quat_w,
+            root_link_vel_w=self.object.data.root_com_vel_w.torch.clone(),
+            root_link_quat_w=self.object.data.root_link_quat_w.torch,
             root_com_pos_b=self.root_com_pose_b[..., :3],
             command_position_e=self.command.object_body_position_command_e[
                 :, self.object_idx
             ],
             command_wxyz_e=self.command.object_body_wxyz_command_e[:, self.object_idx],
             object_mass=self.object_mass,
-            projected_gravity_b=self.object.data.projected_gravity_b,
+            projected_gravity_b=self.object.data.projected_gravity_b.torch,
             scale_factor=self.command.virtual_object_controller_scale_factor_per_env,
             linear_stiffness=self._tracking_controller_linear_stiffness,
             linear_damping=self._tracking_controller_linear_damping,

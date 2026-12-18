@@ -5,7 +5,7 @@
 Steps:
   0.  AnyCalib undistortion           [optional, --undistort]
   1.  Extract frames
-  2.  MoGe depth + intrinsics         [only when --run_hamer]
+  2.  Depth Pro 2-L depth + intrinsics [only when --run_hamer]
   2b. Stabilise intrinsics            [only when --run_hamer]
   3.  MediaPipe HandLandmarker        → hand_detections.json
   4.  Build SAM2 prompts               → sam2_prompts.json + hand_tracks.json
@@ -26,8 +26,8 @@ Output directory layout (with --undistort + --run_hamer):
   │   ├── undistorted.mp4
   │   └── undistorted_intrinsics.json
   ├── frames/
-  ├── depth/                       # MoGe depth PNGs
-  ├── intrinsics/                  # MoGe per-frame intrinsics JSONs
+  ├── depth/                       # Depth Pro 2-L depth PNGs
+  ├── intrinsics/                  # Depth Pro 2-L per-frame intrinsics JSONs
   ├── intrinsics_stable.json       # stabilised single-JSON intrinsics
   ├── hand_detections.json
   ├── sam2_prompts.json
@@ -108,7 +108,7 @@ from v2d.hamer.docker.run_masks_to_hands import run_masks_to_hands
 from v2d.hamer.docker.run_render_hands_aligned_video import run_render_hands_aligned_video
 from v2d.hamer.docker.run_render_hands_video import run_render_hands_video
 from v2d.mediapipe.docker.run_image_to_hand_bboxes import run_image_to_hand_bboxes
-from v2d.moge.docker.run_video_to_depth import run_video_to_depth as run_moge_depth
+from v2d.depth_pro2.docker.run_video_to_depth import run_video_to_depth as run_depth_pro2_depth
 from v2d.sam2.docker.run_video_to_masks import run_video_to_masks
 from v2d.genia.docker.run_image_to_mesh import run_image_to_mesh
 
@@ -352,7 +352,8 @@ def run_hand_masks(
     sam2_bbox_pad: float = 0.2,
     undistort: bool = False,
     anycalib_weights: str = "data/weights/anycalib",
-    moge_weights: str = "data/weights/moge",
+    depth_pro2_weights: str = "data/weights/depth_pro2",
+    moge_weights: str | None = None,
     run_hamer: bool = False,
     hamer_weights: str | None = None,
     bbox_expansion: float = 1.7,
@@ -439,16 +440,20 @@ def run_hand_masks(
     if not _step("Extract frames", _has_files(frames_dir)):
         extract_images(video_path, frames_dir)
 
-    # 2. MoGe depth + intrinsics + stabilise (only if HaMeR alignment will run)
+    # 2. Depth Pro 2-L depth + intrinsics + stabilise (only if HaMeR alignment will run)
     if run_hamer:
-        moge_input_intrinsics = undistorted_intr if undistort else None
-        if not _step("MoGe depth + intrinsics", _has_files(depth_dir)):
-            run_moge_depth(
+        eff_depth_pro2_weights = (
+            moge_weights if moge_weights is not None else depth_pro2_weights
+        )
+        depth_input_intrinsics = undistorted_intr if undistort else None
+        if not _step("Depth Pro 2-L depth + intrinsics", _has_files(depth_dir)):
+            run_depth_pro2_depth(
                 video_path            = video_path,
                 depth_folder          = depth_dir,
                 intrinsics_folder     = intrinsics_dir,
-                weights_path          = moge_weights,
-                input_intrinsics_path = moge_input_intrinsics,
+                weights_path          = eff_depth_pro2_weights,
+                model_preset          = "depthpro2-l",
+                input_intrinsics_path = depth_input_intrinsics,
                 dev                   = dev,
             )
         if not _step("Stabilise intrinsics", os.path.exists(intrinsics_stable)):
@@ -1016,11 +1021,12 @@ def parse_args() -> argparse.Namespace:
                         "and rebind video_path to the undistorted MP4.")
     p.add_argument("--anycalib_weights", default="data/weights/anycalib",
                    help="AnyCalib weights dir (used only with --undistort).")
-    p.add_argument("--moge_weights", default="data/weights/moge",
-                   help="MoGe weights dir (used only with --run_hamer).")
+    p.add_argument("--depth_pro2_weights", "--moge_weights", dest="depth_pro2_weights",
+                   default="data/weights/depth_pro2",
+                   help="Depth Pro 2-L weights dir (used only with --run_hamer).")
     p.add_argument("--run_hamer", action="store_true",
                    help="After SAM2, run HaMeR per (track, frame), align it "
-                        "to MoGe depth, and render verification overlays.")
+                        "to Depth Pro 2-L depth, and render verification overlays.")
     p.add_argument("--hamer_weights", default="data/weights/hamer",
                    help="Dir containing _DATA/hamer_ckpts/ (and MANO_RIGHT.pkl "
                         "under _DATA/data/).")
@@ -1104,7 +1110,7 @@ if __name__ == "__main__":
         sam2_bbox_pad            = args.sam2_bbox_pad,
         undistort                = args.undistort,
         anycalib_weights         = args.anycalib_weights,
-        moge_weights             = args.moge_weights,
+        depth_pro2_weights       = args.depth_pro2_weights,
         run_hamer                = args.run_hamer,
         hamer_weights            = args.hamer_weights,
         bbox_expansion           = args.bbox_expansion,

@@ -5,6 +5,11 @@ import math
 import isaaclab.sim as sim_utils
 from isaaclab.actuators import ImplicitActuatorCfg
 from isaaclab.assets.articulation import ArticulationCfg
+from isaaclab_physx.sim.schemas import (
+    PhysxArticulationCfg,
+    PhysxCollisionCfg,
+    PhysxRigidBodyCfg,
+)
 
 from robotic_grounding.assets import ASSET_DIR
 
@@ -15,7 +20,7 @@ ARTICULATED_OBJECT_CFG = ArticulationCfg(
         fix_base=False,
         asset_path=f"{ASSET_DIR}/objects/arctic/{object_name}.urdf",
         activate_contact_sensors=True,
-        rigid_props=sim_utils.RigidBodyPropertiesCfg(
+        rigid_props=PhysxRigidBodyCfg(
             disable_gravity=False,
             retain_accelerations=False,
             enable_gyroscopic_forces=False,
@@ -26,14 +31,14 @@ ARTICULATED_OBJECT_CFG = ArticulationCfg(
             max_depenetration_velocity=1.0,
             max_contact_impulse=1e3,
         ),
-        articulation_props=sim_utils.ArticulationRootPropertiesCfg(
+        articulation_props=PhysxArticulationCfg(
             enabled_self_collisions=True,
             solver_position_iteration_count=8,
             solver_velocity_iteration_count=0,
             sleep_threshold=0.005,
             stabilization_threshold=0.0005,
         ),
-        collision_props=sim_utils.CollisionPropertiesCfg(
+        collision_props=PhysxCollisionCfg(
             contact_offset=0.0,
             rest_offset=0.0,
         ),
@@ -53,8 +58,8 @@ ARTICULATED_OBJECT_CFG = ArticulationCfg(
     actuators={
         "joint": ImplicitActuatorCfg(
             joint_names_expr=[".*"],
-            effort_limit_sim={".*": 75.0},
-            velocity_limit_sim={".*": 15.0},
+            joint_effort_limit={".*": 75.0},
+            joint_velocity_limit={".*": 15.0},
             stiffness={".*": 0.0},
             damping={".*": 0.0},
             armature={".*": 0.01},

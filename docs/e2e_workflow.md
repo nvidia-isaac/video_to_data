@@ -117,7 +117,6 @@ uses its matching task profile, which supplies the object prompt `"a tissue box"
 ./run_e2e.sh doctor
 ./run_e2e.sh reconstruct \
   --video "$PWD/reconstruction/assets/tissue_box.mp4" \
-  --hand-tracking hamer \
   --run-gsplat-refinement \
   --dev
 ./run_e2e.sh inspect
@@ -126,11 +125,21 @@ uses its matching task profile, which supplies the object prompt `"a tissue box"
 Pass `--accept-nvidia-model-eula` only after reviewing and accepting the NVIDIA Open Model
 License described in the [reconstruction README](../reconstruction/README.md#v2d_foundation_pose).
 
-The launcher writes the pipeline output beneath the run root and always enables reference frame
-0, undistortion, DROID-SLAM, gravity alignment, and Three.js export. The final portable bundle is
+The launcher runs the modernized monocular reconstruction stack (AnyCalib undistortion, MoGe-2,
+SAM 3, ViDiHand2, GenIA multi-view object reconstruction, FoundationPose, ViPE4D SLAM, GeoCalib
+gravity alignment, optional 2DGS gsplat refinement, and Three.js export) with reference frame 0.
+Pass `--object-mesh <mesh.obj>` (optionally with `--skip-object-scale-estimation`) to override
+GenIA with a known object mesh. The final portable bundle is
 `$PWD/.e2e/tissue_box/reconstruction/result_slam_gravity_aligned/`. `--dev` mounts the local
 `reconstruction/modules/` sources into the worker containers; omit it when validating only the
 built images rather than source-checkout changes.
+
+For cluster environments without Docker, pass `--runtime uv` (and optionally `--uv-env-root <dir>`)
+to `setup`. This provisions the isolated `uv` environments (including `v2d_task_library_loader` and
+`v2d_retarget_emr`), defaults `--rl-backend` to `flash_chord`, and runs `reconstruct`, `retarget`,
+`simulate`, and `train-expert` natively via `uv`. Isaac Lab rollout collection, GR00T dataset
+conversion, and closed-loop Isaac Sim evaluation (`collect`, `finetune`, `evaluate`) continue to
+require `--runtime docker`.
 
 ![Monocular egocentric reconstruction showing the source-camera overlay and three reconstructed world views](figures/e2e_workflow/ego_reconstruction.webp)
 
@@ -184,15 +193,28 @@ Sharpa motion (right).*
 
 ## Train and validate the source expert
 
-The main pipeline trains a Vega Sharpa RSL-RL source expert on the retargeted motion. The released
-Vega task recipe trains for 20,000 iterations; the example below uses a validated 128-environment
-configuration:
+The main GR00T pipeline trains a Vega Sharpa RSL-RL source expert in Isaac Lab on the retargeted
+motion. The released Vega task recipe trains for 20,000 iterations; the example below uses a
+validated 128-environment configuration:
 
 ```bash
 ./run_e2e.sh train-expert \
   --embodiment vega \
   --max-iterations 20000 \
   --num-envs 128
+```
+
+To train with FlashCHORD (Newton + MuJoCo-Warp + JAX FlashSAC/PPO) instead, pass
+`--rl-backend flash_chord` (this is also the default when `--runtime uv` is configured):
+
+```bash
+./run_e2e.sh simulate --embodiment vega --rl-backend flash_chord
+./run_e2e.sh train-expert \
+  --embodiment vega \
+  --rl-backend flash_chord \
+  --algo flash_sac \
+  --max-iterations 1000 \
+  --num-envs 2048
 ```
 
 The launcher supplies the retargeted motion, output root, environment count, and iteration budget

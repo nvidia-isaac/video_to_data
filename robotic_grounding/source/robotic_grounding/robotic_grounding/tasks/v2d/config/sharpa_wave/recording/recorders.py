@@ -37,7 +37,7 @@ class CameraRecorder(RecorderTerm):
         for sensor_name in self.cfg.sensor_names:
             sensor = self._env.scene.sensors[sensor_name]
             out[sensor_name] = {
-                data_type: sensor.data.output[data_type].clone()
+                data_type: sensor.data.output[data_type].torch.clone()
                 for data_type in self.cfg.data_types
             }
         return "camera", out
@@ -62,9 +62,9 @@ class CameraInfoRecorder(RecorderTerm):
         for sensor_name in self.cfg.sensor_names:
             sensor = self._env.scene.sensors[sensor_name]
             out[sensor_name] = {
-                "intrinsic_matrix": sensor.data.intrinsic_matrices.clone(),
-                "pos_w": sensor.data.pos_w.clone(),
-                "quat_w_world": sensor.data.quat_w_world.clone(),
+                "intrinsic_matrix": sensor.data.intrinsic_matrices.torch.clone(),
+                "pos_w": sensor.data.pos_w.torch.clone(),
+                "quat_w_world": sensor.data.quat_w_world.torch.clone(),
             }
         return "camera_info", out
 

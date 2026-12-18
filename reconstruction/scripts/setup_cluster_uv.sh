@@ -109,7 +109,7 @@ uv_install_manotorch() {
 }
 
 build_v2d_host() {
-  echo ">>> [1/11] v2d_host (Python 3.12)"
+  echo ">>> [1/13] v2d_host (Python 3.12)"
   uv venv --python 3.12 --seed "$ENVS/v2d_host" --allow-existing
   local PY="$ENVS/v2d_host/bin/python"
   uv_install_torch "$PY" "torch==2.7.0+cu128"
@@ -123,23 +123,17 @@ build_v2d_host() {
     -e "$MODS/v2d_anycalib/docker" \
     -e "$MODS/v2d_geocalib/docker" \
     -e "$MODS/v2d_vipe4d/docker" \
-    -e "$MODS/v2d_ego_hand_reconstruction/docker" \
     -e "$MODS/v2d_foundation_pose/docker" \
-    -e "$MODS/v2d_grounding_dino/docker" \
     -e "$MODS/v2d_gsplat_refinement/docker" \
     -e "$MODS/v2d_hamer/docker" \
-    -e "$MODS/v2d_hand_alignment/docker" \
-    -e "$MODS/v2d_hawor/docker" \
-    -e "$MODS/v2d_mediapipe/docker" \
     -e "$MODS/v2d_moge/docker" \
-    -e "$MODS/v2d_sam2/docker" \
     -e "$MODS/v2d_sam3/docker" \
     -e "$MODS/v2d_genia/docker" \
-    -e "$MODS/v2d_sam3d/docker" \
     -e "$MODS/v2d_vidihand/docker" \
     -e "$MODS/v2d_wilor/docker" \
+    -e "$MODS/v2d_task_library_loader/docker" \
     -e "$MODS/v2d_pipelines"
-  "$PY" -c "from v2d.docker.container import resolve_runtime; from v2d.sam3.docker.run_video_to_masks import run_video_to_masks; from v2d.vidihand.docker.run_vidihand import run_vidihand; print('v2d_host OK')"
+  "$PY" -c "from v2d.docker.container import resolve_runtime; from v2d.sam3.docker.run_video_to_masks import run_video_to_masks; from v2d.vidihand.docker.run_vidihand import run_vidihand; from v2d.task_library_loader.docker.run_loader import run_loader; print('v2d_host OK')"
 }
 
 build_v2d_anycalib() {
@@ -473,8 +467,29 @@ EOF
   LD_LIBRARY_PATH="$LD_PATH" PYOPENGL_PLATFORM=egl "$PY" -c "import torch, kaolin, pytorch3d, nvdiffrast, tensorrt, common; print('v2d_foundation_pose OK, trt:', tensorrt.__version__)"
 }
 
+build_v2d_task_library_loader() {
+  echo ">>> [12/13] v2d_task_library_loader (Python 3.12: MANO FK loader)"
+  uv venv --python 3.12 --seed "$ENVS/v2d_task_library_loader" --allow-existing
+  local PY="$ENVS/v2d_task_library_loader/bin/python"
+  uv_install_torch "$PY" "torch==2.7.0+cu128"
+  uv_install_pkgs "$PY" \
+    "numpy<2" "scipy>=1.13,<2" opencv-python-headless deprecation trimesh pyarrow tqdm
+  uv_install_manotorch "$PY"
+  uv pip install --python "$PY" --no-deps \
+    -e "$MODS/v2d_common" \
+    -e "$MODS/v2d_task_library_loader/lib"
+  cat > "$ENVS/v2d_task_library_loader/v2d_env.json" <<EOF
+{
+  "PYTHONPATH": "$REPO_ROOT/robotic_grounding/source/robotic_grounding",
+  "PATH": "$BIN"
+}
+EOF
+  PYTHONPATH="$REPO_ROOT/robotic_grounding/source/robotic_grounding" \
+    "$PY" -c "import torch, pyarrow, trimesh; from manotorch.manolayer import ManoLayer; from v2d.task_library_loader.lib import run_loader; print('v2d_task_library_loader OK')"
+}
+
 build_v2d_retarget_emr() {
-  echo ">>> [12/12] v2d_retarget_emr (Python 3.11: Beat-in-our-hearts/EMR + frax + ElastiQP)"
+  echo ">>> [13/13] v2d_retarget_emr (Python 3.11: Beat-in-our-hearts/EMR + frax + ElastiQP)"
   clone_retry https://github.com/Beat-in-our-hearts/EMR.git "$REPOS/EMR"
   uv venv --python 3.11 --seed "$ENVS/v2d_retarget_emr" --allow-existing
   local PY="$ENVS/v2d_retarget_emr/bin/python"
@@ -527,6 +542,7 @@ ALL_MODULES=(
   v2d_vipe4d
   v2d_genia
   v2d_foundation_pose
+  v2d_task_library_loader
   v2d_retarget_emr
 )
 

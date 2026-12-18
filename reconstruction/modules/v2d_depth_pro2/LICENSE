@@ -1,0 +1,7 @@
+The V2D integration wrappers in this directory are licensed under the Apache-2.0 License.
+
+The underlying Depth Pro 2 code and model weights (apple-aiml-research/ml-depth-pro-2,
+apple/DepthPro2-L, apple/DepthPro2-focal) are provided by Apple Inc. under the Apple
+Sample Code License (LICENSE) and the Apple Machine Learning Research Model License
+(LICENSE_MODEL, non-commercial research use only):
+https://github.com/apple-aiml-research/ml-depth-pro-2

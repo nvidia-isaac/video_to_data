@@ -14,12 +14,15 @@ from .runner import Command, Stage
 
 RECONSTRUCTION_ROOT = REPO_ROOT / "reconstruction"
 ROBOTIC_ROOT = REPO_ROOT / "robotic_grounding"
+FLASH_CHORD_ROOT = ROBOTIC_ROOT / "flash_chord"
+FLASH_CHORD_RUNNER = FLASH_CHORD_ROOT / "docker" / "run.sh"
 WORKFLOW_RUNNER = ROBOTIC_ROOT / "workflow" / "run.sh"
 CANONICAL_TOOLS = ROBOTIC_ROOT / "groot_finetune" / "tools"
 CANONICAL_EVAL = ROBOTIC_ROOT / "groot_finetune" / "closed_loop" / "run_eval.sh"
-REPOSITORY_HUMAN_MOTION_DATA = (
-    ROBOTIC_ROOT / "source/robotic_grounding/robotic_grounding/assets/human_motion_data"
+REPOSITORY_ASSETS_DIR = (
+    ROBOTIC_ROOT / "source/robotic_grounding/robotic_grounding/assets"
 )
+REPOSITORY_HUMAN_MOTION_DATA = REPOSITORY_ASSETS_DIR / "human_motion_data"
 CONTAINER_REPOSITORY_HUMAN_MOTION_DATA = Path(
     "/workspace/video_to_data/robotic_grounding/source/robotic_grounding/robotic_grounding/assets/human_motion_data"
 )
@@ -71,6 +74,78 @@ def _container_env(config: E2EConfig) -> list[str]:
     ]
 
 
+def _uv_env_python(config: E2EConfig, env_name: str) -> Path:
+    return config.uv_env_root / env_name / "bin" / "python"
+
+
+def _uv_runtime_env(config: E2EConfig) -> dict[str, str]:
+    return {
+        "V2D_RUNTIME": "uv",
+        "V2D_UV_ENV_ROOT": str(config.uv_env_root),
+    }
+
+
+def _uv_emr_env(config: E2EConfig) -> dict[str, str]:
+    cluster_root = config.uv_env_root.parent
+    return {
+        "HUMAN_MOTION_DATA_DIR": str(config.host_path("human_motion_data")),
+        "ROBOTIC_GROUNDING_INTERMEDIATE_DIR": str(config.run_root / "intermediate"),
+        "JAX_PLATFORMS": "cpu",
+        "JAX_ENABLE_X64": "1",
+        "OPENBLAS_NUM_THREADS": "1",
+        "OMP_NUM_THREADS": "1",
+        "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=false",
+        "EMR_ASSETS_DIR": str(cluster_root / "repos" / "EMR" / "assets"),
+        "EMR_CACHE_DIR": str(cluster_root / "emr_cache"),
+    }
+
+
+def _flash_chord_command(
+    config: E2EConfig,
+    argv: Iterable[str | Path],
+    *,
+    label: str,
+) -> Command:
+    gpu = str(config.runtime["gpu"])
+    if config.runtime_backend == "uv":
+        return _command(
+            ("uv", "run", "--extra", "train", "python", *argv),
+            cwd=FLASH_CHORD_ROOT,
+            label=label,
+            env={
+                "CUDA_VISIBLE_DEVICES": gpu,
+                "MUJOCO_GL": "egl",
+                "PYOPENGL_PLATFORM": "egl",
+            },
+        )
+    image_version = str(config.runtime["image_version"])
+    return _command(
+        (
+            "docker",
+            "run",
+            "--rm",
+            "--runtime=nvidia",
+            "--gpus",
+            f"device={gpu}",
+            "-e",
+            "MUJOCO_GL=egl",
+            "-e",
+            "PYOPENGL_PLATFORM=egl",
+            "-v",
+            f"{FLASH_CHORD_ROOT}:/workspace",
+            "-v",
+            f"{config.run_root}:/workspace/e2e",
+            "-v",
+            f"{REPOSITORY_ASSETS_DIR}:/v2d/assets:ro",
+            f"flash_chord:{image_version}",
+            "python",
+            *argv,
+        ),
+        cwd=FLASH_CHORD_ROOT,
+        label=label,
+    )
+
+
 def _motion_partition_relative(workflow: Mapping[str, Any], robot_name: str) -> Path:
     """Return the canonical partition path relative to human_motion_data."""
     sequence = str(workflow["sequence_id"])
@@ -99,10 +174,69 @@ def setup_stages(
         "bash",
         "scripts/download_ego_reconstruction_weights.sh",
         "--mode",
-        "hamer_prompt",
+        "vidihand_sam3",
     ]
     if accept_nvidia_model_eula:
         weight_command.append("--accept-nvidia-model-eula")
+
+    if config.runtime_backend == "uv":
+        uv_env = _uv_runtime_env(config)
+        uv_env["V2D_CLUSTER_ROOT"] = str(config.uv_env_root.parent)
+        uv_setup_args: tuple[str, ...] = (
+            (
+                "bash",
+                "scripts/setup_cluster_uv.sh",
+                "v2d_host",
+                "v2d_task_library_loader",
+                "v2d_retarget_emr",
+            )
+            if skip_reconstruction
+            else ("bash", "scripts/setup_cluster_uv.sh")
+        )
+        uv_commands: list[Command] = [
+            _command(
+                uv_setup_args,
+                cwd=RECONSTRUCTION_ROOT,
+                label="provision isolated uv virtualenvs",
+                env=uv_env,
+            )
+        ]
+        if not skip_reconstruction:
+            weight_env = dict(uv_env)
+            weight_env["PYTHON"] = str(_uv_env_python(config, "v2d_host"))
+            uv_commands.append(
+                _command(
+                    tuple(weight_command),
+                    cwd=RECONSTRUCTION_ROOT,
+                    label="download ViDiHand2 + SAM 3 + GenIA reconstruction weights",
+                    env=weight_env,
+                )
+            )
+        stages = [
+            Stage(
+                "setup.uv-environments",
+                tuple(uv_commands),
+                inputs=(config.input_path("mano_dir"),),
+                description="provision isolated uv environments and reconstruction weights",
+            )
+        ]
+        if config.rl_backend == "flash_chord":
+            stages.append(
+                Stage(
+                    "setup.flash-chord",
+                    (
+                        _command(
+                            ("uv", "sync", "--frozen", "--extra", "train", "--extra", "dev"),
+                            cwd=FLASH_CHORD_ROOT,
+                            label="sync FlashCHORD uv environment",
+                        ),
+                    ),
+                    inputs=(config.input_path("mano_dir"),),
+                    description="provision the local FlashCHORD uv environment",
+                )
+            )
+        return stages
+
     reconstruction_host = Stage(
         "setup.reconstruction-host",
         (
@@ -116,10 +250,10 @@ def setup_stages(
                     "bash",
                     "scripts/build_ego_reconstruction_packages.sh",
                     "--mode",
-                    "hamer",
+                    "vidihand_sam3",
                 ),
                 cwd=RECONSTRUCTION_ROOT,
-                label="build HaMeR reconstruction images",
+                label="build ViDiHand2 + SAM 3 + GenIA reconstruction images",
             ),
             _command(
                 tuple(weight_command),
@@ -175,17 +309,117 @@ def setup_stages(
             ),
         ),
         inputs=(config.input_path("mano_dir"),),
-        description="build and start the reusable Isaac Lab container",
+        description="build and start the reusable Robotic Grounding container",
     )
-    if skip_reconstruction:
-        return [loader, robotic_grounding]
-    return [reconstruction_host, loader, robotic_grounding]
+    stages = [loader, robotic_grounding] if skip_reconstruction else [
+        reconstruction_host,
+        loader,
+        robotic_grounding,
+    ]
+    if config.rl_backend == "flash_chord":
+        stages.append(
+            Stage(
+                "setup.flash-chord",
+                (
+                    _command(
+                        (
+                            FLASH_CHORD_RUNNER,
+                            "build",
+                            str(config.runtime["image_version"]),
+                            str(config.runtime["gpu"]),
+                        ),
+                        cwd=FLASH_CHORD_ROOT,
+                        label="build the FlashCHORD image",
+                    ),
+                ),
+                inputs=(config.input_path("mano_dir"),),
+                description="build the FlashCHORD Newton/Warp RL image",
+            )
+        )
+    return stages
 
 
 def doctor_stages(config: E2EConfig) -> list[Stage]:
     """Build preflight stages that validate the configured E2E runtimes."""
-    groot = config.input_path("isaac_groot_dir")
-    checks = (
+    inputs: list[Path] = [config.input_path("mano_dir")]
+    if config.has_input("isaac_groot_dir"):
+        inputs.append(config.input_path("isaac_groot_dir"))
+
+    if config.runtime_backend == "uv":
+        checks: list[Command] = [
+            _command(("git", "lfs", "fsck"), cwd=REPO_ROOT, label="verify Git LFS objects"),
+            _command(("nvidia-smi",), cwd=REPO_ROOT, label="verify NVIDIA GPU"),
+            _command(("uv", "--version"), cwd=REPO_ROOT, label="verify uv CLI"),
+            _command(
+                (
+                    _uv_env_python(config, "v2d_host"),
+                    "-c",
+                    (
+                        "from v2d.docker.container import resolve_runtime; "
+                        "from v2d.sam3.docker.run_video_to_masks import run_video_to_masks; "
+                        "from v2d.vidihand.docker.run_vidihand import run_vidihand; "
+                        "print('v2d_host OK')"
+                    ),
+                ),
+                cwd=RECONSTRUCTION_ROOT,
+                label="verify v2d_host uv environment",
+                env=_uv_runtime_env(config),
+            ),
+            _command(
+                (
+                    _uv_env_python(config, "v2d_task_library_loader"),
+                    "-c",
+                    "from v2d.task_library_loader.lib import run_loader; print('loader uv OK')",
+                ),
+                cwd=RECONSTRUCTION_ROOT,
+                label="verify v2d_task_library_loader uv environment",
+                env=_uv_runtime_env(config),
+            ),
+            _command(
+                (
+                    _uv_env_python(config, "v2d_retarget_emr"),
+                    "-c",
+                    "import emr, frax, elastiqp; print('v2d_retarget_emr OK')",
+                ),
+                cwd=ROBOTIC_ROOT,
+                label="verify v2d_retarget_emr uv environment",
+                env=_uv_emr_env(config),
+            ),
+        ]
+        if config.rl_backend == "flash_chord":
+            checks.append(
+                _command(
+                    (
+                        "uv",
+                        "run",
+                        "--extra",
+                        "train",
+                        "python",
+                        "-c",
+                        "import flash_chord, newton, warp, jax; print('FlashCHORD uv OK')",
+                    ),
+                    cwd=FLASH_CHORD_ROOT,
+                    label="verify FlashCHORD uv environment",
+                )
+            )
+        if config.has_input("isaac_groot_dir"):
+            checks.append(
+                _command(
+                    ("uv", "run", "python", "--version"),
+                    cwd=config.input_path("isaac_groot_dir"),
+                    label="verify Isaac-GR00T environment",
+                )
+            )
+        return [
+            Stage(
+                "doctor",
+                tuple(checks),
+                inputs=tuple(inputs),
+                description="validate local tools, inputs, GPU, and isolated uv runtimes",
+            )
+        ]
+
+    docker_checks: list[Command] = [
         _command(("git", "lfs", "fsck"), cwd=REPO_ROOT, label="verify Git LFS objects"),
         _command(("nvidia-smi",), cwd=REPO_ROOT, label="verify NVIDIA GPU"),
         _command(("docker", "version"), cwd=REPO_ROOT, label="verify Docker daemon"),
@@ -193,11 +427,6 @@ def doctor_stages(config: E2EConfig) -> list[Stage]:
             ("docker", "image", "inspect", "v2d_task_library_loader:latest"),
             cwd=REPO_ROOT,
             label="verify the reconstruction loader image",
-        ),
-        _command(
-            ("uv", "run", "python", "--version"),
-            cwd=groot,
-            label="verify Isaac-GR00T environment",
         ),
         _container_command(
             config,
@@ -208,15 +437,42 @@ def doctor_stages(config: E2EConfig) -> list[Stage]:
             ),
             label="verify the mounted Isaac Lab container",
         ),
-    )
+        _container_command(
+            config,
+            (
+                "emr-python",
+                "-c",
+                "import emr, frax, elastiqp; print('EMR retarget dependencies OK')",
+            ),
+            label="verify the EMR retargeting environment inside Robotic Grounding",
+        ),
+    ]
+    if config.rl_backend == "flash_chord":
+        docker_checks.append(
+            _command(
+                (
+                    "docker",
+                    "image",
+                    "inspect",
+                    f"flash_chord:{config.runtime['image_version']}",
+                ),
+                cwd=REPO_ROOT,
+                label="verify the FlashCHORD Docker image",
+            )
+        )
+    if config.has_input("isaac_groot_dir"):
+        docker_checks.append(
+            _command(
+                ("uv", "run", "python", "--version"),
+                cwd=config.input_path("isaac_groot_dir"),
+                label="verify Isaac-GR00T environment",
+            )
+        )
     return [
         Stage(
             "doctor",
-            checks,
-            inputs=(
-                config.input_path("mano_dir"),
-                config.input_path("isaac_groot_dir"),
-            ),
+            tuple(docker_checks),
+            inputs=tuple(inputs),
             description="validate local tools, inputs, GPU, Docker, mounts, and runtimes",
         )
     ]
@@ -228,8 +484,13 @@ def reconstruct_stages(config: E2EConfig) -> list[Stage]:
     workflow = config.workflow
     parameters = config.stage("reconstruct")
     bundle = config.host_path("bundle")
+    python_exe: str | Path = (
+        _uv_env_python(config, "v2d_host")
+        if config.runtime_backend == "uv"
+        else sys.executable
+    )
     argv: list[str | Path] = [
-        sys.executable,
+        python_exe,
         "modules/v2d_pipelines/run_ego_reconstruction.py",
         "--video",
         config.input_path("video"),
@@ -241,10 +502,23 @@ def reconstruct_stages(config: E2EConfig) -> list[Stage]:
         "0",
         "--undistort",
         "--hand_tracking",
-        str(workflow["hand_tracking"]),
+        "vidihand",
+        "--segmentation_backend",
+        "sam3",
         "--run_slam",
         "--run_gravity_alignment",
     ]
+    stage_inputs: list[Path] = [config.input_path("video")]
+    if config.has_input("mano_dir"):
+        mano_dir = config.input_path("mano_dir")
+        argv.extend(("--mano_weights", mano_dir))
+        stage_inputs.append(mano_dir)
+    if config.has_input("object_mesh"):
+        object_mesh = config.input_path("object_mesh")
+        argv.extend(("--object_mesh", object_mesh))
+        stage_inputs.append(object_mesh)
+        if bool(parameters.get("skip_object_scale_estimation", False)):
+            argv.append("--skip_object_scale_estimation")
     if bool(parameters.get("run_gsplat_refinement", False)):
         argv.append("--run_gsplat_refinement")
     argv.append("--export_threejs_result")
@@ -253,20 +527,21 @@ def reconstruct_stages(config: E2EConfig) -> list[Stage]:
     command = _command(
         argv,
         cwd=RECONSTRUCTION_ROOT,
-        label="reconstruct the egocentric video",
+        label="reconstruct the egocentric video (SAM 3 + ViDiHand2 + GenIA + ViPE4D)",
+        env=_uv_runtime_env(config) if config.runtime_backend == "uv" else None,
     )
     return [
         Stage(
             "reconstruct",
             (command,),
-            inputs=(config.input_path("video"),),
+            inputs=tuple(stage_inputs),
             outputs=(
                 bundle / "result.npz",
                 bundle / "mesh.obj",
                 bundle / "manifest.json",
                 bundle / "threejs_scene/index.html",
             ),
-            description="produce the SLAM- and gravity-aligned reconstruction bundle",
+            description="produce the ViPE4D SLAM- and gravity-aligned reconstruction bundle",
         )
     ]
 
@@ -346,14 +621,45 @@ def retarget_stages(config: E2EConfig, embodiment: str) -> list[Stage]:
     workflow = config.workflow
     sequence = str(workflow["sequence_id"])
     bundle_host = config.host_path("bundle")
-    bundle_container = config.container_path("bundle")
     loaded_host = config.host_path("loaded")
-    loaded_container = config.container_path("loaded")
     processed_host = config.processed_path()
-    processed_container = config.processed_path(container=True)
+    use_uv = config.runtime_backend == "uv"
+    bundle_runtime = bundle_host if use_uv else config.container_path("bundle")
+    loaded_runtime = loaded_host if use_uv else config.container_path("loaded")
+    processed_runtime = processed_host if use_uv else config.processed_path(container=True)
+    run_root_runtime = config.run_root if use_uv else config.container_path("run_root")
     commands: list[Stage] = []
 
+    def _retarget_command(
+        argv: Iterable[str | Path],
+        *,
+        label: str,
+        extra_env: dict[str, str] | None = None,
+    ) -> Command:
+        if use_uv:
+            env = _uv_emr_env(config)
+            if extra_env:
+                env.update(extra_env)
+            return _command(
+                (_uv_env_python(config, "v2d_retarget_emr"), *argv),
+                cwd=ROBOTIC_ROOT,
+                label=label,
+                env=env,
+            )
+        env_prefix = list(_container_env(config))
+        if extra_env:
+            for key, value in sorted(extra_env.items()):
+                env_prefix.append(f"{key}={value}")
+        return _container_command(
+            config,
+            (*env_prefix, "emr-python", *argv),
+            label=label,
+        )
+
     if "floating" in selected or "vega" in selected:
+        loader_python: str | Path = (
+            _uv_env_python(config, "v2d_host") if use_uv else sys.executable
+        )
         prepare = Stage(
             "retarget.prepare",
             (
@@ -364,7 +670,7 @@ def retarget_stages(config: E2EConfig, embodiment: str) -> list[Stage]:
                 ),
                 _command(
                     (
-                        sys.executable,
+                        loader_python,
                         "-m",
                         "v2d.task_library_loader.docker.run_loader",
                         "--dataset",
@@ -390,6 +696,7 @@ def retarget_stages(config: E2EConfig, embodiment: str) -> list[Stage]:
                     ),
                     cwd=RECONSTRUCTION_ROOT,
                     label="load the reconstructed MANO and object data",
+                    env=_uv_runtime_env(config) if use_uv else None,
                 ),
             ),
             inputs=(bundle_host, config.input_path("mano_dir")),
@@ -398,55 +705,43 @@ def retarget_stages(config: E2EConfig, embodiment: str) -> list[Stage]:
         )
         commands.append(prepare)
     if "floating" in selected:
-        inner = _container_env(config)
-        floating_video_dir_container = (
-            config.container_path("run_root") / "floating_retarget_qa"
-        )
+        floating_video_dir_runtime = run_root_runtime / "floating_retarget_qa"
         floating = Stage(
             "retarget.floating",
             (
-                _container_command(
-                    config,
+                _retarget_command(
                     (
-                        *inner,
-                        "python",
                         "scripts/retarget/ego_recon_to_sharpa.py",
                         "--input_dir",
-                        loaded_container,
+                        loaded_runtime,
                         "--output_dir",
-                        processed_container,
+                        processed_runtime,
                         "--sequence_id",
                         sequence,
                         "--save",
                     ),
-                    label="retarget to floating-hand Sharpa",
+                    label="retarget to floating-hand Sharpa via EMR",
                 ),
-                _container_command(
-                    config,
+                _retarget_command(
                     (
-                        *inner,
-                        "python",
                         "scripts/generate_rigid_urdfs.py",
                         "--dataset",
                         "ego_recon",
                     ),
                     label="generate rigid object assets",
                 ),
-                _container_command(
-                    config,
+                _retarget_command(
                     (
-                        *inner,
-                        "python",
                         "scripts/retarget/vis_retargeted.py",
                         "--input_dir",
-                        processed_container,
+                        processed_runtime,
                         "--robot",
                         "sharpa_wave",
                         "--sequence_id",
                         sequence,
                         "--save_mp4",
                         "--mp4_dir",
-                        floating_video_dir_container,
+                        floating_video_dir_runtime,
                     ),
                     label="render the floating-hand verification video",
                 ),
@@ -457,30 +752,26 @@ def retarget_stages(config: E2EConfig, embodiment: str) -> list[Stage]:
                 config.run_root / "floating_retarget_qa" / f"{sequence}.mp4",
             ),
             description=(
-                "retarget and publish the floating-hand motion, scene, and verification video"
+                "retarget and publish the floating-hand motion, assets, and verification video"
             ),
         )
         commands.append(floating)
 
     if "vega" in selected:
         vega_args: list[str | Path] = [
-            *_container_env(config),
-            "PYTHONUNBUFFERED=1",
-            "PYTHONFAULTHANDLER=1",
-            "python",
             "scripts/retarget/ego_recon_to_dexmate_sharpa.py",
             "--bundle_dir",
-            bundle_container,
+            bundle_runtime,
             "--loaded_dir",
-            loaded_container,
+            loaded_runtime,
             "--sequence_id",
             sequence,
             "--object_name",
             sequence,
             "--output_root",
-            processed_container,
+            processed_runtime,
             "--artifact_dir",
-            config.container_path("run_root") / "vega_retarget_qa",
+            run_root_runtime / "vega_retarget_qa",
             "--save",
             "--video",
         ]
@@ -488,8 +779,13 @@ def retarget_stages(config: E2EConfig, embodiment: str) -> list[Stage]:
             Stage(
                 "retarget.vega",
                 (
-                    _container_command(
-                        config, vega_args, label="retarget to Vega/Dexmate Sharpa"
+                    _retarget_command(
+                        vega_args,
+                        label="retarget to Vega/Dexmate Sharpa via EMR",
+                        extra_env={
+                            "PYTHONUNBUFFERED": "1",
+                            "PYTHONFAULTHANDLER": "1",
+                        },
                     ),
                 ),
                 inputs=(bundle_host, loaded_host),
@@ -503,20 +799,64 @@ def retarget_stages(config: E2EConfig, embodiment: str) -> list[Stage]:
     return commands
 
 
-def simulate_stages(config: E2EConfig, embodiment: str) -> list[Stage]:
+def simulate_stages(
+    config: E2EConfig,
+    embodiment: str,
+    *,
+    rl_backend: str | None = None,
+) -> list[Stage]:
     """Build simulator smoke-test stages for the selected embodiment."""
+    backend = rl_backend or config.rl_backend
     stages: list[Stage] = []
     for name in _embodiments(embodiment):
-        task, motion = (
-            (
-                "Sharpa-V2D-v0-Play",
-                _motion_partition_relative(config.workflow, "sharpa_wave"),
+        robot_name = "sharpa_wave" if name == "floating" else "vega_sharpa"
+        motion_rel = _motion_partition_relative(config.workflow, robot_name)
+        motion_host = _motion_partition_host(config, robot_name)
+        if backend == "flash_chord":
+            parquet_path = (
+                motion_host
+                if config.runtime_backend == "uv"
+                else config.container_path("human_motion_data") / motion_rel
             )
+            embodiment_overrides = (
+                (
+                    "embodiment=sharpa_hands",
+                    "action=residual_hand_pose",
+                    "collision=training",
+                )
+                if name == "floating"
+                else (
+                    "embodiment=dexmate_sharpa",
+                    "action=residual_joint_position",
+                    "collision=manipulation",
+                )
+            )
+            command = _flash_chord_command(
+                config,
+                (
+                    "scripts/debug/replay.py",
+                    f"task.parquet='{parquet_path}'",
+                    *embodiment_overrides,
+                    "viewer.backend=null",
+                    "viewer.num_frames=2",
+                    "viewer.realtime=false",
+                ),
+                label=f"run the {name} FlashCHORD smoke",
+            )
+            stages.append(
+                Stage(
+                    f"simulate.{name}",
+                    (command,),
+                    inputs=(motion_host,),
+                    description=f"verify the {name} FlashCHORD scene builds and steps",
+                )
+            )
+            continue
+
+        task = (
+            "Sharpa-V2D-v0-Play"
             if name == "floating"
-            else (
-                "VegaSharpa-WholeBody-Manip-v0",
-                _motion_partition_relative(config.workflow, "vega_sharpa"),
-            )
+            else "VegaSharpa-WholeBody-Manip-v0"
         )
         command = _container_command(
             config,
@@ -528,7 +868,7 @@ def simulate_stages(config: E2EConfig, embodiment: str) -> list[Stage]:
                 "--task",
                 task,
                 "--motion_file",
-                motion,
+                motion_rel,
                 "--num_envs",
                 "1",
                 "--max_steps",
@@ -540,7 +880,7 @@ def simulate_stages(config: E2EConfig, embodiment: str) -> list[Stage]:
             Stage(
                 f"simulate.{name}",
                 (command,),
-                inputs=(_motion_partition_host(config, motion.name.split("=", 1)[1]),),
+                inputs=(motion_host,),
                 description=f"verify the {name} task registers and advances",
             )
         )
@@ -551,14 +891,76 @@ def train_expert_stages(
     config: E2EConfig,
     embodiment: str,
     *,
+    rl_backend: str | None = None,
+    algo: str = "flash_sac",
     max_iterations: int,
     num_envs: int,
 ) -> list[Stage]:
     """Build source-expert training stages for the selected embodiment."""
+    backend = rl_backend or config.rl_backend
     stages: list[Stage] = []
     for name in _embodiments(embodiment):
+        robot_name = "sharpa_wave" if name == "floating" else "vega_sharpa"
+        motion_rel = _motion_partition_relative(config.workflow, robot_name)
+        motion_host = _motion_partition_host(config, robot_name)
         output_host = config.run_root / "train_expert" / name
         output_container = config.container_path("run_root") / "train_expert" / name
+
+        if backend == "flash_chord":
+            use_uv = config.runtime_backend == "uv"
+            parquet_path = (
+                motion_host
+                if use_uv
+                else config.container_path("human_motion_data") / motion_rel
+            )
+            output_runtime = output_host if use_uv else output_container
+            if algo == "ppo":
+                if name != "floating":
+                    raise ValueError(
+                        "FlashCHORD PPO recipe is only available for floating Sharpa; use flash_sac for vega"
+                    )
+                script = "scripts/train_rl.py"
+                experiment = "sharpa_ppo"
+                budget_override = f"training.max_iterations={max_iterations}"
+            elif algo == "flash_sac":
+                script = "scripts/train_flash_sac.py"
+                experiment = (
+                    "sharpa_flash_sac"
+                    if name == "floating"
+                    else "dexmate_sharpa_flash_sac"
+                )
+                budget_override = (
+                    f"training.total_environment_steps={max_iterations * num_envs}"
+                )
+            else:
+                raise ValueError(f"unsupported FlashCHORD algorithm: {algo}")
+
+            command = _flash_chord_command(
+                config,
+                (
+                    script,
+                    f"experiment={experiment}",
+                    f"task.parquet='{parquet_path}'",
+                    f"output_dir={output_runtime}",
+                    f"scene.world_count={num_envs}",
+                    budget_override,
+                    "logging.mode=disabled",
+                    f"logging.run_name={config.workflow['sequence_id']}_{name}_e2e",
+                    f"hydra.run.dir={output_runtime}/hydra/${{now:%Y-%m-%d_%H-%M-%S}}",
+                ),
+                label=f"train the {name} source expert with FlashCHORD ({algo})",
+            )
+            stages.append(
+                Stage(
+                    f"train-expert.{name}",
+                    (command,),
+                    inputs=(motion_host,),
+                    outputs=(output_host,),
+                    description=f"train the {name} FlashCHORD ({algo}) source expert",
+                )
+            )
+            continue
+
         smoke_video_args: tuple[str, ...] = ()
         if max_iterations == 1 and num_envs == 1:
             smoke_video_args = (
@@ -568,16 +970,11 @@ def train_expert_stages(
                 "--video_interval",
                 "8",
             )
-        if name == "floating":
-            task, motion = (
-                "Sharpa-V2D-v0",
-                _motion_partition_relative(config.workflow, "sharpa_wave"),
-            )
-        else:
-            task, motion = (
-                "VegaSharpa-WholeBody-Manip-v0",
-                _motion_partition_relative(config.workflow, "vega_sharpa"),
-            )
+        task = (
+            "Sharpa-V2D-v0"
+            if name == "floating"
+            else "VegaSharpa-WholeBody-Manip-v0"
+        )
         command = _container_command(
             config,
             (
@@ -588,7 +985,7 @@ def train_expert_stages(
                 "--task",
                 task,
                 "--motion_file",
-                motion,
+                motion_rel,
                 "--output_root",
                 output_container,
                 "--num_envs",
@@ -608,7 +1005,7 @@ def train_expert_stages(
             Stage(
                 f"train-expert.{name}",
                 (command,),
-                inputs=(_motion_partition_host(config, motion.name.split("=", 1)[1]),),
+                inputs=(motion_host,),
                 outputs=(output_host,),
                 description=f"train the {name} RL source expert",
             )

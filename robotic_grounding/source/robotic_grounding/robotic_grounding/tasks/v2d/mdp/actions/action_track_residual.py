@@ -185,7 +185,7 @@ class JointResidualWithTrackingAction(ActionTerm):
             )
 
         # Save the wrist com pose in the body frame
-        self.wrist_com_pose_b = self.robot.data._root_physx_view.get_coms()[:, 0].to(
+        self.wrist_com_pose_b = self.robot.root_view.get_coms()[:, 0].to(
             self.device
         )  # quat in xyzw format
 
@@ -200,7 +200,7 @@ class JointResidualWithTrackingAction(ActionTerm):
             self.action_dim + 1,
             device=self.device,  # Store wrist orientation as a quaternion
         )
-        self._processed_actions[..., 3] = 1.0  # Make quaternion correct
+        self._processed_actions[..., 6] = 1.0  # identity xyzw quaternion
         self.prev_actions = torch.zeros(
             self.num_envs, self.action_dim, device=self.device
         )
@@ -300,13 +300,15 @@ class JointResidualWithTrackingAction(ActionTerm):
         range. Uses the robot's current joint stiffness, damping, velocity, and position.
         """
         # Compute the projected limits of the position action based on the torque limit
-        kv_times_vel = self.robot.data.joint_damping * self.robot.data.joint_vel
+        kv_times_vel = (
+            self.robot.data.joint_damping.torch * self.robot.data.joint_vel.torch
+        )
         max_actions = (
-            self.robot.data.joint_effort_limits + kv_times_vel
-        ) / self.robot.data.joint_stiffness + self.robot.data.joint_pos
+            self.robot.data.joint_effort_limits.torch + kv_times_vel
+        ) / self.robot.data.joint_stiffness.torch + self.robot.data.joint_pos.torch
         min_actions = (
-            -self.robot.data.joint_effort_limits + kv_times_vel
-        ) / self.robot.data.joint_stiffness + self.robot.data.joint_pos
+            -self.robot.data.joint_effort_limits.torch + kv_times_vel
+        ) / self.robot.data.joint_stiffness.torch + self.robot.data.joint_pos.torch
 
         return torch.clamp(
             actions,
@@ -350,17 +352,17 @@ class JointResidualWithTrackingAction(ActionTerm):
         force, torque, finger_target = _compute_wrist_wrench_and_finger_target(
             wrist_position=self._wrist_position_e(),
             wrist_wxyz=self._wrist_wxyz_e(),
-            wrist_link_vel_w=self.robot.data.root_com_vel_w,
-            wrist_link_quat_w=self.robot.data.root_link_quat_w,
+            wrist_link_vel_w=self.robot.data.root_com_vel_w.torch.clone(),
+            wrist_link_quat_w=self.robot.data.root_link_quat_w.torch,
             wrist_com_pos_b=self.wrist_com_pose_b[..., :3],
             wrist_pose_target=self._processed_actions[:, :7],
             finger_joint_target=self._processed_actions[:, 7:],
-            gravity_comp_e=self.robot.root_physx_view.get_gravity_compensation_forces(),
-            joint_damping=self.robot.data.joint_damping,
-            joint_vel=self.robot.data.joint_vel,
-            joint_effort_limits=self.robot.data.joint_effort_limits,
-            joint_stiffness=self.robot.data.joint_stiffness,
-            joint_pos=self.robot.data.joint_pos,
+            gravity_comp_e=self.robot.root_view.get_gravity_compensation_forces(),
+            joint_damping=self.robot.data.joint_damping.torch,
+            joint_vel=self.robot.data.joint_vel.torch,
+            joint_effort_limits=self.robot.data.joint_effort_limits.torch,
+            joint_stiffness=self.robot.data.joint_stiffness.torch,
+            joint_pos=self.robot.data.joint_pos.torch,
             linear_stiffness=self._tracking_controller_linear_stiffness,
             linear_damping=self._tracking_controller_linear_damping,
             angular_stiffness=self._tracking_controller_angular_stiffness,
@@ -379,6 +381,6 @@ class JointResidualWithTrackingAction(ActionTerm):
             body_ids=self.wrist_body_id,
             is_global=False,
         )
-        self._asset.set_joint_position_target(
-            self.finger_joint_pos, joint_ids=self.finger_joint_ids
+        self._asset.actuators.target_command.set_position_index(
+            value=self.finger_joint_pos, joint_ids=self.finger_joint_ids
         )

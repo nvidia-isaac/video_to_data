@@ -13,12 +13,12 @@ Steps:
   0.  AnyCalib undistortion           [optional, --undistort]
   0b. GeoCalib intrinsics + gravity    [optional, --run_geocalib/--gravity_align]
   1.  Extract frames
-  2.  MoGe depth + intrinsics         → depth/ + intrinsics_stable.json
+  2.  Depth Pro 2-L depth + intrinsics → depth/ + intrinsics_stable.json
   2c. ViPE4D SLAM trajectory          [optional, --run_slam]
                                        → slam_poses/<frame:06d>.json
-                                       (scale-aligned to MoGe depth on static
-                                       pixels; seeds gsplat's background pose
-                                       field at step 15 when --run_refinement)
+                                       (scale-aligned to Depth Pro 2-L depth on
+                                       static pixels; seeds gsplat's background
+                                       pose field at step 15 when --run_refinement)
   3.  WiLoR over all frames           → wilor_raw/<frame:06d>.json
   4.  (Object) Grounding DINO          [only when --object_prompt is set]
   5.  Build SAM2 prompts (object + WiLoR hand box/mask prompts)
@@ -55,8 +55,8 @@ Steps:
 Output directory layout:
   <output_dir>/
   ├── frames/
-  ├── depth/                           # MoGe depth PNGs
-  ├── intrinsics/                      # MoGe per-frame intrinsics JSONs
+  ├── depth/                           # Depth Pro 2-L metric depth PNGs
+  ├── intrinsics/                      # Depth Pro 2-L per-frame intrinsics JSONs
   ├── intrinsics_stable.json
   ├── geocalib/                       # [--run_geocalib or --gravity_align]
   ├── slam_poses/<frame:06d>.json      # [--run_slam] ViPE4D cam-to-world
@@ -152,17 +152,13 @@ from v2d.foundation_pose.docker.run_video_to_poses import run_video_to_poses
 from v2d.geocalib.docker.run_video_to_calibration import (
     run_video_to_calibration as run_geocalib_video_to_calibration,
 )
-from v2d.grounding_dino.docker.run_image_to_object_bboxes import run_image_to_object_bboxes
-from v2d.hawor.docker.run_hawor import run_hawor
 from v2d.gsplat_refinement.docker.run_refine import run_refine
 from v2d.gsplat_refinement.docker.run_refine_simple import run_refine_simple
 from v2d.hamer.docker.run_align_hands import run_align_hands
 from v2d.hamer.docker.run_masks_to_hands import run_masks_to_hands as run_hamer_masks_to_hands
 from v2d.hamer.docker.run_render_hands_aligned_video import run_render_hands_aligned_video
 from v2d.hamer.docker.run_render_hands_video import run_render_hands_video as run_hamer_render
-from v2d.moge.docker.run_video_to_depth import run_video_to_depth as run_moge_depth
-from v2d.pipelines.run_hand_masks import _plot_pose_grad_from_checkpoint
-from v2d.sam2.docker.run_video_to_masks import run_video_to_masks
+from v2d.depth_pro2.docker.run_video_to_depth import run_video_to_depth as run_depth_pro2_depth
 from v2d.sam3.docker.run_video_to_masks import run_video_to_masks as run_sam3_video_to_masks
 from v2d.genia.docker.run_reconstruct_object import run_reconstruct_object
 from v2d.genia.docker.view_selection import (
@@ -179,6 +175,25 @@ from v2d.wilor.docker.run_tracks_from_wilor_masks import run_tracks_from_wilor_m
 from v2d.wilor.docker.run_tracks_interpolate import run_tracks_interpolate
 from v2d.wilor.docker.run_video_to_hands import run_video_to_hands as run_wilor_video
 from v2d.wilor.docker.run_wilor_tracks_interpolate import run_wilor_tracks_interpolate
+
+# Legacy backends (optional; only required when running non-default SAM2/HaWoR/GroundingDINO paths).
+try:
+    from v2d.grounding_dino.docker.run_image_to_object_bboxes import run_image_to_object_bboxes
+except ModuleNotFoundError:
+    run_image_to_object_bboxes = None  # type: ignore[assignment]
+try:
+    from v2d.hawor.docker.run_hawor import run_hawor
+except ModuleNotFoundError:
+    run_hawor = None  # type: ignore[assignment]
+try:
+    from v2d.sam2.docker.run_video_to_masks import run_video_to_masks
+except ModuleNotFoundError:
+    run_video_to_masks = None  # type: ignore[assignment]
+try:
+    from v2d.pipelines.run_hand_masks import _plot_pose_grad_from_checkpoint
+except ModuleNotFoundError:
+    def _plot_pose_grad_from_checkpoint(checkpoint_path: str, output_png: str) -> None:  # type: ignore[misc]
+        print("  Skipping pose-grad plot: legacy run_hand_masks dependencies are not installed.")
 
 
 _TRACK_COLORS = [
@@ -778,7 +793,12 @@ def run_ego_wilor(
     use_geocalib_intrinsics: bool = False,
     gravity_align: bool = False,
     gravity_align_target: str = "z_up",
-    moge_weights: str = "data/weights/moge",
+    depth_pro2_weights: str = "data/weights/depth_pro2",
+    moge_weights: str | None = None,
+    depth_pro2_window: int = 16,
+    depth_pro2_overlap: int = 4,
+    depth_pro2_mode: str = "buffered",
+    depth_pro2_precision: str = "auto",
     min_iou: float = 0.1,
     mask_min_pixels: int = 256,
     interp_betas: str = "fixed",
@@ -1116,21 +1136,29 @@ def run_ego_wilor(
     if not _step("Extract frames", _has_files(frames_dir)):
         extract_images(video_path, frames_dir)
 
-    # 2. MoGe depth + intrinsics --------------------------------------------
+    # 2. Depth Pro 2-L depth + intrinsics ------------------------------------
     # Needed for both the depth-alignment step (hands) and, when set, the
-    # object branch (SAM3D + FoundationPose).
-    moge_input_intrinsics = (
+    # object branch (GenIA + FoundationPose).
+    eff_depth_pro2_weights = (
+        moge_weights if moge_weights is not None else depth_pro2_weights
+    )
+    depth_input_intrinsics = (
         geocalib_intr
         if use_geocalib_intrinsics
         else (undistorted_intr if undistort else None)
     )
-    if not _step("MoGe depth + intrinsics", _has_files(depth_dir)):
-        run_moge_depth(
+    if not _step("Depth Pro 2-L depth + intrinsics", _has_files(depth_dir)):
+        run_depth_pro2_depth(
             video_path            = video_path,
             depth_folder          = depth_dir,
             intrinsics_folder     = intrinsics_dir,
-            weights_path          = moge_weights,
-            input_intrinsics_path = moge_input_intrinsics,
+            weights_path          = eff_depth_pro2_weights,
+            model_preset          = "depthpro2-l",
+            window                = depth_pro2_window,
+            overlap               = depth_pro2_overlap,
+            mode                  = depth_pro2_mode,
+            precision             = depth_pro2_precision,
+            input_intrinsics_path = depth_input_intrinsics,
             dev                   = dev,
         )
     if not _step("Stabilise intrinsics", os.path.exists(intrinsics_stable)):
@@ -1138,10 +1166,10 @@ def run_ego_wilor(
 
     # 2c. Optional ViPE4D SLAM ---------------------------------------------
     # Per-frame camera-to-world Transform3d JSONs. Static-masked scale-aligned
-    # to MoGe depth so the trajectory is in metric units consistent with the
-    # rest of the pipeline. Used downstream to seed gsplat's background pose
-    # field (see step 15) — the identity-init basin in gsplat is only good for
-    # near-static cameras; ego sequences need this seed.
+    # to Depth Pro 2-L depth so the trajectory is in metric units consistent
+    # with the rest of the pipeline. Used downstream to seed gsplat's background
+    # pose field (see step 15) — the identity-init basin in gsplat is only good
+    # for near-static cameras; ego sequences need this seed.
     if run_slam:
         if not _step("ViPE4D SLAM trajectory", _has_files(slam_poses_dir)):
             run_video_to_slam(
@@ -2879,7 +2907,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--geocalib_num_samples", type=int, default=8,
                    help="Number of uniformly sampled video frames for GeoCalib aggregation.")
     p.add_argument("--use_geocalib_intrinsics", action="store_true",
-                   help="Pass GeoCalib intrinsics to MoGe as input intrinsics. "
+                   help="Pass GeoCalib intrinsics to Depth Pro 2-L as input intrinsics. "
                         "Also enables the GeoCalib step.")
     p.add_argument("--gravity_align", action="store_true",
                    help="Use GeoCalib gravity to rotate the packaged result/ "
@@ -2888,7 +2916,17 @@ def parse_args() -> argparse.Namespace:
                    choices=("z_up", "z_down", "y_up", "y_down", "x_up", "x_down"),
                    help="World axis convention after --gravity_align. For example, "
                         "z_up maps gravity to [0, 0, -1].")
-    p.add_argument("--moge_weights",     default="data/weights/moge")
+    p.add_argument("--depth_pro2_weights", "--moge_weights", dest="depth_pro2_weights",
+                   default="data/weights/depth_pro2",
+                   help="Depth Pro 2-L weights dir (default: data/weights/depth_pro2).")
+    p.add_argument("--depth_pro2_window", type=int, default=16,
+                   help="Depth Pro 2-L temporal window size (default: 16).")
+    p.add_argument("--depth_pro2_overlap", type=int, default=4,
+                   help="Depth Pro 2-L clip overlap in buffered mode (default: 4).")
+    p.add_argument("--depth_pro2_mode", choices=("buffered", "unbuffered"), default="buffered",
+                   help="Depth Pro 2-L video inference mode (default: buffered).")
+    p.add_argument("--depth_pro2_precision", choices=("auto", "bf16", "fp16", "fp32"), default="auto",
+                   help="Depth Pro 2-L autocast precision (default: auto).")
     p.add_argument("--min_iou", type=float, default=0.1,
                    help="Minimum silhouette-vs-mask IoU for a wilor detection "
                         "to be assigned to a SAM2 track in a given frame.")
@@ -2938,8 +2976,8 @@ def parse_args() -> argparse.Namespace:
                    help="FoundationPose re-register-from-scratch IoU threshold "
                         "(0 to disable).")
     p.add_argument("--run_slam", action="store_true",
-                   help="Run ViPE4D SLAM after MoGe (static-masked scale-aligned "
-                        "to MoGe depth). Per-frame Transform3d JSONs go to "
+                   help="Run ViPE4D SLAM after Depth Pro 2-L (static-masked scale-aligned "
+                        "to Depth Pro 2-L depth). Per-frame Transform3d JSONs go to "
                         "<output_dir>/slam_poses/. When combined with "
                         "--run_refinement, they seed gsplat's background "
                         "pose field (critical for moving cameras).")
@@ -3099,7 +3137,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--simple_refinement_w_mask", type=float, default=0.0,
                    help="Weight for simple-refinement L1 segmentation mask loss. 0 disables.")
     p.add_argument("--simple_refinement_w_relative_depth", type=float, default=0.0,
-                   help="Weight for simple-refinement log-depth-gradient loss against MoGe depth. 0 disables.")
+                   help="Weight for simple-refinement log-depth-gradient loss against Depth Pro 2-L depth. 0 disables.")
     p.add_argument("--simple_refinement_w_perceptual", type=float, default=0.0,
                    help="Weight for simple-refinement VGG16 perceptual feature L1 loss. 0 disables.")
     p.add_argument("--simple_refinement_vgg_weights_path", default=None,
@@ -3205,7 +3243,11 @@ def run_from_args(args: argparse.Namespace) -> None:
         use_geocalib_intrinsics = args.use_geocalib_intrinsics,
         gravity_align           = args.gravity_align,
         gravity_align_target    = args.gravity_align_target,
-        moge_weights            = args.moge_weights,
+        depth_pro2_weights      = args.depth_pro2_weights,
+        depth_pro2_window       = args.depth_pro2_window,
+        depth_pro2_overlap      = args.depth_pro2_overlap,
+        depth_pro2_mode         = args.depth_pro2_mode,
+        depth_pro2_precision    = args.depth_pro2_precision,
         min_iou                 = args.min_iou,
         mask_min_pixels         = args.mask_min_pixels,
         interp_betas            = args.interp_betas,

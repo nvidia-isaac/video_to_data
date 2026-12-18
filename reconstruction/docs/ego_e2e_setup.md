@@ -1,73 +1,73 @@
 # Ego Reconstruction Setup Guide
 
-Setup for the consolidated entrypoint:
+Setup for the unified egocentric reconstruction entrypoint:
 
 ```bash
 python modules/v2d_pipelines/run_ego_reconstruction.py
 ```
 
-The older scripts remain available, but new runs should use
-`run_ego_reconstruction.py`.
+The pipeline runs the modernized monocular 4D reconstruction stack:
+**AnyCalib** (undistortion) -> **MoGe-2** (depth + intrinsics) -> **SAM 3** (video segmentation)
+-> **ViDiHand2** (video diffusion 3D hand tracking) -> **GenIA** (multi-view object 3D
+reconstruction) -> **FoundationPose** (6-DoF tracking + EKF) -> **ViPE4D + Pi4** (dynamic SLAM)
+-> **GeoCalib** (gravity alignment) -> optional **gsplat** (2DGS joint pose refinement) ->
+**Three.js** export.
 
 ## Agent Skills
 
 - **Codex:** `ego-reconstruction-setup` prepares the environment;
   `run-ego-reconstruction-video` runs and verifies a video reconstruction.
 - **Claude:** `.claude/skills/ego-reconstruction-setup` prepares the environment;
-  `.claude/skills/run-ego-reconstruction-video` runs and verifies a video reconstruction.
+  `run-ego-reconstruction-video` runs and verifies a video reconstruction.
 
 All commands below run from `reconstruction/`.
 
 ## 1. Prerequisites
 
-- Docker with NVIDIA Container Toolkit (`nvidia-smi` accessible inside containers)
+- Either:
+  - **Docker runtime:** Docker with NVIDIA Container Toolkit (`nvidia-smi` accessible inside containers), OR
+  - **uv runtime (no Docker / sudo required):** `uv` + CUDA 12.8 toolchain via `./scripts/setup_cluster_uv.sh`
 - Python 3.10+
 - `ffmpeg` on `PATH`
-- A Hugging Face token for SAM3D gated model access when using prompt-based mesh reconstruction
+- MANO model files (`MANO_LEFT.pkl` and `MANO_RIGHT.pkl` under a `models/` directory)
+- A Hugging Face token (`HF_TOKEN` or `huggingface-cli login`) for gated weights (SAM 3 / GenIA SAM3D checkpoints)
 
-## 2. Install Host Packages
+## 2. Provision Environments
+
+### Option A: Docker runtime
 
 ```bash
 ./scripts/install_ego_reconstruction_packages.sh
+./scripts/build_ego_reconstruction_packages.sh --mode vidihand_sam3
 ```
 
-## 3. Build Docker Images
+### Option B: Isolated `uv` runtime (cluster / rootless)
 
 ```bash
-./scripts/build_ego_reconstruction_packages.sh
+V2D_CLUSTER_ROOT=/data/shared/human2sim bash ./scripts/setup_cluster_uv.sh
+export V2D_RUNTIME=uv
+export V2D_UV_ENV_ROOT=/data/shared/human2sim/envs
 ```
 
-## 4. Download Model Weights
+## 3. Download Model Weights
 
 ```bash
-./scripts/download_ego_reconstruction_weights.sh --accept-nvidia-model-eula
+./scripts/download_ego_reconstruction_weights.sh \
+    --mode vidihand_sam3 \
+    --accept-nvidia-model-eula
 ```
 
-The downloader supports narrower modes if you do not want every optional model:
+When supplying an external metric mesh (`--object_mesh`), you can skip GenIA weights:
 
 ```bash
-./scripts/download_ego_reconstruction_weights.sh --mode dynhamr_prompt
-./scripts/download_ego_reconstruction_weights.sh --mode hamer_prompt
-./scripts/download_ego_reconstruction_weights.sh --mode hamer_mesh
+./scripts/download_ego_reconstruction_weights.sh \
+    --mode vidihand_mesh \
+    --accept-nvidia-model-eula
 ```
 
-SAM3D requires a Hugging Face token for gated model access. Either set `HF_TOKEN`
-in your environment or log in with `huggingface-cli login` before downloading or
-running SAM3D.
+Under `V2D_RUNTIME=uv`, run the downloader with `PYTHON="$V2D_UV_ENV_ROOT/v2d_host/bin/python"`.
 
-DynHaMR/MANO assets are still manual. Place them here:
-
-```text
-data/weights/hand/
-├── models/
-│   └── MANO_RIGHT.pkl
-└── BMC/
-    └── *.npy
-```
-
-The same MANO layout is used by DynHaMR hand reconstruction and hand alignment.
-
-## 5. Get The Sample Video
+## 4. Get The Sample Video
 
 A ready-to-run sample, `assets/airplane.mp4`, ships with the repo via Git LFS.
 If it is still a small pointer file, install LFS and pull it:
@@ -75,47 +75,23 @@ If it is still a small pointer file, install LFS and pull it:
 ```bash
 git lfs install
 git lfs pull --include reconstruction/assets/airplane.mp4
-```
-
-Confirm it materialized as a real video file before running the examples:
-
-```bash
 ls -lh assets/airplane.mp4
 ```
 
-## 6. Run The Pipeline
+## 5. Run The Pipeline
 
-DynHaMR hand tracking with prompt-based SAM3D object reconstruction, ViPE4D SLAM,
-gravity alignment, and Three.js export:
-
-```bash
-python modules/v2d_pipelines/run_ego_reconstruction.py \
-    --video assets/airplane.mp4 \
-    --object_prompt "A toy airplane" \
-    --output_dir data/outputs/airplane_dynhamr \
-    --reference_frame 0 \
-    --undistort \
-    --hand_tracking dynhamr \
-    --run_slam \
-    --run_gravity_alignment \
-    --export_threejs_result \
-    --dev
-```
-
-
-> **Agent prompt:** In Claude or Codex, ask: “Run the DynHaMR ego reconstruction pipeline on `assets/airplane.mp4` for a toy airplane with undistortion, ViPE4D SLAM, gravity alignment, and Three.js export.” The matching run skill supplies this command.
-
-New full pipeline with HaMeR hand tracking, prompt-based SAM3D object
-reconstruction, ViPE4D SLAM, gravity alignment, and gsplat refinement:
+Full prompt-based reconstruction with SAM 3, ViDiHand2, GenIA multi-view object
+reconstruction, ViPE4D SLAM, GeoCalib gravity alignment, gsplat refinement, and
+Three.js export:
 
 ```bash
 python modules/v2d_pipelines/run_ego_reconstruction.py \
     --video assets/airplane.mp4 \
     --object_prompt "A toy airplane" \
-    --output_dir data/outputs/airplane_hamer \
+    --output_dir data/outputs/airplane_vidihand \
+    --mano_weights /absolute/path/to/mano \
     --reference_frame 0 \
     --undistort \
-    --hand_tracking hamer \
     --run_slam \
     --run_gravity_alignment \
     --run_gsplat_refinement \
@@ -123,12 +99,8 @@ python modules/v2d_pipelines/run_ego_reconstruction.py \
     --dev
 ```
 
-
-> **Agent prompt:** In Claude or Codex, ask: “Run the HaMeR ego reconstruction pipeline on `assets/airplane.mp4` for a toy airplane with undistortion, ViPE4D SLAM, gravity alignment, gsplat refinement, and Three.js export.” The matching run skill supplies this command.
-
-New full pipeline with a provided object mesh override. The prompt is still used
-for object detection, masks, and FoundationPose tracking initialization; the mesh
-only replaces SAM3D geometry and scale estimation:
+With a provided object mesh override (the prompt is still used for SAM 3 masks and
+FoundationPose tracking initialization; `--object_mesh` replaces GenIA mesh generation):
 
 ```bash
 python modules/v2d_pipelines/run_ego_reconstruction.py \
@@ -136,10 +108,10 @@ python modules/v2d_pipelines/run_ego_reconstruction.py \
     --object_prompt "A toy airplane" \
     --object_mesh assets/textured_mesh.obj \
     --skip_object_scale_estimation \
-    --output_dir data/outputs/airplane_hamer_mesh \
+    --output_dir data/outputs/airplane_vidihand_mesh \
+    --mano_weights /absolute/path/to/mano \
     --reference_frame 0 \
     --undistort \
-    --hand_tracking hamer \
     --run_slam \
     --run_gravity_alignment \
     --run_gsplat_refinement \
@@ -147,23 +119,7 @@ python modules/v2d_pipelines/run_ego_reconstruction.py \
     --dev
 ```
 
-
-> **Agent prompt:** In Claude or Codex, ask: “Run HaMeR ego reconstruction on `assets/airplane.mp4` using `assets/textured_mesh.obj` for a toy airplane; skip mesh scale estimation and enable undistortion, ViPE4D SLAM, gravity alignment, gsplat refinement, and Three.js export.” The matching run skill supplies this command.
-
-## Legacy Command
-
-The old e2e script is intentionally left untouched. Existing commands like this
-still run through the legacy path:
-
-```bash
-python modules/v2d_pipelines/run_v2d_ego_e2e.py \
-    --video_path assets/airplane.mp4 \
-    --prompt "airplane" \
-    --output_dir data/outputs/airplane_legacy \
-    --depth_source moge
-```
-
-## Outputs
+## 6. Outputs
 
 The base portable result bundle is written to:
 

@@ -116,10 +116,15 @@ class Fixture(unittest.TestCase):
             {
                 "video": self.video,
                 "object_prompt": "a tissue box",
-                "hand_tracking": "hamer",
+                "hand_tracking": "vidihand",
+                "segmentation_backend": "sam3",
             },
             inputs={"video": self.video},
-            workflow={"object_prompt": "a tissue box", "hand_tracking": "hamer"},
+            workflow={
+                "object_prompt": "a tissue box",
+                "hand_tracking": "vidihand",
+                "segmentation_backend": "sam3",
+            },
         )
         config = update_stage_config(
             config,
@@ -215,10 +220,11 @@ class ConfigTests(Fixture):
             {
                 "video": self.video,
                 "object_prompt": "a tissue box",
-                "hand_tracking": "hamer",
+                "hand_tracking": "vidihand",
+                "segmentation_backend": "sam3",
             },
             inputs={"video": self.video},
-            workflow={"hand_tracking": "hamer"},
+            workflow={"hand_tracking": "vidihand", "segmentation_backend": "sam3"},
         )
         loaded = load_config(updated.path)
         self.assertEqual(loaded.input_path("video"), self.video)
@@ -283,6 +289,8 @@ class ConfigTests(Fixture):
 
     def test_cli_persists_gsplat_and_dev_reconstruction_options(self) -> None:
         config = self.make_config("stage-cli-gsplat")
+        object_mesh = self.root / "box.obj"
+        object_mesh.write_text("v 0 0 0\n")
         with mock.patch.object(cli.Runner, "run_many", return_value=[]):
             result = cli.main(
                 [
@@ -291,19 +299,37 @@ class ConfigTests(Fixture):
                     str(config.path),
                     "--video",
                     str(self.video),
-                    "--hand-tracking",
-                    "hamer",
+                    "--object-mesh",
+                    str(object_mesh),
+                    "--skip-object-scale-estimation",
                     "--run-gsplat-refinement",
                     "--dev",
                 ]
             )
         self.assertEqual(result, 0)
-        parameters = load_config(config.path).stage("reconstruct")
+        loaded = load_config(config.path)
+        parameters = loaded.stage("reconstruct")
+        self.assertEqual(parameters["hand_tracking"], "vidihand")
+        self.assertEqual(parameters["segmentation_backend"], "sam3")
+        self.assertEqual(loaded.input_path("object_mesh"), object_mesh)
+        self.assertTrue(parameters["skip_object_scale_estimation"])
         self.assertTrue(parameters["run_gsplat_refinement"])
         self.assertTrue(parameters["dev"])
 
-    def test_cli_rejects_gsplat_with_dynhamr(self) -> None:
-        config = self.make_config("stage-cli-dynhamr-gsplat")
+    def test_config_rejects_legacy_hand_tracking_modes(self) -> None:
+        for legacy in ("hamer", "dynhamr"):
+            with self.subTest(legacy=legacy):
+                config = self.make_config(f"legacy-{legacy}")
+                with self.assertRaisesRegex(ConfigError, "must be 'vidihand'"):
+                    update_stage_config(
+                        config,
+                        "reconstruct",
+                        {"hand_tracking": legacy},
+                        workflow={"hand_tracking": legacy},
+                    )
+
+    def test_cli_rejects_skip_scale_without_object_mesh(self) -> None:
+        config = self.make_config("stage-cli-skip-scale")
         error = io.StringIO()
         with redirect_stderr(error):
             result = cli.main(
@@ -313,14 +339,12 @@ class ConfigTests(Fixture):
                     str(config.path),
                     "--video",
                     str(self.video),
-                    "--hand-tracking",
-                    "dynhamr",
-                    "--run-gsplat-refinement",
+                    "--skip-object-scale-estimation",
                 ]
             )
         self.assertEqual(result, 2)
         self.assertIn(
-            "--run-gsplat-refinement is only supported with --hand-tracking hamer",
+            "--skip-object-scale-estimation requires --object-mesh",
             error.getvalue(),
         )
 
@@ -430,7 +454,16 @@ class ConfigTests(Fixture):
                 "bash",
                 "scripts/build_ego_reconstruction_packages.sh",
                 "--mode",
-                "hamer",
+                "vidihand_sam3",
+            ),
+            [command.argv for command in stages[0].commands],
+        )
+        self.assertIn(
+            (
+                "bash",
+                "scripts/download_ego_reconstruction_weights.sh",
+                "--mode",
+                "vidihand_sam3",
             ),
             [command.argv for command in stages[0].commands],
         )
@@ -910,12 +943,14 @@ class StageTests(Fixture):
         self.assertIn("--no_ground_align", loader_command)
         self.assertIn("--sequence_name", loader_command)
         floating_command = retarget_stages(config, "floating")[1].commands[0].argv
+        self.assertIn("emr-python", floating_command)
         output_index = floating_command.index("--output_dir") + 1
         self.assertEqual(
             Path(floating_command[output_index]),
             config.processed_path(container=True),
         )
         vega_command = retarget_stages(config, "vega")[1].commands[0].argv
+        self.assertIn("emr-python", vega_command)
         output_index = vega_command.index("--output_root") + 1
         self.assertEqual(
             Path(vega_command[output_index]),
@@ -958,27 +993,302 @@ class StageTests(Fixture):
         )
 
     def test_reconstruct_forwards_persisted_gsplat_and_dev_options(self) -> None:
+        object_mesh = self.root / "mesh.obj"
+        object_mesh.write_text("v 0 0 0\n")
         config = update_stage_config(
             self.make_ready_config(),
             "reconstruct",
             {
                 "video": self.video,
                 "object_prompt": "a tissue box",
-                "hand_tracking": "hamer",
+                "hand_tracking": "vidihand",
+                "segmentation_backend": "sam3",
+                "object_mesh": object_mesh,
+                "skip_object_scale_estimation": True,
                 "run_gsplat_refinement": True,
                 "dev": True,
             },
-            inputs={"video": self.video},
-            workflow={"hand_tracking": "hamer"},
+            inputs={"video": self.video, "object_mesh": object_mesh},
+            workflow={"hand_tracking": "vidihand", "segmentation_backend": "sam3"},
         )
         command = reconstruct_stages(config)[0].commands[0].argv
+        self.assertEqual(command[command.index("--hand_tracking") + 1], "vidihand")
+        self.assertEqual(command[command.index("--segmentation_backend") + 1], "sam3")
+        self.assertEqual(Path(command[command.index("--mano_weights") + 1]), self.mano)
+        self.assertEqual(Path(command[command.index("--object_mesh") + 1]), object_mesh)
+        self.assertIn("--skip_object_scale_estimation", command)
         self.assertIn("--run_gsplat_refinement", command)
         self.assertIn("--dev", command)
 
     def test_reconstruct_omits_optional_flags_by_default(self) -> None:
         command = reconstruct_stages(self.make_ready_config())[0].commands[0].argv
+        self.assertEqual(command[command.index("--hand_tracking") + 1], "vidihand")
+        self.assertEqual(command[command.index("--segmentation_backend") + 1], "sam3")
+        self.assertNotIn("--object_mesh", command)
+        self.assertNotIn("--skip_object_scale_estimation", command)
         self.assertNotIn("--run_gsplat_refinement", command)
         self.assertNotIn("--dev", command)
+
+    def test_uv_runtime_setup_doctor_reconstruct_retarget_and_flash_chord(self) -> None:
+        uv_envs = self.root / "cluster" / "envs"
+        config = self.make_config("uv-e2e")
+        with mock.patch.object(cli.Runner, "run_many", return_value=[]) as run_many:
+            result = cli.main(
+                [
+                    "setup",
+                    "--config",
+                    str(config.path),
+                    "--mano-dir",
+                    str(self.mano),
+                    "--runtime",
+                    "uv",
+                    "--uv-env-root",
+                    str(uv_envs),
+                    "--accept-nvidia-model-eula",
+                ]
+            )
+        self.assertEqual(result, 0)
+        loaded = load_config(config.path)
+        self.assertEqual(loaded.runtime_backend, "uv")
+        self.assertEqual(loaded.rl_backend, "flash_chord")
+        self.assertEqual(loaded.uv_env_root, uv_envs.resolve())
+        setup_stage_list = run_many.call_args.args[0]
+        self.assertEqual(
+            [stage.name for stage in setup_stage_list],
+            ["setup.uv-environments", "setup.flash-chord"],
+        )
+        self.assertEqual(
+            setup_stage_list[0].commands[0].argv,
+            ("bash", "scripts/setup_cluster_uv.sh"),
+        )
+        self.assertEqual(
+            setup_stage_list[0].commands[1].env["V2D_RUNTIME"],
+            "uv",
+        )
+        self.assertEqual(
+            setup_stage_list[0].commands[1].env["PYTHON"],
+            str(uv_envs.resolve() / "v2d_host/bin/python"),
+        )
+
+        # Doctor checks uv environments without requiring Docker.
+        doc_cmds = doctor_stages(loaded)[0].commands
+        self.assertFalse(any("docker" in cmd.argv for cmd in doc_cmds))
+        self.assertTrue(any(cmd.argv == ("uv", "--version") for cmd in doc_cmds))
+        self.assertTrue(
+            any(str(uv_envs.resolve() / "v2d_retarget_emr/bin/python") in cmd.argv for cmd in doc_cmds)
+        )
+
+        # Reconstruct uses v2d_host python with V2D_RUNTIME=uv.
+        loaded = update_stage_config(
+            loaded,
+            "reconstruct",
+            {"video": self.video, "object_prompt": "a tissue box"},
+            inputs={"video": self.video},
+            workflow={"hand_tracking": "vidihand", "segmentation_backend": "sam3"},
+        )
+        recon_cmd = reconstruct_stages(loaded)[0].commands[0]
+        self.assertEqual(
+            Path(recon_cmd.argv[0]), uv_envs.resolve() / "v2d_host/bin/python"
+        )
+        self.assertEqual(recon_cmd.env["V2D_RUNTIME"], "uv")
+        self.assertEqual(recon_cmd.env["V2D_UV_ENV_ROOT"], str(uv_envs.resolve()))
+
+        # Retarget runs loader via v2d_host and EMR via v2d_retarget_emr on host paths.
+        retarget_list = retarget_stages(loaded, "both")
+        self.assertEqual(
+            Path(retarget_list[0].commands[1].argv[0]),
+            uv_envs.resolve() / "v2d_host/bin/python",
+        )
+        self.assertEqual(retarget_list[0].commands[1].env["V2D_RUNTIME"], "uv")
+        vega_cmd = retarget_list[2].commands[0]
+        self.assertEqual(
+            Path(vega_cmd.argv[0]),
+            uv_envs.resolve() / "v2d_retarget_emr/bin/python",
+        )
+        self.assertEqual(
+            Path(vega_cmd.argv[vega_cmd.argv.index("--output_root") + 1]),
+            loaded.processed_path(container=False),
+        )
+        self.assertEqual(vega_cmd.env["JAX_PLATFORMS"], "cpu")
+
+        # Simulate & train-expert use FlashCHORD uv commands.
+        sim_cmd = simulate_stages(loaded, "vega")[0].commands[0]
+        self.assertEqual(sim_cmd.argv[:5], ("uv", "run", "--extra", "train", "python"))
+        self.assertIn("scripts/debug/replay.py", sim_cmd.argv)
+        self.assertIn("viewer.backend=null", sim_cmd.argv)
+        self.assertIn("embodiment=dexmate_sharpa", sim_cmd.argv)
+
+        train_cmd = train_expert_stages(
+            loaded, "vega", max_iterations=10, num_envs=32
+        )[0].commands[0]
+        self.assertIn("scripts/train_flash_sac.py", train_cmd.argv)
+        self.assertIn("experiment=dexmate_sharpa_flash_sac", train_cmd.argv)
+        self.assertIn("scene.world_count=32", train_cmd.argv)
+        self.assertIn("training.total_environment_steps=320", train_cmd.argv)
+
+        # Docker-only Isaac Lab collect/finetune/evaluate fail cleanly under uv.
+        error = io.StringIO()
+        with redirect_stderr(error):
+            result = cli.main(["finetune", "--config", str(loaded.path)])
+        self.assertEqual(result, 2)
+        self.assertIn("requires Isaac Lab with --runtime docker", error.getvalue())
+
+    def test_flash_chord_docker_and_ppo_options(self) -> None:
+        config = self.make_ready_config("flash-docker")
+        train_cmd = train_expert_stages(
+            config,
+            "floating",
+            rl_backend="flash_chord",
+            algo="ppo",
+            max_iterations=5,
+            num_envs=16,
+        )[0].commands[0]
+        self.assertEqual(train_cmd.argv[0], "docker")
+        self.assertIn("scripts/train_rl.py", train_cmd.argv)
+        self.assertIn("experiment=sharpa_ppo", train_cmd.argv)
+        self.assertIn("training.max_iterations=5", train_cmd.argv)
+
+        error = io.StringIO()
+        with redirect_stderr(error):
+            result = cli.main(
+                [
+                    "train-expert",
+                    "--config",
+                    str(config.path),
+                    "--embodiment",
+                    "vega",
+                    "--rl-backend",
+                    "flash_chord",
+                    "--algo",
+                    "ppo",
+                ]
+            )
+        self.assertEqual(result, 2)
+        self.assertIn("PPO recipe is only available for --embodiment floating", error.getvalue())
+
+    def test_uv_runtime_rejects_isaac_lab_backend(self) -> None:
+        config = self.make_config("uv-isaac-invalid")
+        error = io.StringIO()
+        with redirect_stderr(error):
+            result = cli.main(
+                [
+                    "setup",
+                    "--config",
+                    str(config.path),
+                    "--mano-dir",
+                    str(self.mano),
+                    "--runtime",
+                    "uv",
+                    "--rl-backend",
+                    "isaac_lab",
+                ]
+            )
+        self.assertEqual(result, 2)
+        self.assertIn("Isaac Lab requires --runtime docker", error.getvalue())
+
+    def test_run_ego_reconstruction_defaults_to_vidihand_sam3_and_rejects_legacy(self) -> None:
+        import importlib.util
+
+        script = (
+            config_module.REPO_ROOT
+            / "reconstruction/modules/v2d_pipelines/run_ego_reconstruction.py"
+        )
+        spec = importlib.util.spec_from_file_location("run_ego_reconstruction_test", script)
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mod)
+
+        with mock.patch.object(
+            sys,
+            "argv",
+            ["prog", "--video", "clip.mp4", "--object_prompt", "box", "--output_dir", "out"],
+        ):
+            parsed = mod.parse_args()
+        self.assertEqual(parsed.hand_tracking, "vidihand")
+        self.assertEqual(parsed.segmentation_backend, "sam3")
+
+        for legacy in ("hamer", "dynhamr", "hawor"):
+            with self.subTest(legacy=legacy):
+                stderr = io.StringIO()
+                with (
+                    mock.patch.object(
+                        sys,
+                        "argv",
+                        [
+                            "prog",
+                            "--video",
+                            "clip.mp4",
+                            "--object_prompt",
+                            "box",
+                            "--output_dir",
+                            "out",
+                            "--hand_tracking",
+                            legacy,
+                        ],
+                    ),
+                    redirect_stderr(stderr),
+                    self.assertRaises(SystemExit) as ctx,
+                ):
+                    mod.parse_args()
+                self.assertEqual(ctx.exception.code, 2)
+
+    def test_task_library_loader_uses_host_paths_in_uv_runtime(self) -> None:
+        import importlib.util
+        import types
+
+        modules_dir = config_module.REPO_ROOT / "reconstruction/modules"
+        saved = {
+            k: sys.modules.get(k)
+            for k in (
+                "v2d",
+                "v2d.docker",
+                "v2d.docker.container",
+                "v2d.task_library_loader",
+                "v2d.task_library_loader.docker",
+                "v2d.task_library_loader.docker._config",
+            )
+        }
+        try:
+            for name, path in (
+                ("v2d", None),
+                ("v2d.docker", modules_dir / "v2d_docker"),
+                ("v2d.task_library_loader", modules_dir / "v2d_task_library_loader"),
+                ("v2d.task_library_loader.docker", modules_dir / "v2d_task_library_loader/docker"),
+            ):
+                pkg = types.ModuleType(name)
+                pkg.__path__ = [str(path)] if path else []
+                sys.modules[name] = pkg
+            spec = importlib.util.spec_from_file_location(
+                "v2d_task_library_loader_run_loader_test",
+                modules_dir / "v2d_task_library_loader/docker/run_loader.py",
+            )
+            assert spec is not None and spec.loader is not None
+            loader_mod = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(loader_mod)
+
+            hmd = self.root / "hmd"
+            out = self.root / "loaded"
+            with (
+                mock.patch.object(loader_mod, "resolve_runtime", return_value="uv"),
+                mock.patch.object(loader_mod, "run_in_container") as run_mock,
+            ):
+                loader_mod.run_loader(
+                    dataset="ego_recon",
+                    output_dir=str(out),
+                    mano_model_dir=str(self.mano),
+                    human_motion_data_dir=str(hmd),
+                    dataset_root=str(self.bundle),
+                )
+            kwargs = run_mock.call_args.kwargs
+            self.assertEqual(kwargs["env"]["HUMAN_MOTION_DATA_DIR"], str(hmd.resolve()))
+            self.assertEqual(kwargs["extra_args"]["dataset_root"], str(self.bundle.resolve()))
+            self.assertIsNone(kwargs["extra_volumes"])
+        finally:
+            for key, original in saved.items():
+                if original is None:
+                    sys.modules.pop(key, None)
+                else:
+                    sys.modules[key] = original
 
     def test_every_public_stage_builds_a_dry_run(self) -> None:
         config = self.make_ready_config()
