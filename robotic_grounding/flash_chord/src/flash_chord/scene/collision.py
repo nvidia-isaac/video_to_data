@@ -100,8 +100,12 @@ class CollisionPolicy:
     hand_self_collision: bool = True
     robot_object_collision: bool = True
     ground: bool = True
+    # For tabletop references that begin with a single object at rest.
+    ground_at_object_start: bool = False
 
     def __post_init__(self) -> None:
+        if self.ground_at_object_start and not self.ground:
+            raise ValueError("ground_at_object_start requires ground=True")
         if self.robot_scope not in ("all", "contact_only", "none"):
             raise ValueError(
                 "robot_scope must be 'all', 'contact_only', or 'none', "
