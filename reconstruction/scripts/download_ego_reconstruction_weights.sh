@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 # Download model weights required by run_ego_reconstruction.py
-# (AnyCalib + MoGe-2 + SAM 3 + ViDiHand2 + GenIA + FoundationPose + ViPE4D + GeoCalib + gsplat).
+# (AnyCalib + Depth Pro 2-L + SAM 3 + ViDiHand2 + GenIA + FoundationPose + ViPE4D + GeoCalib + gsplat).
 #
 # Run from reconstruction/ or repo root after building containers (Docker) or
 # provisioning uv environments (V2D_RUNTIME=uv).
@@ -57,7 +57,7 @@ esac
 
 run_common_core() {
   local -a foundation_pose_args=(--output_dir data/weights/foundation_pose)
-  "$PYTHON_BIN" -m v2d.moge.docker.run_download_weights --output_dir data/weights/moge
+  "$PYTHON_BIN" -m v2d.depth_pro2.docker.run_download_weights --output_dir data/weights/depth_pro2 --model_preset depthpro2-l
   if [[ "$ACCEPT_NVIDIA_MODEL_EULA" == true ]]; then
     foundation_pose_args+=(--accept_nvidia_model_eula)
   fi

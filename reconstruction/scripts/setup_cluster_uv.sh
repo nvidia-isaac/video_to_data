@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 # Provision per-module isolated uv virtualenvs for modernized Ego Reconstruction
-# (SAM 3 + ViDiHand2 + MoGe + GenIA + FoundationPose + ViPE4D + GeoCalib + gsplat)
+# (SAM 3 + ViDiHand2 + Depth Pro 2-L + GenIA + FoundationPose + ViPE4D + GeoCalib + gsplat)
 # on a shared-storage Linux GPU cluster without Docker or sudo.
 #
 # Usage:
@@ -126,14 +126,14 @@ build_v2d_host() {
     -e "$MODS/v2d_foundation_pose/docker" \
     -e "$MODS/v2d_gsplat_refinement/docker" \
     -e "$MODS/v2d_hamer/docker" \
-    -e "$MODS/v2d_moge/docker" \
+    -e "$MODS/v2d_depth_pro2/docker" \
     -e "$MODS/v2d_sam3/docker" \
     -e "$MODS/v2d_genia/docker" \
     -e "$MODS/v2d_vidihand/docker" \
     -e "$MODS/v2d_wilor/docker" \
     -e "$MODS/v2d_task_library_loader/docker" \
     -e "$MODS/v2d_pipelines"
-  "$PY" -c "from v2d.docker.container import resolve_runtime; from v2d.sam3.docker.run_video_to_masks import run_video_to_masks; from v2d.vidihand.docker.run_vidihand import run_vidihand; from v2d.task_library_loader.docker.run_loader import run_loader; print('v2d_host OK')"
+  "$PY" -c "from v2d.docker.container import resolve_runtime; from v2d.depth_pro2.docker.run_video_to_depth import run_video_to_depth; from v2d.sam3.docker.run_video_to_masks import run_video_to_masks; from v2d.vidihand.docker.run_vidihand import run_vidihand; from v2d.task_library_loader.docker.run_loader import run_loader; print('v2d_host OK')"
 }
 
 build_v2d_anycalib() {
@@ -149,17 +149,18 @@ build_v2d_anycalib() {
   "$PY" -c "import anycalib; from v2d.anycalib.lib import video_to_calibration; print('v2d_anycalib OK')"
 }
 
-build_v2d_moge() {
-  echo ">>> [3/11] v2d_moge (Python 3.12)"
-  uv venv --python 3.12 --seed "$ENVS/v2d_moge" --allow-existing
-  local PY="$ENVS/v2d_moge/bin/python"
+build_v2d_depth_pro2() {
+  echo ">>> [3/13] v2d_depth_pro2 (Python 3.12: Apple Depth Pro 2-L)"
+  uv venv --python 3.12 --seed "$ENVS/v2d_depth_pro2" --allow-existing
+  local PY="$ENVS/v2d_depth_pro2/bin/python"
   uv_install_torch "$PY" "torch==2.7.0+cu128" "torchvision==0.22.0+cu128"
   uv_install_pkgs "$PY" \
-    "numpy<2" Pillow opencv-python-headless scipy huggingface-hub \
-    "moge @ git+https://github.com/microsoft/MoGe.git@925b8ed835a7a9cdb7578ba15c658a0afc969030"
-  uv pip install --python "$PY" --no-deps -e "$MODS/v2d_common" -e "$MODS/v2d_moge/lib"
-  printf '{"PATH": "%s"}\n' "$BIN" > "$ENVS/v2d_moge/v2d_env.json"
-  "$PY" -c "import moge; from v2d.moge.lib import video_to_depth; print('v2d_moge OK')"
+    "scipy>=1.13,<2" "safetensors>=0.4.5" "huggingface-hub>=1.0" \
+    "timm>=1.0.27,<1.1" "av>=14.1" "Pillow>=11.3" pillow-heif \
+    "depth_pro_2 @ git+https://github.com/apple-aiml-research/ml-depth-pro-2.git@aa389cbb0b74341664ed663a0966c859905cd6c0"
+  uv pip install --python "$PY" --no-deps -e "$MODS/v2d_common" -e "$MODS/v2d_depth_pro2/lib"
+  printf '{"PATH": "%s"}\n' "$BIN" > "$ENVS/v2d_depth_pro2/v2d_env.json"
+  "$PY" -c "import depth_pro_2; from v2d.depth_pro2.lib import video_to_depth; print('v2d_depth_pro2 OK')"
 }
 
 build_v2d_geocalib() {
@@ -533,7 +534,7 @@ EOF
 ALL_MODULES=(
   v2d_host
   v2d_anycalib
-  v2d_moge
+  v2d_depth_pro2
   v2d_geocalib
   v2d_sam3
   v2d_vidihand

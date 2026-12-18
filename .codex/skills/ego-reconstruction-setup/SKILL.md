@@ -27,7 +27,7 @@ V2D_RUNTIME=uv V2D_UV_ENV_ROOT=/data/shared/human2sim/envs \
 
 ## Weight Modes
 
-- `--mode vidihand_sam3`: full modernized stack (AnyCalib, MoGe-2, SAM 3, GenIA, FoundationPose, ViDiHand2, ViPE4D, GeoCalib, gsplat).
+- `--mode vidihand_sam3`: full modernized stack (AnyCalib, Depth Pro 2-L, SAM 3, GenIA, FoundationPose, ViDiHand2, ViPE4D, GeoCalib, gsplat).
 - `--mode vidihand_mesh`: same stack with a caller-provided `--object_mesh`; skips GenIA weights.
 
 SAM 3 and GenIA (which reuses gated `facebook/sam-3d-objects` checkpoints) can require `HF_TOKEN` or prior `huggingface-cli login`. Confirm MANO models (`models/MANO_LEFT.pkl`, `models/MANO_RIGHT.pkl`) exist for `--mano_weights`.

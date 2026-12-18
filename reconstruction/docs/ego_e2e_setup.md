@@ -7,7 +7,7 @@ python modules/v2d_pipelines/run_ego_reconstruction.py
 ```
 
 The pipeline runs the modernized monocular 4D reconstruction stack:
-**AnyCalib** (undistortion) -> **MoGe-2** (depth + intrinsics) -> **SAM 3** (video segmentation)
+**AnyCalib** (undistortion) -> **Depth Pro 2-L** (temporally consistent depth + intrinsics) -> **SAM 3** (video segmentation)
 -> **ViDiHand2** (video diffusion 3D hand tracking) -> **GenIA** (multi-view object 3D
 reconstruction) -> **FoundationPose** (6-DoF tracking + EKF) -> **ViPE4D + Pi4** (dynamic SLAM)
 -> **GeoCalib** (gravity alignment) -> optional **gsplat** (2DGS joint pose refinement) ->

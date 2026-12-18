@@ -125,7 +125,7 @@ uses its matching task profile, which supplies the object prompt `"a tissue box"
 Pass `--accept-nvidia-model-eula` only after reviewing and accepting the NVIDIA Open Model
 License described in the [reconstruction README](../reconstruction/README.md#v2d_foundation_pose).
 
-The launcher runs the modernized monocular reconstruction stack (AnyCalib undistortion, MoGe-2,
+The launcher runs the modernized monocular reconstruction stack (AnyCalib undistortion, Depth Pro 2-L,
 SAM 3, ViDiHand2, GenIA multi-view object reconstruction, FoundationPose, ViPE4D SLAM, GeoCalib
 gravity alignment, optional 2DGS gsplat refinement, and Three.js export) with reference frame 0.
 Pass `--object-mesh <mesh.obj>` (optionally with `--skip-object-scale-estimation`) to override

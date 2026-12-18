@@ -211,7 +211,8 @@ from v2d.mv.calibration.docker.run_calibrate_extrinsics import run_calibrate_ext
 | `v2d_mv_calibration` | Chessboard extrinsic calibration: correspondences → PnP → Ceres bundle adjustment |
 | `v2d_mv_postprocess` | HOI overlay rendering, Wis3D 3D visualization, chamfer distance evaluation (object + human) |
 | `v2d_detectron2` | Person detection + IoU tracking from images/video (Detectron2 ViTDet). MV: `run_mv_track_bboxes` |
-| `v2d_moge` | Monocular depth + camera intrinsics from video (MoGe model) |
+| `v2d_depth_pro2` | Temporally consistent metric monocular depth + camera intrinsics from video/image (Apple Depth Pro 2-L, default mainline depth module) |
+| `v2d_moge` | Legacy monocular depth + camera intrinsics from video (MoGe model; retained for `v2d_cari4d`) |
 | `v2d_unidepth` | Monocular depth estimation (UniDepth model) |
 | `v2d_anycalib` | Single-view camera calibration (intrinsics + distortion) and undistortion for image / video / image folder (AnyCalib model) |
 | `v2d_sam2` | Video segmentation with interactive annotation UI. MV: `run_mv_videos_to_masks` (bbox track `.pt` or grounding dino `.json`) |

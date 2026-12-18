@@ -29,6 +29,7 @@ python -m pip install -e modules/v2d_common \
   -e modules/v2d_cari4d/docker \
   -e modules/v2d_cusfm/docker \
   -e modules/v2d_depth_anything/docker \
+  -e modules/v2d_depth_pro2/docker \
   -e modules/v2d_detectron2/docker \
   -e modules/v2d_vipe4d/docker \
   -e modules/v2d_ego_hand_reconstruction/docker \

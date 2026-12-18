@@ -14,7 +14,7 @@ cd reconstruction
 python modules/v2d_pipelines/run_ego_reconstruction.py --help
 ```
 
-It runs **AnyCalib** -> **MoGe-2** -> **SAM 3** -> **ViDiHand2** -> **GenIA** -> **FoundationPose** -> **ViPE4D SLAM** -> **GeoCalib** -> optional **2DGS gsplat refinement** -> **Three.js export**.
+It runs **AnyCalib** -> **Depth Pro 2-L** -> **SAM 3** -> **ViDiHand2** -> **GenIA** -> **FoundationPose** -> **ViPE4D SLAM** -> **GeoCalib** -> optional **2DGS gsplat refinement** -> **Three.js export**.
 
 Before running, gather or infer:
 - input video path, preferably absolute or relative to `reconstruction/`
