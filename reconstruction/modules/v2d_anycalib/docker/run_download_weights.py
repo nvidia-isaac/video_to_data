@@ -2,34 +2,28 @@
 # SPDX-License-Identifier: Apache-2.0
 import argparse
 import os
-import subprocess
 
 from v2d.anycalib.docker._config import IMAGE_NAME, MODULES_DIR
+from v2d.docker.container import resolve_runtime, run_in_container
 
 DEFAULT_MODEL_ID = "anycalib_gen"
 
 
 def run_download(output_dir: str, model_id: str = DEFAULT_MODEL_ID, dev: bool = False) -> None:
-    if not os.path.exists(output_dir):
-        os.makedirs(output_dir)
+    os.makedirs(output_dir, exist_ok=True)
     output_dir = os.path.abspath(output_dir)
-
-    cmd = [
-        "docker", "run", "--rm",
-        "--gpus", "all",
-        "--user", f"{os.getuid()}:{os.getgid()}",
-        "-e", "TORCH_HOME=/data/weights",
-        "-v", f"{output_dir}:/data/weights",
-    ]
-    if dev:
-        cmd += ["-v", f"{MODULES_DIR}:/workspace"]
-    cmd += [
-        IMAGE_NAME,
-        "python", "-m", "v2d.anycalib.lib.download_weights",
-        "--output_dir", "/data/weights",
-        "--model_id", model_id,
-    ]
-    subprocess.run(cmd, check=True)
+    torch_home = output_dir if resolve_runtime(IMAGE_NAME) == "uv" else "/data/output_dir"
+    run_in_container(
+        image=IMAGE_NAME,
+        module="v2d.anycalib.lib.download_weights",
+        inputs={},
+        outputs={"output_dir": output_dir},
+        extra_args={"model_id": model_id},
+        dev=dev,
+        modules_dir=MODULES_DIR,
+        gpus=False,
+        env={"TORCH_HOME": torch_home},
+    )
 
 
 if __name__ == "__main__":

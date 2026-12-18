@@ -1,0 +1,18 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "v2d-sam3-docker"
+version = "0.1.0"
+description = "Orchestration wrappers for v2d_sam3 (Docker and uv runtimes)"
+requires-python = ">=3.10"
+dependencies = ["v2d-docker"]
+
+[tool.setuptools]
+packages = ["v2d.sam3.docker"]
+
+[tool.setuptools.package-dir]
+"v2d.sam3.docker" = "."

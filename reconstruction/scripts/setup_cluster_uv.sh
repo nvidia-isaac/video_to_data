@@ -1,0 +1,405 @@
+#!/usr/bin/env bash
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+# Provision per-module isolated uv virtualenvs for modernized Ego Reconstruction
+# (SAM 3 + ViDiHand2 + MoGe + SAM3D + FoundationPose + DROID-SLAM + GeoCalib + gsplat)
+# on a shared-storage Linux GPU cluster without Docker or sudo.
+#
+# Usage:
+#   V2D_CLUSTER_ROOT=/data/shared/human2sim bash reconstruction/scripts/setup_cluster_uv.sh [module...]
+#
+# Examples:
+#   bash reconstruction/scripts/setup_cluster_uv.sh              # provision all modules
+#   bash reconstruction/scripts/setup_cluster_uv.sh v2d_sam3 v2d_vidihand
+set -euo pipefail
+
+ROOT="${V2D_CLUSTER_ROOT:-/data/shared/human2sim}"
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_RECON="$(cd "$SCRIPT_DIR/.." && pwd)"
+MODS="$REPO_RECON/modules"
+ENVS="$ROOT/envs"
+REPOS="$ROOT/repos"
+BIN="$ROOT/bin"
+TC="$ROOT/toolchain"
+
+export PATH="$TC/bin:$BIN:$HOME/.local/bin:$PATH"
+export UV_CACHE_DIR="${UV_CACHE_DIR:-$ROOT/uv_cache}"
+export UV_LINK_MODE="${UV_LINK_MODE:-copy}"
+export UV_HTTP_TIMEOUT="${UV_HTTP_TIMEOUT:-300}"
+export UV_HTTP_RETRIES="${UV_HTTP_RETRIES:-10}"
+export UV_LOCK_TIMEOUT="${UV_LOCK_TIMEOUT:-1800}"
+export UV_CONCURRENT_DOWNLOADS="${UV_CONCURRENT_DOWNLOADS:-4}"
+
+export CUDA_HOME="$TC"
+export CC="$TC/bin/x86_64-conda-linux-gnu-gcc"
+export CXX="$TC/bin/x86_64-conda-linux-gnu-g++"
+export CUDAHOSTCXX="$CXX"
+export CPATH="$TC/targets/x86_64-linux/include:$TC/include:$TC/include/eigen3:${CPATH:-}"
+export LIBRARY_PATH="$TC/targets/x86_64-linux/lib:$TC/lib:${LIBRARY_PATH:-}"
+export LD_LIBRARY_PATH="$TC/targets/x86_64-linux/lib:$TC/lib:${LD_LIBRARY_PATH:-}"
+export TORCH_CUDA_ARCH_LIST="${TORCH_CUDA_ARCH_LIST:-8.9}"
+export FORCE_CUDA=1
+export MAX_JOBS="${MAX_JOBS:-32}"
+
+# Ensure $CUDA_HOME/include and $CUDA_HOME/lib expose target CUDA headers/libs
+if [ -d "$TC/targets/x86_64-linux/include" ] && [ ! -e "$TC/include/cuda_runtime_api.h" ]; then
+  ln -sfn "$TC/targets/x86_64-linux/include/"* "$TC/include/" || true
+fi
+if [ -d "$TC/targets/x86_64-linux/lib" ] && [ ! -e "$TC/lib/libcudart.so" ]; then
+  ln -sfn "$TC/targets/x86_64-linux/lib/"* "$TC/lib/" || true
+fi
+
+PT_INDEX="${V2D_PYTORCH_INDEX:-https://mirror.nju.edu.cn/pytorch/whl/cu128/}"
+PYPI_INDEX="${V2D_PYPI_INDEX:-https://mirrors.aliyun.com/pypi/simple/}"
+KAOLIN_LINKS="https://nvidia-kaolin.s3.us-east-2.amazonaws.com/torch-2.7.0_cu128.html"
+PYG_LINKS="https://data.pyg.org/whl/torch-2.7.0+cu128.html"
+
+mkdir -p "$ENVS" "$REPOS" "$BIN" "$UV_CACHE_DIR"
+
+clone_retry() {
+  local url="$1" dst="$2" recursive="${3:-0}"
+  if [ -d "$dst/.git" ]; then return 0; fi
+  rm -rf "$dst"
+  local -a extra=()
+  if [ "$recursive" = "1" ]; then extra+=(--recursive); fi
+  for _ in 1 2 3; do
+    if git -c http.version=HTTP/1.1 -c http.postBuffer=524288000 clone --depth 1 "${extra[@]}" "$url" "$dst"; then
+      return 0
+    fi
+    rm -rf "$dst"
+    sleep 3
+  done
+  return 1
+}
+
+uv_install_torch() {
+  local py="$1"
+  shift
+  uv pip install --python "$py" \
+    --index-url "$PT_INDEX" \
+    --extra-index-url "$PYPI_INDEX" \
+    --extra-index-url "https://pypi.org/simple" \
+    --index-strategy unsafe-best-match \
+    "$@"
+}
+
+uv_install_pkgs() {
+  local py="$1"
+  shift
+  uv pip install --python "$py" \
+    --index-url "$PYPI_INDEX" \
+    --extra-index-url "https://pypi.org/simple" \
+    --index-strategy unsafe-best-match \
+    "$@"
+}
+
+uv_install_chumpy() {
+  local py="$1"
+  uv_install_pkgs "$py" six
+  uv pip install --python "$py" --no-build-isolation --no-deps \
+    "chumpy @ git+https://github.com/mattloper/chumpy.git"
+}
+
+uv_install_manotorch() {
+  local py="$1"
+  uv_install_chumpy "$py"
+  uv pip install --python "$py" --no-build-isolation --no-deps \
+    "manotorch @ git+https://github.com/lixiny/manotorch.git"
+}
+
+build_v2d_host() {
+  echo ">>> [1/11] v2d_host (Python 3.12)"
+  uv venv --python 3.12 --seed "$ENVS/v2d_host" --allow-existing
+  local PY="$ENVS/v2d_host/bin/python"
+  uv_install_torch "$PY" "torch==2.7.0+cu128"
+  uv_install_pkgs "$PY" \
+    "numpy<2" "scipy>=1.13,<2" Pillow opencv-python-headless trimesh imageio imageio-ffmpeg six
+  uv_install_manotorch "$PY"
+  uv pip install --python "$PY" --no-deps \
+    -e "$MODS/v2d_common" \
+    -e "$MODS/v2d_docker" \
+    -e "$MODS/v2d_depth" \
+    -e "$MODS/v2d_anycalib/docker" \
+    -e "$MODS/v2d_geocalib/docker" \
+    -e "$MODS/v2d_droid_slam/docker" \
+    -e "$MODS/v2d_ego_hand_reconstruction/docker" \
+    -e "$MODS/v2d_foundation_pose/docker" \
+    -e "$MODS/v2d_grounding_dino/docker" \
+    -e "$MODS/v2d_gsplat_refinement/docker" \
+    -e "$MODS/v2d_hamer/docker" \
+    -e "$MODS/v2d_hand_alignment/docker" \
+    -e "$MODS/v2d_hawor/docker" \
+    -e "$MODS/v2d_mediapipe/docker" \
+    -e "$MODS/v2d_moge/docker" \
+    -e "$MODS/v2d_sam2/docker" \
+    -e "$MODS/v2d_sam3/docker" \
+    -e "$MODS/v2d_sam3d/docker" \
+    -e "$MODS/v2d_vidihand/docker" \
+    -e "$MODS/v2d_wilor/docker" \
+    -e "$MODS/v2d_pipelines"
+  "$PY" -c "from v2d.docker.container import resolve_runtime; from v2d.sam3.docker.run_video_to_masks import run_video_to_masks; from v2d.vidihand.docker.run_vidihand import run_vidihand; print('v2d_host OK')"
+}
+
+build_v2d_anycalib() {
+  echo ">>> [2/11] v2d_anycalib (Python 3.12)"
+  uv venv --python 3.12 --seed "$ENVS/v2d_anycalib" --allow-existing
+  local PY="$ENVS/v2d_anycalib/bin/python"
+  uv_install_torch "$PY" "torch==2.7.0+cu128" "torchvision==0.22.0+cu128"
+  uv_install_pkgs "$PY" \
+    "numpy<2" Pillow opencv-python-headless scipy huggingface-hub \
+    "anycalib @ git+https://github.com/javrtg/AnyCalib.git"
+  uv pip install --python "$PY" --no-deps -e "$MODS/v2d_common" -e "$MODS/v2d_anycalib/lib"
+  printf '{"PATH": "%s"}\n' "$BIN" > "$ENVS/v2d_anycalib/v2d_env.json"
+  "$PY" -c "import anycalib; from v2d.anycalib.lib import video_to_calibration; print('v2d_anycalib OK')"
+}
+
+build_v2d_moge() {
+  echo ">>> [3/11] v2d_moge (Python 3.12)"
+  uv venv --python 3.12 --seed "$ENVS/v2d_moge" --allow-existing
+  local PY="$ENVS/v2d_moge/bin/python"
+  uv_install_torch "$PY" "torch==2.7.0+cu128" "torchvision==0.22.0+cu128"
+  uv_install_pkgs "$PY" \
+    "numpy<2" Pillow opencv-python-headless scipy huggingface-hub \
+    "moge @ git+https://github.com/microsoft/MoGe.git@925b8ed835a7a9cdb7578ba15c658a0afc969030"
+  uv pip install --python "$PY" --no-deps -e "$MODS/v2d_common" -e "$MODS/v2d_moge/lib"
+  printf '{"PATH": "%s"}\n' "$BIN" > "$ENVS/v2d_moge/v2d_env.json"
+  "$PY" -c "import moge; from v2d.moge.lib import video_to_depth; print('v2d_moge OK')"
+}
+
+build_v2d_geocalib() {
+  echo ">>> [4/11] v2d_geocalib (Python 3.12)"
+  uv venv --python 3.12 --seed "$ENVS/v2d_geocalib" --allow-existing
+  local PY="$ENVS/v2d_geocalib/bin/python"
+  uv_install_torch "$PY" "torch==2.7.0+cu128" "torchvision==0.22.0+cu128"
+  uv_install_pkgs "$PY" \
+    "numpy<2" Pillow opencv-python-headless scipy \
+    "geocalib @ git+https://github.com/cvg/GeoCalib.git"
+  uv pip install --python "$PY" --no-deps -e "$MODS/v2d_common" -e "$MODS/v2d_geocalib/lib"
+  printf '{"PATH": "%s"}\n' "$BIN" > "$ENVS/v2d_geocalib/v2d_env.json"
+  "$PY" -c "import geocalib; from v2d.geocalib.lib import video_to_calibration; print('v2d_geocalib OK')"
+}
+
+build_v2d_sam3() {
+  echo ">>> [5/11] v2d_sam3 (Python 3.12)"
+  clone_retry https://github.com/facebookresearch/sam3.git "$REPOS/sam3"
+  uv venv --python 3.12 --seed "$ENVS/v2d_sam3" --allow-existing
+  local PY="$ENVS/v2d_sam3/bin/python"
+  uv_install_torch "$PY" "torch==2.7.0+cu128" "torchvision==0.22.0+cu128"
+  uv_install_pkgs "$PY" \
+    "setuptools<81" "numpy>=1.26,<2" Pillow opencv-python-headless psutil einops pycocotools scipy h5py av imageio tqdm modelscope \
+    -e "$REPOS/sam3"
+  uv pip install --python "$PY" --no-deps -e "$MODS/v2d_common" -e "$MODS/v2d_sam3/lib"
+  printf '{"PATH": "%s"}\n' "$BIN" > "$ENVS/v2d_sam3/v2d_env.json"
+  "$PY" -c "from sam3.model.sam3_video_predictor import Sam3VideoPredictor; from v2d.sam3.lib import video_to_masks; print('v2d_sam3 OK')"
+}
+
+build_v2d_vidihand() {
+  echo ">>> [6/11] v2d_vidihand (Python 3.11)"
+  clone_retry https://github.com/NTUYWANG103/ViDiHand.git "$REPOS/ViDiHand"
+  uv venv --python 3.11 --seed "$ENVS/v2d_vidihand" --allow-existing
+  local PY="$ENVS/v2d_vidihand/bin/python"
+  uv_install_torch "$PY" "torch==2.7.0+cu128"
+  uv_install_pkgs "$PY" \
+    "numpy==1.26.4" "scipy==1.12.0" "smplx==0.1.28" "PyYAML>=6,<7" \
+    "opencv-python-headless==4.10.0.84" "Pillow==10.2.0" "imageio-ffmpeg==0.6.0" \
+    "huggingface-hub==0.36.2" "tqdm>=4.66,<5" "safetensors>=0.4.5"
+  uv_install_chumpy "$PY"
+  uv pip install --python "$PY" --no-deps -e "$MODS/v2d_vidihand/lib"
+  printf '{"VIDIHAND_ROOT": "%s", "PATH": "%s"}\n' "$REPOS/ViDiHand" "$BIN" > "$ENVS/v2d_vidihand/v2d_env.json"
+  VIDIHAND_ROOT="$REPOS/ViDiHand" "$PY" -c "import torch, smplx, safetensors, chumpy; from v2d.vidihand.lib import run_vidihand; print('v2d_vidihand OK')"
+}
+
+build_v2d_hand_utils() {
+  echo ">>> [7/11] v2d_hand_utils (Python 3.11)"
+  uv venv --python 3.11 --seed "$ENVS/v2d_hand_utils" --allow-existing
+  local PY="$ENVS/v2d_hand_utils/bin/python"
+  uv_install_torch "$PY" "torch==2.7.0+cu128"
+  uv_install_pkgs "$PY" \
+    "numpy<2" Pillow opencv-python-headless tqdm scipy trimesh "pyrender==0.1.45" "pyglet==2.1.15"
+  uv_install_manotorch "$PY"
+  uv pip install --python "$PY" --no-deps \
+    -e "$MODS/v2d_common" -e "$MODS/v2d_hamer/lib" -e "$MODS/v2d_wilor/lib"
+  printf '{"PYOPENGL_PLATFORM": "egl", "LIBGL_ALWAYS_SOFTWARE": "1", "PATH": "%s"}\n' "$BIN" > "$ENVS/v2d_hand_utils/v2d_env.json"
+  PYOPENGL_PLATFORM=egl "$PY" -c "import pyrender, trimesh; from manotorch.manolayer import ManoLayer; from v2d.hamer.lib import align_hands; from v2d.wilor.lib import tracks_interpolate; print('v2d_hand_utils OK')"
+}
+
+build_v2d_gsplat_refinement() {
+  echo ">>> [8/11] v2d_gsplat_refinement (Python 3.11)"
+  uv venv --python 3.11 --seed "$ENVS/v2d_gsplat_refinement" --allow-existing
+  local PY="$ENVS/v2d_gsplat_refinement/bin/python"
+  uv_install_torch "$PY" "torch==2.7.0+cu128" "torchvision==0.22.0+cu128"
+  uv_install_pkgs "$PY" \
+    "numpy<2" Pillow opencv-python-headless tqdm trimesh imageio imageio-ffmpeg scipy roma rtree \
+    setuptools wheel ninja
+  uv_install_manotorch "$PY"
+  uv_install_pkgs "$PY" --no-build-isolation --no-binary gsplat "gsplat==1.4.0"
+  uv pip install --python "$PY" --no-deps -e "$MODS/v2d_common" -e "$MODS/v2d_gsplat_refinement/lib"
+  cat > "$ENVS/v2d_gsplat_refinement/v2d_env.json" <<EOF
+{
+  "CUDA_HOME": "$TC",
+  "PATH": "$TC/bin:$BIN",
+  "CC": "$CC",
+  "CXX": "$CXX",
+  "CUDAHOSTCXX": "$CXX",
+  "CPATH": "$TC/targets/x86_64-linux/include:$TC/include",
+  "LD_LIBRARY_PATH": "$TC/targets/x86_64-linux/lib:$TC/lib",
+  "TORCH_CUDA_ARCH_LIST": "$TORCH_CUDA_ARCH_LIST",
+  "PYOPENGL_PLATFORM": "egl",
+  "LIBGL_ALWAYS_SOFTWARE": "1"
+}
+EOF
+  "$PY" -c "import gsplat; from gsplat.rendering import rasterization; from manotorch.manolayer import ManoLayer; from v2d.gsplat_refinement.lib import refine_simple; print('v2d_gsplat_refinement OK')"
+}
+
+build_v2d_droid_slam() {
+  echo ">>> [9/11] v2d_droid_slam (Python 3.11)"
+  clone_retry https://github.com/princeton-vl/DROID-SLAM.git "$REPOS/DROID-SLAM" 1
+  uv venv --python 3.11 --seed "$ENVS/v2d_droid_slam" --allow-existing
+  local PY="$ENVS/v2d_droid_slam/bin/python"
+  uv_install_torch "$PY" "torch==2.7.0+cu128" "torchvision==0.22.0+cu128"
+  uv_install_pkgs "$PY" \
+    "numpy<2" scipy opencv-python-headless Pillow pyyaml tqdm matplotlib einops evo gdown open3d \
+    setuptools wheel ninja
+  uv pip install --python "$PY" --find-links "$PYG_LINKS" torch-scatter
+  uv pip install --python "$PY" --no-build-isolation -e "$REPOS/DROID-SLAM/thirdparty/lietorch"
+  uv pip install --python "$PY" --no-build-isolation -e "$REPOS/DROID-SLAM"
+  uv pip install --python "$PY" --no-deps -e "$MODS/v2d_common" -e "$MODS/v2d_droid_slam/lib"
+  cat > "$ENVS/v2d_droid_slam/v2d_env.json" <<EOF
+{
+  "PYTHONPATH": "$REPOS/DROID-SLAM:$REPOS/DROID-SLAM/droid_slam",
+  "CUDA_HOME": "$TC",
+  "PATH": "$TC/bin:$BIN",
+  "LD_LIBRARY_PATH": "$TC/lib"
+}
+EOF
+  PYTHONPATH="$REPOS/DROID-SLAM:$REPOS/DROID-SLAM/droid_slam" "$PY" -c "import torch_scatter, lietorch, droid_backends; from v2d.droid_slam.lib import video_to_slam; print('v2d_droid_slam OK')"
+}
+
+build_v2d_sam3d() {
+  echo ">>> [10/11] v2d_sam3d (Python 3.11)"
+  clone_retry https://github.com/NVlabs/nvdiffrast.git "$REPOS/nvdiffrast"
+  clone_retry https://github.com/facebookresearch/sam-3d-objects.git "$REPOS/sam-3d-objects"
+  clone_retry https://github.com/facebookresearch/pytorch3d.git "$REPOS/pytorch3d"
+  uv venv --python 3.11 --seed "$ENVS/v2d_sam3d" --allow-existing
+  local PY="$ENVS/v2d_sam3d/bin/python"
+  uv_install_torch "$PY" "torch==2.7.0+cu128" "torchvision==0.22.0+cu128"
+  uv_install_pkgs "$PY" \
+    "numpy<2" "setuptools<81" wheel ninja packaging cython \
+    Pillow opencv-python-headless trimesh omegaconf hydra-core seaborn loguru timm \
+    open3d astor easydict networkx lightning xatlas pyvista pymeshfix igraph imageio \
+    "pyrender==0.1.45" "pyglet==2.1.15" huggingface-hub modelscope optree scipy einops \
+    cumm-cu126 spconv-cu126 \
+    "moge @ git+https://github.com/microsoft/MoGe.git@a8c37341bc0325ca99b9d57981cc3bb2bd3e255b"
+  uv pip install --python "$PY" --find-links "$KAOLIN_LINKS" "kaolin==0.18.0"
+  uv_install_pkgs "$PY" --no-build-isolation --no-binary gsplat "gsplat==1.4.0"
+  uv pip install --python "$PY" --no-build-isolation "$REPOS/nvdiffrast"
+  uv pip install --python "$PY" --no-build-isolation "$REPOS/pytorch3d"
+  uv pip install --python "$PY" --no-deps "$REPOS/sam-3d-objects"
+  uv pip install --python "$PY" --no-deps -e "$MODS/v2d_common" -e "$MODS/v2d_sam3d/lib"
+  cat > "$ENVS/v2d_sam3d/v2d_env.json" <<EOF
+{
+  "PYOPENGL_PLATFORM": "egl",
+  "LIBGL_ALWAYS_SOFTWARE": "1",
+  "HYDRA_FULL_ERROR": "1",
+  "LIDRA_SKIP_INIT": "1",
+  "CUDA_HOME": "$TC",
+  "PATH": "$TC/bin:$BIN",
+  "CC": "$CC",
+  "CXX": "$CXX",
+  "CUDAHOSTCXX": "$CXX",
+  "CPATH": "$TC/targets/x86_64-linux/include:$TC/include",
+  "LD_LIBRARY_PATH": "$TC/targets/x86_64-linux/lib:$TC/lib",
+  "TORCH_CUDA_ARCH_LIST": "$TORCH_CUDA_ARCH_LIST"
+}
+EOF
+  PYOPENGL_PLATFORM=egl LIDRA_SKIP_INIT=1 "$PY" -c "import torch, kaolin, pytorch3d, nvdiffrast, gsplat, spconv, pyrender, networkx; print('v2d_sam3d OK')"
+}
+
+build_v2d_foundation_pose() {
+  echo ">>> [11/11] v2d_foundation_pose (Python 3.11)"
+  clone_retry https://github.com/NVlabs/nvdiffrast.git "$REPOS/nvdiffrast"
+  clone_retry https://github.com/facebookresearch/pytorch3d.git "$REPOS/pytorch3d"
+  uv venv --python 3.11 --seed "$ENVS/v2d_foundation_pose" --allow-existing
+  local PY="$ENVS/v2d_foundation_pose/bin/python"
+  uv_install_torch "$PY" "torch==2.7.0+cu128" "torchvision==0.22.0+cu128"
+  uv_install_pkgs "$PY" \
+    "numpy<2" "setuptools<81" wheel ninja packaging cython \
+    scipy joblib scikit-learn ruamel.yaml trimesh pyyaml opencv-contrib-python-headless \
+    imageio open3d transformations warp-lang einops kornia \
+    "pyrender==0.1.45" "pyglet==2.1.15" scikit-image meshcat webdataset omegaconf \
+    pypng roma seaborn openpyxl h5py av tqdm pydantic pytransform3d fast_simplification gdown "tensorrt-cu12>=10.7"
+  uv pip install --python "$PY" --find-links "$KAOLIN_LINKS" "kaolin==0.18.0"
+  uv pip install --python "$PY" --no-build-isolation "$REPOS/nvdiffrast"
+  uv pip install --python "$PY" --no-build-isolation "$REPOS/pytorch3d"
+
+  local MYCPP="$MODS/v2d_foundation_pose/lib/FoundationPose/mycpp"
+  rm -rf "$MYCPP/build"
+  mkdir -p "$MYCPP/build"
+  (
+    cd "$MYCPP/build"
+    cmake .. \
+      -DPYTHON_EXECUTABLE="$PY" \
+      -DPython_EXECUTABLE="$PY" \
+      -DCMAKE_PREFIX_PATH="$TC" \
+      -DEIGEN3_INCLUDE_DIR="$TC/include/eigen3" \
+      -DBOOST_ROOT="$TC" \
+      -Dpybind11_DIR="$TC/share/cmake/pybind11"
+    make -j"$MAX_JOBS"
+  )
+
+  uv pip install --python "$PY" --no-build-isolation -e "$MODS/v2d_foundation_pose/lib/FoundationPose/bundlesdf/mycuda"
+  uv pip install --python "$PY" --no-deps \
+    -e "$MODS/v2d_common" \
+    -e "$MODS/v2d_mv" \
+    -e "$MODS/v2d_mesh/lib" \
+    -e "$MODS/v2d_foundation_pose/lib"
+
+  local TRT_LIBS
+  TRT_LIBS="$("$PY" -c "import os, tensorrt_libs; print(os.path.dirname(tensorrt_libs.__file__))" 2>/dev/null || echo "")"
+  local LD_PATH="$TC/lib"
+  if [ -n "$TRT_LIBS" ]; then
+    LD_PATH="$TRT_LIBS:$LD_PATH"
+  fi
+  cat > "$ENVS/v2d_foundation_pose/v2d_env.json" <<EOF
+{
+  "PYOPENGL_PLATFORM": "egl",
+  "LIBGL_ALWAYS_SOFTWARE": "1",
+  "OPENCV_IO_ENABLE_OPENEXR": "1",
+  "CUDA_HOME": "$TC",
+  "PATH": "$TC/bin:$BIN",
+  "CC": "$CC",
+  "CXX": "$CXX",
+  "CUDAHOSTCXX": "$CXX",
+  "CPATH": "$TC/include",
+  "LD_LIBRARY_PATH": "$LD_PATH",
+  "TORCH_CUDA_ARCH_LIST": "$TORCH_CUDA_ARCH_LIST"
+}
+EOF
+  LD_LIBRARY_PATH="$LD_PATH" PYOPENGL_PLATFORM=egl "$PY" -c "import torch, kaolin, pytorch3d, nvdiffrast, tensorrt, common; print('v2d_foundation_pose OK, trt:', tensorrt.__version__)"
+}
+
+ALL_MODULES=(
+  v2d_host
+  v2d_anycalib
+  v2d_moge
+  v2d_geocalib
+  v2d_sam3
+  v2d_vidihand
+  v2d_hand_utils
+  v2d_gsplat_refinement
+  v2d_droid_slam
+  v2d_sam3d
+  v2d_foundation_pose
+)
+
+if [ "$#" -gt 0 ]; then
+  TARGETS=("$@")
+else
+  TARGETS=("${ALL_MODULES[@]}")
+fi
+
+for mod in "${TARGETS[@]}"; do
+  "build_${mod}"
+done
+
+echo "=== ALL REQUESTED UV ENVS READY (${TARGETS[*]}) ==="

@@ -1,29 +1,23 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-import subprocess
 import os
+
+from v2d.docker.container import run_in_container
 from v2d.moge.docker._config import IMAGE_NAME, MODULES_DIR
 
-def run_download(output_dir: str, dev: bool = False) -> None:
-    if not os.path.exists(output_dir):
-        os.makedirs(output_dir)
-    output_dir = os.path.abspath(output_dir)
 
-    cmd = [
-        "docker", "run", "--rm",
-        "--gpus", "all",
-        "--user", f"{os.getuid()}:{os.getgid()}",
-        "-e", "HF_HOME=/tmp/hf_cache",
-        "-v", f"{output_dir}:/data/weights",
-    ]
-    if dev:
-        cmd += ["-v", f"{MODULES_DIR}:/workspace"]
-    cmd += [
-        IMAGE_NAME,
-        "python", "-m", "v2d.moge.lib.download_weights",
-        "--output_dir", "/data/weights",
-    ]
-    subprocess.run(cmd, check=True)
+def run_download(output_dir: str, dev: bool = False) -> None:
+    os.makedirs(output_dir, exist_ok=True)
+    run_in_container(
+        image=IMAGE_NAME,
+        module="v2d.moge.lib.download_weights",
+        inputs={},
+        outputs={"output_dir": output_dir},
+        dev=dev,
+        modules_dir=MODULES_DIR,
+        gpus=False,
+        pass_hf_token=True,
+    )
 
 
 if __name__ == "__main__":

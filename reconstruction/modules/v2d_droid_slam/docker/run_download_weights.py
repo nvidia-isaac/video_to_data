@@ -1,29 +1,22 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 import os
-import subprocess
 
+from v2d.docker.container import run_in_container
 from v2d.droid_slam.docker._config import IMAGE_NAME, MODULES_DIR
 
 
 def run_download(output_dir: str, dev: bool = False) -> None:
     os.makedirs(output_dir, exist_ok=True)
-    output_dir = os.path.abspath(output_dir)
-
-    cmd = [
-        "docker", "run", "--rm",
-        "--user", f"{os.getuid()}:{os.getgid()}",
-        "-e", "HOME=/tmp",
-        "-v", f"{output_dir}:/data/weights",
-    ]
-    if dev:
-        cmd += ["-v", f"{MODULES_DIR}:/workspace"]
-    cmd += [
-        IMAGE_NAME,
-        "python", "-m", "v2d.droid_slam.lib.download_weights",
-        "--output_dir", "/data/weights",
-    ]
-    subprocess.run(cmd, check=True)
+    run_in_container(
+        image=IMAGE_NAME,
+        module="v2d.droid_slam.lib.download_weights",
+        inputs={},
+        outputs={"output_dir": output_dir},
+        dev=dev,
+        modules_dir=MODULES_DIR,
+        gpus=False,
+    )
 
 
 if __name__ == "__main__":

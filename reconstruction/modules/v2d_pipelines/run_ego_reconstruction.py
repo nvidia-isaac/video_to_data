@@ -311,6 +311,8 @@ def _finalize_result_bundle(
 def _default_threejs_mano_assets_root(args: argparse.Namespace) -> Path:
     if args.threejs_mano_assets_root is not None:
         return Path(args.threejs_mano_assets_root)
+    if args.hand_tracking == "vidihand":
+        return Path(args.mano_weights or args.vidihand_weights)
     if args.hand_tracking in {"hamer", "hawor"}:
         return Path(args.hamer_weights) / "_DATA" / "data"
     return Path(args.mano_weights or args.hand_reconstruction_weights)
@@ -357,6 +359,7 @@ def _add_weight_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--moge_weights", default="data/weights/moge")
     p.add_argument("--grounding_dino_weights", default="data/weights/grounding_dino")
     p.add_argument("--sam2_weights", default="data/weights/sam2")
+    p.add_argument("--sam3_weights", default="data/weights/sam3")
     p.add_argument("--sam3d_weights", default="data/weights/sam3d")
     p.add_argument("--foundation_pose_weights", default="data/weights/foundation_pose")
     p.add_argument("--anycalib_weights", default="data/weights/anycalib")
@@ -365,6 +368,7 @@ def _add_weight_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--droid_slam_weights", default="data/weights/droid_slam")
     p.add_argument("--geocalib_weights_path", default="data/weights/geocalib")
     p.add_argument("--hawor_weights", default="data/weights/hawor")
+    p.add_argument("--vidihand_weights", default="data/weights/vidihand")
     p.add_argument("--hand_reconstruction_weights", default="data/weights/hand")
     p.add_argument("--mano_weights", default=None)
 
@@ -584,8 +588,17 @@ def parse_args() -> argparse.Namespace:
         help="For --object_mesh, trust the provided mesh scale and skip MoGe/FoundationPose scale estimation.",
     )
     p.add_argument(
-        "--hand_tracking", choices=("dynhamr", "hamer", "hawor"), required=True
+        "--hand_tracking", choices=("dynhamr", "hamer", "hawor", "vidihand"), required=True
     )
+    p.add_argument(
+        "--segmentation_backend",
+        choices=("sam3", "sam2"),
+        default="sam3",
+        help="Video segmentation backend (default: sam3 with native text prompting).",
+    )
+    p.add_argument("--vidihand_mode", default="autoregressive", choices=("autoregressive", "independent"))
+    p.add_argument("--vidihand_decode", default="clip", choices=("clip", "per_window"))
+    p.add_argument("--vidihand_resize", type=int, default=480)
     p.add_argument("--reference_frame", type=int, default=0)
     p.add_argument("--undistort", action="store_true")
     p.add_argument("--run_droid_slam", action="store_true")
@@ -734,6 +747,8 @@ def _run_hamer(args: argparse.Namespace) -> Path:
         video_path=args.video,
         output_dir=args.output_dir,
         sam2_weights=args.sam2_weights,
+        segmentation_backend=args.segmentation_backend,
+        sam3_weights=args.sam3_weights,
         wilor_weights=args.wilor_weights,
         reference_frame=args.reference_frame,
         sam2_bbox_pad=args.sam2_bbox_pad,
@@ -774,6 +789,11 @@ def _run_hamer(args: argparse.Namespace) -> Path:
         hawor_weights=args.hawor_weights,
         hawor_focal_length=args.hawor_focal_length,
         hawor_max_num=args.hawor_max_num,
+        vidihand_weights=args.vidihand_weights,
+        vidihand_mano_dir=args.mano_weights,
+        vidihand_mode=args.vidihand_mode,
+        vidihand_decode=args.vidihand_decode,
+        vidihand_resize=args.vidihand_resize,
         run_refinement=False,
         run_refinement_simple=args.run_gsplat_refinement,
         simple_refinement_epochs=args.gsplat_refine_epochs,
@@ -831,7 +851,7 @@ def run_from_args(args: argparse.Namespace) -> None:
     _validate_args(args)
     if args.hand_tracking == "dynhamr":
         final_result_dir = _run_dynhamr(args)
-    elif args.hand_tracking in {"hamer", "hawor"}:
+    elif args.hand_tracking in {"hamer", "hawor", "vidihand"}:
         final_result_dir = _run_hamer(args)
     else:  # pragma: no cover - argparse prevents this.
         raise ValueError(f"Unsupported hand tracking mode: {args.hand_tracking}")

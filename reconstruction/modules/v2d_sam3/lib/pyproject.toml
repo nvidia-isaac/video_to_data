@@ -1,0 +1,25 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "v2d-sam3-lib"
+version = "0.1.0"
+description = "SAM 3 video segmentation (text, box, point, and mask prompts) for v2d"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy>=1.26,<2",
+    "Pillow",
+    "opencv-python-headless",
+    "psutil",
+    "huggingface-hub",
+    "v2d-common",
+]
+
+[tool.setuptools]
+packages = ["v2d.sam3.lib"]
+
+[tool.setuptools.package-dir]
+"v2d.sam3.lib" = "."

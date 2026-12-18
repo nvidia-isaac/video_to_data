@@ -16,11 +16,12 @@ Reference:
 https://github.com/lixiny/manotorch/blob/2f6a701e76ee544bbeac1d3e72c628061f585a6c/scripts/simple_app.py
 """
 
+import os
 from typing import Any, Dict
 
 import numpy as np
 import torch
-from manotorch.axislayer import AxisLayerFK
+from manotorch.axislayer import AxisAdaptiveLayer, AxisLayerFK
 from manotorch.manolayer import ManoLayer
 
 # Clean, manotorch-free helpers imported from robotic_grounding (installed as a
@@ -73,19 +74,25 @@ class MANO:
             mano_assets_root=mano_assets_root,
         ).to(self.device)
 
-        # Left hand
-        self.left_mano_layer = ManoLayer(
-            use_pca=False,
-            side="left",
-            gender=gender,
-            center_idx=center_idx,
-            mano_assets_root=mano_assets_root,
-            flat_hand_mean=flat_hand_mean,
-        ).to(self.device)
-        self.left_axis_layer = AxisLayerFK(
-            side=self.left_mano_layer.side,
-            mano_assets_root=mano_assets_root,
-        ).to(self.device)
+        # Left hand (use native MANO_LEFT.pkl when present; otherwise mirror MANO_RIGHT.pkl)
+        left_pkl = os.path.join(mano_assets_root, "models", "MANO_LEFT.pkl")
+        self._mirror_left_from_right = not os.path.isfile(left_pkl)
+        if not self._mirror_left_from_right:
+            self.left_mano_layer = ManoLayer(
+                use_pca=False,
+                side="left",
+                gender=gender,
+                center_idx=center_idx,
+                mano_assets_root=mano_assets_root,
+                flat_hand_mean=flat_hand_mean,
+            ).to(self.device)
+            self.left_axis_layer = AxisLayerFK(
+                side=self.left_mano_layer.side,
+                mano_assets_root=mano_assets_root,
+            ).to(self.device)
+        else:
+            self.left_mano_layer = None
+            self.left_axis_layer = self._build_mirrored_left_axis_layer().to(self.device)
 
         # Faces
         self.right_faces: (
@@ -93,9 +100,46 @@ class MANO:
         ) = self.right_mano_layer.get_mano_closed_faces().to(
             self.device
         )  # (1552, 3)
-        self.left_faces: torch.Tensor = self.left_mano_layer.get_mano_closed_faces().to(
-            self.device
-        )  # (1552, 3)
+        if not self._mirror_left_from_right:
+            self.left_faces: torch.Tensor = (
+                self.left_mano_layer.get_mano_closed_faces().to(self.device)
+            )  # (1552, 3)
+        else:
+            self.left_faces = self.right_faces[:, [0, 2, 1]].contiguous()
+
+    @staticmethod
+    def _reflect_x_transforms(T: torch.Tensor) -> torch.Tensor:
+        """Conjugate SE(3) transforms by S = diag(-1, 1, 1, 1) (keeps det(R) = +1)."""
+        S = torch.diag(torch.tensor([-1.0, 1.0, 1.0, 1.0], dtype=T.dtype, device=T.device))
+        return torch.matmul(torch.matmul(S, T), S)
+
+    def _build_mirrored_left_axis_layer(self) -> torch.nn.Module:
+        """Build an AxisLayerFK-compatible module for left hand from mirrored MANO_RIGHT."""
+        layer = AxisLayerFK.__new__(AxisLayerFK)
+        torch.nn.Module.__init__(layer)
+        layer.transf_parent_mapping = [0, 0, 1, 2, 0, 4, 5, 0, 7, 8, 0, 10, 11, 0, 13, 14]
+        with torch.no_grad():
+            tmpl_pose = torch.zeros(1, 48, device=self.device)
+            tmpl_shape = torch.zeros(1, 10, device=self.device)
+            tmpl_r = self.right_mano_layer(tmpl_pose, tmpl_shape)
+            tmpl_joints = tmpl_r.joints.clone()
+            tmpl_joints[..., 0] *= -1.0
+            tmpl_transf_abs = self._reflect_x_transforms(tmpl_r.transforms_abs.clone())
+            tmpl_b, tmpl_u, tmpl_l = AxisAdaptiveLayer(side="left")(
+                tmpl_joints.cpu(), tmpl_transf_abs.cpu()
+            )
+            tmpl_R_p_a = torch.cat(
+                (tmpl_b.unsqueeze(-1), tmpl_u.unsqueeze(-1), tmpl_l.unsqueeze(-1)), dim=3
+            )
+            zero_tsl = torch.zeros(1, 16, 3, 1)
+            zero_pad = torch.tensor([[[[0, 0, 0, 1]]]]).repeat(1, 16, 1, 1)
+            _tmpl_T_p_a = torch.cat((tmpl_R_p_a, zero_tsl), dim=3)
+            tmpl_T_p_a = torch.cat((_tmpl_T_p_a, zero_pad), dim=2)
+            tmpl_T_g_a = torch.matmul(tmpl_transf_abs.cpu(), tmpl_T_p_a)
+            layer.register_buffer("TMPL_T_p_a", tmpl_T_p_a.float())
+            layer.register_buffer("TMPL_R_p_a", tmpl_R_p_a.float())
+            layer.register_buffer("TMPL_T_g_a", tmpl_T_g_a.float())
+        return layer
 
     def forward(
         self,
@@ -142,19 +186,36 @@ class MANO:
         transl = transl.reshape(B, 1, 3)
 
         # 3. Forward pass of the MANO model
-        mano_layer = self.right_mano_layer if side == "right" else self.left_mano_layer
         axis_layer = self.right_axis_layer if side == "right" else self.left_axis_layer
+        if side == "left" and self._mirror_left_from_right:
+            # Convert native-left axis-angles into right-hand space by negating (y, z),
+            # evaluate with MANO_RIGHT, then X-reflect joints, vertices, and SE(3) frames.
+            hand_pose_r = hand_pose.reshape(B, 16, 3).clone()
+            hand_pose_r[:, :, 1:] *= -1.0
+            mano_results = self.right_mano_layer(
+                pose_coeffs=hand_pose_r.reshape(B, 48),
+                betas=betas,
+            )
+            joints = mano_results.joints.clone()
+            joints[..., 0] *= -1.0
+            joints = joints + transl
+            vertices = mano_results.verts.clone()
+            vertices[..., 0] *= -1.0
+            vertices = vertices + transl
+            T_g_p = self._reflect_x_transforms(mano_results.transforms_abs.clone())
+            T_g_p[:, :, :3, 3] += transl
+        else:
+            mano_layer = self.right_mano_layer if side == "right" else self.left_mano_layer
+            mano_results = mano_layer(
+                pose_coeffs=hand_pose,  # (B, 48)
+                betas=betas,  # (B, 10)
+            )
 
-        mano_results = mano_layer(
-            pose_coeffs=hand_pose,  # (B, 48)
-            betas=betas,  # (B, 10)
-        )
-
-        # 4. Apply translation
-        joints = mano_results.joints + transl
-        vertices = mano_results.verts + transl
-        T_g_p = mano_results.transforms_abs
-        T_g_p[:, :, :3, 3] += transl
+            # 4. Apply translation
+            joints = mano_results.joints + transl
+            vertices = mano_results.verts + transl
+            T_g_p = mano_results.transforms_abs
+            T_g_p[:, :, :3, 3] += transl
 
         # 5. Compute joint rotations
         T_g_a, _, _ = axis_layer(T_g_p)  # (B, 16, 4, 4)

@@ -8,7 +8,7 @@ def download_moge(output_dir: str | None = None) -> None:
         output_dir = os.environ.get("CHECKPOINT_DIR")
         if output_dir is None:
             raise ValueError("CHECKPOINT_DIR environment variable must be set")
-    subprocess.run(["hf", "download", "Ruicheng/moge-2-vitl-normal", "--local-dir", output_dir], check=True)
+    subprocess.run(["hf", "download", "microsoft/moge-2-vitl-normal", "--local-dir", output_dir], check=True)
     print("MoGE v2 checkpoint downloaded.")
 
 if __name__ == "__main__":

@@ -18,7 +18,7 @@ class DepthImage:
         inverse_depth = 1.0 / (self.depth + 1.0)
         inverse_depth = 65535.0 * inverse_depth
         inverse_depth = inverse_depth.clip(0, 65535).astype(np.uint16)
-        return PILImage.fromarray(inverse_depth, mode="I;16")
+        return PILImage.fromarray(inverse_depth)
 
     @staticmethod
     def from_pil_image(pil_image: PILImage.Image) -> 'DepthImage':
@@ -324,9 +324,10 @@ class Sam2Prompt:
     point_labels: list[int] = None
     box: BoundingBox | None = None
     mask_path: str | None = None
+    text: str | None = None
 
     def to_dict(self) -> dict:
-        return {
+        d = {
             "frame_index": self.frame_index,
             "object_id": self.object_id,
             "points": [p.to_dict() for p in self.points] if self.points else None,
@@ -334,6 +335,9 @@ class Sam2Prompt:
             "box": self.box.to_dict() if self.box else None,
             "mask_path": self.mask_path,
         }
+        if self.text is not None:
+            d["text"] = self.text
+        return d
 
     @staticmethod
     def from_dict(d: dict) -> 'Sam2Prompt':
@@ -344,6 +348,7 @@ class Sam2Prompt:
             point_labels=d.get("point_labels") if d.get("point_labels") else None,
             box=BoundingBox.from_dict(d["box"]) if d.get("box") else None,
             mask_path=d.get("mask_path"),
+            text=d.get("text"),
         )
 
 
@@ -366,3 +371,7 @@ class Sam2Prompts:
     def load(path: str) -> 'Sam2Prompts':
         with open(path) as f:
             return Sam2Prompts.from_dict(json.load(f))
+
+
+Sam3Prompt = Sam2Prompt
+Sam3Prompts = Sam2Prompts

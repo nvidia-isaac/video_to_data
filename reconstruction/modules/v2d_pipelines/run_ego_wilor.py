@@ -137,7 +137,7 @@ def _apply_sam3d_transform(mesh_path: str, transform_path: str, out_path: str) -
 from v2d.anycalib.docker.run_video_to_calibration import (
     run_video_to_calibration as run_anycalib_video_to_calibration,
 )
-from v2d.common.datatypes import BoundingBox, Sam2Prompt, Sam2Prompts
+from v2d.common.datatypes import BoundingBox, Point, Sam2Prompt, Sam2Prompts
 from v2d.common.result_bundle import (
     gravity_align_result_bundle,
     result_bundle_has_gravity_alignment,
@@ -163,7 +163,9 @@ from v2d.hamer.docker.run_render_hands_video import run_render_hands_video as ru
 from v2d.moge.docker.run_video_to_depth import run_video_to_depth as run_moge_depth
 from v2d.pipelines.run_hand_masks import _plot_pose_grad_from_checkpoint
 from v2d.sam2.docker.run_video_to_masks import run_video_to_masks
+from v2d.sam3.docker.run_video_to_masks import run_video_to_masks as run_sam3_video_to_masks
 from v2d.sam3d.docker.run_image_to_mesh import run_image_to_mesh
+from v2d.vidihand.docker.run_vidihand import run_vidihand
 from v2d.wilor.docker.run_masks_intersect_silhouette import run_masks_intersect_silhouette
 from v2d.wilor.docker.run_render_hands_video import run_render_hands_video as run_wilor_render
 from v2d.wilor.docker.run_render_wilor_prompt_masks import run_render_wilor_prompt_masks
@@ -251,7 +253,8 @@ def _render_masks_overlay(
                 y = 8 + i * 24
                 color = _track_color(t["object_id"])
                 draw.rectangle([8, y, 28, y + 20], fill=color)
-                draw.text((34, y), f"id={t['object_id']}  {'R' if t['is_right'] else 'L'}",
+                tag = "OBJ" if t.get("role") == "object" else ("R" if t["is_right"] else "L")
+                draw.text((34, y), f"id={t['object_id']}  {tag}",
                           fill=(255, 255, 255), font=label_font,
                           stroke_width=2, stroke_fill=(0, 0, 0))
             out_img.save(os.path.join(tmpdir, f"{f_idx:06d}.png"))
@@ -388,12 +391,234 @@ def _sam2_prompt_artifacts_match(
                 return False
             if not os.path.exists(_resolve_prompt_mask_path(mask_path, sam2_prompts_path)):
                 return False
+    elif expected_hand_prompt_source == "vidihand_points":
+        for oid in hand_ids:
+            prompt = prompts_by_id.get(oid, {})
+            if not prompt.get("points") and not prompt.get("box"):
+                return False
     else:
         for oid in hand_ids:
             prompt = prompts_by_id.get(oid, {})
             if prompt.get("mask_path") or not prompt.get("box"):
                 return False
     return True
+
+
+def _probe_video_fps(video_path: str, default: float = 30.0) -> float:
+    try:
+        import cv2
+        cap = cv2.VideoCapture(video_path)
+        if cap.isOpened():
+            fps = float(cap.get(cv2.CAP_PROP_FPS) or 0.0)
+            cap.release()
+            if fps > 0.0 and math.isfinite(fps):
+                return fps
+    except Exception:
+        pass
+    return float(default)
+
+
+def _resolve_vidihand_mano_assets_root(
+    vidihand_weights: str,
+    mano_dir: str | None = None,
+) -> str:
+    """Return a manotorch-compatible mano_assets_root (containing models/MANO_RIGHT.pkl)."""
+    candidates: list[str] = []
+    if mano_dir:
+        candidates.append(os.path.abspath(mano_dir))
+    vw = os.path.abspath(vidihand_weights)
+    candidates.append(vw)
+    shared = os.path.dirname(vw)
+    candidates.extend([
+        os.path.join(shared, "hand"),
+        os.path.join(shared, "hamer", "_DATA", "data"),
+        os.path.join(shared, "wilor", "pretrained_models"),
+    ])
+    for root in candidates:
+        if os.path.isfile(os.path.join(root, "models", "MANO_RIGHT.pkl")):
+            return root
+    # Fallback: if <vw>/mano/MANO_RIGHT.pkl exists, create <vw>/models/MANO_RIGHT.pkl symlink.
+    src = os.path.join(vw, "mano", "MANO_RIGHT.pkl")
+    if os.path.isfile(src):
+        dst = os.path.join(vw, "models", "MANO_RIGHT.pkl")
+        os.makedirs(os.path.dirname(dst), exist_ok=True)
+        if not os.path.exists(dst):
+            try:
+                os.symlink(os.path.relpath(src, os.path.dirname(dst)), dst)
+            except OSError:
+                shutil.copy2(src, dst)
+        return vw
+    return vw
+
+
+def _vidihand_outputs_current(
+    vidihand_dir: str,
+    left_id: int,
+    right_id: int,
+    mode: str,
+    decode: str,
+    resize: int,
+) -> bool:
+    meta_path = os.path.join(vidihand_dir, "_metadata.json")
+    try:
+        with open(meta_path) as f:
+            meta = json.load(f)
+    except (OSError, json.JSONDecodeError):
+        return False
+    if meta.get("source") != "vidihand2":
+        return False
+    if int(meta.get("left_id", -1)) != int(left_id):
+        return False
+    if int(meta.get("right_id", -1)) != int(right_id):
+        return False
+    if meta.get("mode") != mode or meta.get("decode") != decode:
+        return False
+    if int(meta.get("resize") or 0) != int(resize):
+        return False
+    return any(
+        _has_files(os.path.join(vidihand_dir, str(tid)))
+        for tid in (int(left_id), int(right_id))
+    )
+
+
+def _build_vidihand_hand_prompts(
+    vidihand_dir: str,
+    vidihand_native_dir: str,
+    reference_frame: int,
+    left_id: int,
+    right_id: int,
+    img_w: int,
+    img_h: int,
+) -> tuple[list[Sam2Prompt], list[dict], list[dict]]:
+    """Build SAM 3 hand prompts, hand_tracks metadata, and synthetic detections from ViDiHand2."""
+    pred_path = os.path.join(vidihand_native_dir, "prediction.npz")
+    joints3d = valid_arr = K_arr = None
+    if os.path.isfile(pred_path):
+        pred = np.load(pred_path)
+        joints3d = np.asarray(pred["joints3d"], dtype=np.float64)  # [T, 2, 21, 3]
+        valid_arr = np.asarray(pred["valid"], dtype=bool)          # [T, 2]
+        K_arr = np.asarray(pred["K"], dtype=np.float64)            # [T, 3, 3]
+
+    # Well-spaced interior MANO hand joints (wrist + palm MCPs + proximal knuckles).
+    _POS_JOINT_INDICES = (0, 1, 5, 9, 13, 17, 6, 10)
+    _NEG_JOINT_INDICES = (0, 9)
+
+    margin_x = 0.02 * img_w
+    margin_y = 0.02 * img_h
+
+    def _project_points(
+        pts3d: np.ndarray,
+        K: np.ndarray,
+        *,
+        use_margin: bool = False,
+    ) -> list[tuple[float, float]]:
+        out: list[tuple[float, float]] = []
+        lo_x = margin_x if use_margin else 0.0
+        hi_x = (img_w - margin_x) if use_margin else float(img_w)
+        lo_y = margin_y if use_margin else 0.0
+        hi_y = (img_h - margin_y) if use_margin else float(img_h)
+        for p in pts3d:
+            if not np.isfinite(p).all() or p[2] <= 1e-6:
+                continue
+            u = float(K[0, 0] * p[0] / p[2] + K[0, 2])
+            v = float(K[1, 1] * p[1] / p[2] + K[1, 2])
+            if lo_x <= u < hi_x and lo_y <= v < hi_y:
+                out.append((u, v))
+        return out
+
+    hand_prompts: list[Sam2Prompt] = []
+    hand_meta: list[dict] = []
+    detections: list[dict] = []
+
+    for side, (is_right, tid) in enumerate(((False, int(left_id)), (True, int(right_id)))):
+        track_dir = os.path.join(vidihand_dir, str(tid))
+        json_files = sorted(glob.glob(os.path.join(track_dir, "*.json")))
+        if not json_files:
+            continue
+        frame_map = {int(os.path.splitext(os.path.basename(p))[0]): p for p in json_files}
+
+        # Choose a seed frame where the hand is clearly visible inside the image
+        # (avoiding edge-grazing frames where only a few pixels enter the border).
+        if joints3d is not None and valid_arr is not None and K_arr is not None:
+            vis_counts: dict[int, int] = {}
+            for fidx in frame_map:
+                if fidx < joints3d.shape[0] and valid_arr[fidx, side]:
+                    pts_in = _project_points(
+                        joints3d[fidx, side, list(_POS_JOINT_INDICES)],
+                        K_arr[fidx],
+                        use_margin=True,
+                    )
+                    vis_counts[fidx] = len(pts_in)
+                else:
+                    vis_counts[fidx] = 0
+            min_good = min(6, len(_POS_JOINT_INDICES))
+            good_frames = [f for f, c in vis_counts.items() if c >= min_good]
+            if good_frames:
+                seed_frame = min(good_frames, key=lambda f: abs(f - reference_frame))
+            else:
+                max_vis = max(vis_counts.values())
+                best_frames = [f for f, c in vis_counts.items() if c == max_vis]
+                seed_frame = min(best_frames, key=lambda f: abs(f - reference_frame))
+        elif reference_frame in frame_map:
+            seed_frame = int(reference_frame)
+        else:
+            seed_frame = min(frame_map.keys(), key=lambda f: abs(f - reference_frame))
+
+        with open(frame_map[seed_frame]) as f:
+            rec = json.load(f)
+
+        pos_pts: list[tuple[float, float]] = []
+        neg_pts: list[tuple[float, float]] = []
+        if joints3d is not None and valid_arr is not None and K_arr is not None:
+            if seed_frame < joints3d.shape[0] and valid_arr[seed_frame, side]:
+                pos_pts = _project_points(
+                    joints3d[seed_frame, side, list(_POS_JOINT_INDICES)],
+                    K_arr[seed_frame],
+                )
+                other = 1 - side
+                if valid_arr[seed_frame, other]:
+                    neg_pts = _project_points(
+                        joints3d[seed_frame, other, list(_NEG_JOINT_INDICES)],
+                        K_arr[seed_frame],
+                    )
+
+        if pos_pts:
+            pts = [Point(x=u, y=v) for u, v in pos_pts] + [Point(x=u, y=v) for u, v in neg_pts]
+            labels = [1] * len(pos_pts) + [0] * len(neg_pts)
+            hand_prompts.append(
+                Sam2Prompt(
+                    frame_index=seed_frame,
+                    object_id=tid,
+                    points=pts,
+                    point_labels=labels,
+                )
+            )
+        else:
+            hand_prompts.append(
+                Sam2Prompt(
+                    frame_index=seed_frame,
+                    object_id=tid,
+                    box=BoundingBox.from_dict(rec["bbox"]),
+                )
+            )
+
+        hand_meta.append({
+            "object_id": tid,
+            "role": "hand",
+            "is_right": bool(is_right),
+            "score": 1.0,
+            "seed_frame": int(seed_frame),
+        })
+        detections.append({
+            "bbox": rec["bbox"],
+            "is_right": bool(is_right),
+            "score": 1.0,
+            "frame_idx": int(seed_frame),
+        })
+
+    if not hand_prompts:
+        raise RuntimeError(f"ViDiHand2 produced no valid hand tracks in {vidihand_dir}")
+    return hand_prompts, hand_meta, detections
 
 
 def _load_scale_json(path: str, default: float = 1.0) -> float:
@@ -530,6 +755,8 @@ def run_ego_wilor(
     video_path: str,
     output_dir: str,
     sam2_weights: str,
+    segmentation_backend: str = "sam2",
+    sam3_weights: str = "data/weights/sam3",
     wilor_weights: str = "data/weights/wilor",
     reference_frame: int = 0,
     sam2_bbox_pad: float = 0.0,
@@ -597,6 +824,11 @@ def run_ego_wilor(
     hawor_weights: str = "data/weights/hawor",
     hawor_focal_length: float = -1.0,
     hawor_max_num: int = 1000,
+    vidihand_weights: str = "data/weights/vidihand",
+    vidihand_mano_dir: str | None = None,
+    vidihand_mode: str = "autoregressive",
+    vidihand_decode: str = "clip",
+    vidihand_resize: int = 480,
     run_refinement: bool = False,
     run_refinement_simple: bool = False,
     simple_refinement_epochs: int = 20,
@@ -680,19 +912,23 @@ def run_ego_wilor(
             os.path.dirname(simple_refinement_vgg_weights_path) or ".",
             exist_ok=True,
         )
+    if segmentation_backend not in {"sam2", "sam3"}:
+        raise ValueError(
+            f"segmentation_backend must be 'sam2' or 'sam3', got {segmentation_backend!r}"
+        )
     if sam2_hand_prompt_source not in {"box", "wilor_mask"}:
         raise ValueError(
             "sam2_hand_prompt_source must be 'box' or 'wilor_mask', "
             f"got {sam2_hand_prompt_source!r}"
         )
-    if hand_pose_source not in {"wilor", "hamer", "hawor"}:
+    if hand_pose_source not in {"wilor", "hamer", "hawor", "vidihand"}:
         raise ValueError(
-            f"hand_pose_source must be 'wilor', 'hamer', or 'hawor', got {hand_pose_source!r}"
+            f"hand_pose_source must be 'wilor', 'hamer', 'hawor', or 'vidihand', got {hand_pose_source!r}"
         )
     if hand_pose_source != "wilor" and refine_masks_with_silhouette:
         raise ValueError(
             "--refine_masks_with_silhouette requires --hand_pose_source wilor; "
-            "the HaMeR/HaWoR source modes do not use WiLoR silhouettes downstream."
+            "the HaMeR/HaWoR/ViDiHand source modes do not use WiLoR silhouettes downstream."
         )
     if geocalib_camera_model != "pinhole" and geocalib_weights != "distorted":
         print("  WARNING: GeoCalib distortion camera models are intended to use "
@@ -702,6 +938,8 @@ def run_ego_wilor(
     using_provided_object_mesh = object_mesh_path is not None
     use_hamer_primary = hand_pose_source == "hamer"
     use_hawor_primary = hand_pose_source == "hawor"
+    use_vidihand_primary = hand_pose_source == "vidihand"
+    use_sam3 = segmentation_backend == "sam3"
     run_hamer_outputs = run_hamer_pass or use_hamer_primary
     if hamer_mask_min_pixels is None:
         # Primary HaMeR mode is intended to produce a pose for every non-empty
@@ -776,9 +1014,20 @@ def run_ego_wilor(
     hawor_aligned_overlay     = f"{output_dir}/hawor_aligned_overlay.mp4"
     hawor_aligned_filled_dir  = f"{output_dir}/hawor_aligned_filled"
     hawor_aligned_filled_overlay = f"{output_dir}/hawor_aligned_filled_overlay.mp4"
+    # ViDiHand2 primary hand source. Native prediction.npz is kept separately.
+    vidihand_dir              = f"{output_dir}/vidihand"
+    vidihand_native_dir       = f"{output_dir}/vidihand_native"
+    vidihand_overlay          = f"{output_dir}/vidihand_overlay.mp4"
+    vidihand_aligned_dir      = f"{output_dir}/vidihand_aligned"
+    vidihand_aligned_overlay  = f"{output_dir}/vidihand_aligned_overlay.mp4"
+    vidihand_aligned_filled_dir = f"{output_dir}/vidihand_aligned_filled"
+    vidihand_aligned_filled_overlay = f"{output_dir}/vidihand_aligned_filled_overlay.mp4"
     ref_rgb            = f"{frames_dir}/{reference_frame:06d}.png"
     ref_depth          = f"{depth_dir}/{reference_frame:06d}.png"
     mano_assets_root   = os.path.join(wilor_weights, "pretrained_models")
+    vidihand_mano_assets_root = _resolve_vidihand_mano_assets_root(
+        vidihand_weights, vidihand_mano_dir
+    )
 
     print(f"\n{'='*60}")
     print(f"  video           : {os.path.basename(video_path)}")
@@ -788,6 +1037,7 @@ def run_ego_wilor(
     print(f"  run_geocalib    : {run_geocalib_eff}")
     print(f"  gravity_align   : {gravity_align} ({gravity_align_target})")
     print(f"  object_prompt   : {object_prompt}")
+    print(f"  segmentation    : {segmentation_backend}")
     print(f"  sam2_hand_prompt_source: {sam2_hand_prompt_source}")
     print(f"  hand_pose_source: {hand_pose_source}")
     if object_mesh_path is not None:
@@ -877,148 +1127,208 @@ def run_ego_wilor(
                 dev                   = dev,
             )
 
-    # 3. WiLoR over all frames -----------------------------------------------
-    if not _step("WiLoR per-frame detection + MANO",
-                 _has_files(wilor_raw_dir) and
-                 os.path.exists(os.path.join(wilor_raw_dir, f"{reference_frame:06d}.json"))):
-        run_wilor_video(
-            video_path  = video_path,
-            output_dir  = wilor_raw_dir,
-            weights_dir = wilor_weights,
-            dev         = dev,
+    # 3. Hand detection / tracking -------------------------------------------
+    # In ViDiHand2 mode, run whole-video ViDiHand2 directly (no WiLoR needed)
+    # and derive SAM 3 hand-tracking prompts from its predicted 3D joints.
+    vidihand_ran = False
+    vidihand_left_id = 2 if object_prompt is not None else 1
+    vidihand_right_id = vidihand_left_id + 1
+    detections: list[dict] = []
+    if use_vidihand_primary:
+        vidihand_done = _vidihand_outputs_current(
+            vidihand_dir,
+            vidihand_left_id,
+            vidihand_right_id,
+            vidihand_mode,
+            vidihand_decode,
+            vidihand_resize,
         )
-
-    # Slice out the ref-frame detections for SAM2 seeding + overlay legend.
-    ref_wilor = os.path.join(wilor_raw_dir, f"{reference_frame:06d}.json")
-    if not os.path.exists(ref_wilor):
-        raise RuntimeError(
-            f"WiLoR produced no detection file for reference_frame={reference_frame} "
-            f"({ref_wilor} missing). Try a different --reference_frame."
-        )
-    with open(ref_wilor) as f:
-        detections = json.load(f)
-    if not detections:
-        raise RuntimeError(
-            f"WiLoR found no hands in reference frame {reference_frame}. "
-            f"Try a different --reference_frame."
-        )
-    # Cache the ref-frame slice next to other prompt artifacts so it can be
-    # re-loaded by hand by anyone debugging.
-    with open(hand_detections, "w") as f:
-        json.dump(detections, f, indent=2)
-
-    if sam2_bbox_pad > 0.0:
-        ref_w, ref_h = Image.open(ref_rgb).size
-        for det in detections:
-            det["bbox"] = _pad_bbox(
-                det["bbox"],
-                sam2_bbox_pad,
-                ref_w,
-                ref_h,
-                square=sam2_square_wilor_bboxes,
+        if not _step("ViDiHand2 whole-video hand tracking", vidihand_done):
+            video_fps = _probe_video_fps(video_path)
+            run_vidihand(
+                frames_dir=frames_dir,
+                intrinsics_path=intrinsics_stable,
+                hand_tracks_dir=vidihand_dir,
+                weights=vidihand_weights,
+                native_dir=vidihand_native_dir,
+                mano_dir=vidihand_mano_dir,
+                intrinsics_dir=intrinsics_dir,
+                fps=video_fps,
+                left_id=vidihand_left_id,
+                right_id=vidihand_right_id,
+                mode=vidihand_mode,
+                decode=vidihand_decode,
+                resize=vidihand_resize,
+                dev=dev,
             )
+            vidihand_ran = True
+    else:
+        if not _step("WiLoR per-frame detection + MANO",
+                     _has_files(wilor_raw_dir) and
+                     os.path.exists(os.path.join(wilor_raw_dir, f"{reference_frame:06d}.json"))):
+            run_wilor_video(
+                video_path  = video_path,
+                output_dir  = wilor_raw_dir,
+                weights_dir = wilor_weights,
+                dev         = dev,
+            )
+
+        # Slice out the ref-frame detections for SAM seeding + overlay legend.
+        ref_wilor = os.path.join(wilor_raw_dir, f"{reference_frame:06d}.json")
+        if not os.path.exists(ref_wilor):
+            raise RuntimeError(
+                f"WiLoR produced no detection file for reference_frame={reference_frame} "
+                f"({ref_wilor} missing). Try a different --reference_frame."
+            )
+        with open(ref_wilor) as f:
+            detections = json.load(f)
+        if not detections:
+            raise RuntimeError(
+                f"WiLoR found no hands in reference frame {reference_frame}. "
+                f"Try a different --reference_frame."
+            )
+        # Cache the ref-frame slice next to other prompt artifacts so it can be
+        # re-loaded by hand by anyone debugging.
+        with open(hand_detections, "w") as f:
+            json.dump(detections, f, indent=2)
+
+        if sam2_bbox_pad > 0.0:
+            ref_w, ref_h = Image.open(ref_rgb).size
+            for det in detections:
+                det["bbox"] = _pad_bbox(
+                    det["bbox"],
+                    sam2_bbox_pad,
+                    ref_w,
+                    ref_h,
+                    square=sam2_square_wilor_bboxes,
+                )
 
     # 4. Object detection (optional) -----------------------------------------
     object_track_id: int | None = None
     object_box = None
     obj_dets: list[dict] = []
     if object_prompt is not None:
-        if not _step("Grounding DINO (ref frame)", os.path.exists(dino_detections)):
-            run_image_to_object_bboxes(
-                image_path  = ref_rgb,
-                output_path = dino_detections,
-                prompt      = object_prompt,
-                model_dir   = grounding_dino_weights,
-                dev         = False,
-            )
-        with open(dino_detections) as f:
-            obj_dets = json.load(f)
-        if not obj_dets:
-            raise RuntimeError(
-                f"Grounding DINO found nothing for prompt {object_prompt!r}. "
-                f"Try a different prompt or --reference_frame."
-            )
-        object_box = BoundingBox.from_dict(obj_dets[0]["box"])
         object_track_id = 1
+        if use_sam3:
+            print(f"  [skip] Grounding DINO (using SAM 3 native text prompt: {object_prompt!r})")
+        else:
+            if not _step("Grounding DINO (ref frame)", os.path.exists(dino_detections)):
+                run_image_to_object_bboxes(
+                    image_path  = ref_rgb,
+                    output_path = dino_detections,
+                    prompt      = object_prompt,
+                    model_dir   = grounding_dino_weights,
+                    dev         = False,
+                )
+            with open(dino_detections) as f:
+                obj_dets = json.load(f)
+            if not obj_dets:
+                raise RuntimeError(
+                    f"Grounding DINO found nothing for prompt {object_prompt!r}. "
+                    f"Try a different prompt or --reference_frame."
+                )
+            object_box = BoundingBox.from_dict(obj_dets[0]["box"])
 
-    # 5. Build SAM2 prompts --------------------------------------------------
-    # Object prompts remain bbox-driven. Hand prompts can either use the
-    # WiLoR bbox (legacy/default) or a rendered WiLoR MANO silhouette mask
-    # on the reference frame. SAM2 consumes the mask as its conditioning
-    # prompt and then propagates it through the video.
+    # 5. Build SAM2 / SAM3 prompts -------------------------------------------
     rebuilt_sam2_prompts = False
     hand_id_offset = 1 if object_track_id is None else 2
-    if not _sam2_prompt_artifacts_match(
+    expected_hand_prompt_source = (
+        "vidihand_points" if use_vidihand_primary else sam2_hand_prompt_source
+    )
+    if vidihand_ran or not _sam2_prompt_artifacts_match(
         sam2_prompts,
         hand_tracks,
-        sam2_hand_prompt_source,
+        expected_hand_prompt_source,
     ):
         prompts: list[Sam2Prompt] = []
         hand_meta: list[dict] = []
         if object_track_id is not None:
-            prompts.append(Sam2Prompt(
-                frame_index=reference_frame,
-                object_id=object_track_id,
-                box=object_box,
-            ))
-
-        if sam2_hand_prompt_source == "wilor_mask":
-            expected_masks = [
-                os.path.join(
-                    sam2_hand_prompt_masks_dir,
-                    str(i + hand_id_offset),
-                    f"{reference_frame:06d}.png",
-                )
-                for i in range(len(detections))
-            ]
-            if not _step("Render WiLoR hand-mask prompts",
-                         all(os.path.exists(p) for p in expected_masks)):
-                run_render_wilor_prompt_masks(
-                    wilor_json       = ref_wilor,
-                    image_path       = ref_rgb,
-                    output_dir       = sam2_hand_prompt_masks_dir,
-                    mano_assets_root = mano_assets_root,
-                    frame_index      = reference_frame,
-                    first_object_id  = hand_id_offset,
-                    dev              = dev,
-                )
-
-        for i, det in enumerate(detections):
-            oid = i + hand_id_offset
-            prompt_kwargs = {
-                "frame_index": reference_frame,
-                "object_id": oid,
-            }
-            track_record = {
-                "object_id": oid,
-                "role":      "hand",
-                "is_right":  bool(det["is_right"]),
-                "score":     float(det["score"]),
-            }
-            if sam2_hand_prompt_source == "wilor_mask":
-                mask_path = os.path.join(
-                    sam2_hand_prompt_masks_dir,
-                    str(oid),
-                    f"{reference_frame:06d}.png",
-                )
-                if not os.path.exists(mask_path):
-                    raise RuntimeError(f"Missing rendered WiLoR prompt mask: {mask_path}")
-                rel_mask_path = os.path.relpath(
-                    mask_path,
-                    os.path.dirname(os.path.abspath(sam2_prompts)),
-                )
-                prompt_kwargs["mask_path"] = rel_mask_path
-                track_record["sam2_prompt_mask_path"] = rel_mask_path
+            if use_sam3:
+                prompts.append(Sam2Prompt(
+                    frame_index=reference_frame,
+                    object_id=object_track_id,
+                    text=object_prompt,
+                ))
             else:
-                prompt_kwargs["box"] = BoundingBox.from_dict(det["bbox"])
-            prompts.append(Sam2Prompt(**prompt_kwargs))
-            hand_meta.append(track_record)
+                prompts.append(Sam2Prompt(
+                    frame_index=reference_frame,
+                    object_id=object_track_id,
+                    box=object_box,
+                ))
+
+        if use_vidihand_primary:
+            ref_w, ref_h = Image.open(ref_rgb).size
+            hand_prompts, hand_meta, detections = _build_vidihand_hand_prompts(
+                vidihand_dir=vidihand_dir,
+                vidihand_native_dir=vidihand_native_dir,
+                reference_frame=reference_frame,
+                left_id=vidihand_left_id,
+                right_id=vidihand_right_id,
+                img_w=ref_w,
+                img_h=ref_h,
+            )
+            prompts.extend(hand_prompts)
+            with open(hand_detections, "w") as f:
+                json.dump(detections, f, indent=2)
+        else:
+            if sam2_hand_prompt_source == "wilor_mask":
+                expected_masks = [
+                    os.path.join(
+                        sam2_hand_prompt_masks_dir,
+                        str(i + hand_id_offset),
+                        f"{reference_frame:06d}.png",
+                    )
+                    for i in range(len(detections))
+                ]
+                if not _step("Render WiLoR hand-mask prompts",
+                             all(os.path.exists(p) for p in expected_masks)):
+                    run_render_wilor_prompt_masks(
+                        wilor_json       = ref_wilor,
+                        image_path       = ref_rgb,
+                        output_dir       = sam2_hand_prompt_masks_dir,
+                        mano_assets_root = mano_assets_root,
+                        frame_index      = reference_frame,
+                        first_object_id  = hand_id_offset,
+                        dev              = dev,
+                    )
+
+            for i, det in enumerate(detections):
+                oid = i + hand_id_offset
+                prompt_kwargs = {
+                    "frame_index": reference_frame,
+                    "object_id": oid,
+                }
+                track_record = {
+                    "object_id": oid,
+                    "role":      "hand",
+                    "is_right":  bool(det["is_right"]),
+                    "score":     float(det["score"]),
+                }
+                if sam2_hand_prompt_source == "wilor_mask":
+                    mask_path = os.path.join(
+                        sam2_hand_prompt_masks_dir,
+                        str(oid),
+                        f"{reference_frame:06d}.png",
+                    )
+                    if not os.path.exists(mask_path):
+                        raise RuntimeError(f"Missing rendered WiLoR prompt mask: {mask_path}")
+                    rel_mask_path = os.path.relpath(
+                        mask_path,
+                        os.path.dirname(os.path.abspath(sam2_prompts)),
+                    )
+                    prompt_kwargs["mask_path"] = rel_mask_path
+                    track_record["sam2_prompt_mask_path"] = rel_mask_path
+                else:
+                    prompt_kwargs["box"] = BoundingBox.from_dict(det["bbox"])
+                prompts.append(Sam2Prompt(**prompt_kwargs))
+                hand_meta.append(track_record)
 
         Sam2Prompts(prompts=prompts).save(sam2_prompts)
         with open(hand_tracks, "w") as f:
             json.dump({
                 "reference_frame": reference_frame,
-                "sam2_hand_prompt_source": sam2_hand_prompt_source,
+                "segmentation_backend": segmentation_backend,
+                "sam2_hand_prompt_source": expected_hand_prompt_source,
                 "tracks":          hand_meta,
             }, f, indent=2)
         rebuilt_sam2_prompts = True
@@ -1030,24 +1340,38 @@ def run_ego_wilor(
                     "reference_frame": reference_frame,
                     "object_id":       object_track_id,
                     "prompt":          object_prompt,
-                    "label":           obj_dets[0].get("label"),
-                    "confidence":      float(obj_dets[0].get("confidence", 0.0)),
+                    "source":          "sam3_text" if use_sam3 else "grounding_dino",
+                    "label":           obj_dets[0].get("label") if obj_dets else object_prompt,
+                    "confidence":      float(obj_dets[0].get("confidence", 1.0)) if obj_dets else 1.0,
                 }, f, indent=2)
             print(f"  Wrote object track metadata → {object_track}")
+    elif use_vidihand_primary and os.path.exists(hand_detections):
+        with open(hand_detections) as f:
+            detections = json.load(f)
 
-    # 6. SAM2 propagation ----------------------------------------------------
-    sam2_done = (not rebuilt_sam2_prompts) and any(
+    # 6. SAM2 / SAM3 propagation ---------------------------------------------
+    sam_done = (not rebuilt_sam2_prompts) and any(
         _has_files(os.path.join(masks_dir, d))
         for d in (os.listdir(masks_dir) if os.path.isdir(masks_dir) else [])
     )
-    if not _step("SAM2 mask propagation", sam2_done):
-        run_video_to_masks(
-            video_path  = video_path,
-            prompts_path= sam2_prompts,
-            masks_dir   = masks_dir,
-            weights_dir = sam2_weights,
-            dev         = dev,
-        )
+    if use_sam3:
+        if not _step("SAM3 mask propagation", sam_done):
+            run_sam3_video_to_masks(
+                video_path  = video_path,
+                prompts_path= sam2_prompts,
+                masks_dir   = masks_dir,
+                weights_dir = sam3_weights,
+                dev         = dev,
+            )
+    else:
+        if not _step("SAM2 mask propagation", sam_done):
+            run_video_to_masks(
+                video_path  = video_path,
+                prompts_path= sam2_prompts,
+                masks_dir   = masks_dir,
+                weights_dir = sam2_weights,
+                dev         = dev,
+            )
 
     # 7. Verification renders ------------------------------------------------
     with open(hand_tracks) as f:
@@ -1057,10 +1381,13 @@ def run_ego_wilor(
         _render_prompts_overlay(ref_rgb, track_meta, detections, prompts_overlay)
 
     if not _step("Render masks overlay video", os.path.exists(masks_overlay)):
+        overlay_tracks = list(track_meta)
+        if object_track_id is not None:
+            overlay_tracks = [{"object_id": object_track_id, "role": "object", "is_right": False}] + overlay_tracks
         _render_masks_overlay(
             frames_dir=frames_dir,
             masks_dir=masks_dir,
-            tracks=track_meta,
+            tracks=overlay_tracks,
             output_path=masks_overlay,
         )
 
@@ -1546,11 +1873,101 @@ def run_ego_wilor(
                 dev                = dev,
             )
 
+    # 14v. ViDiHand2 post-processing (align to MoGe depth, interpolate, render).
+    if use_vidihand_primary:
+        vidihand_meta_path = os.path.join(vidihand_dir, "_metadata.json")
+        vidihand_dependent_outputs = (
+            vidihand_overlay,
+            vidihand_aligned_dir,
+            vidihand_aligned_overlay,
+            vidihand_aligned_filled_dir,
+            vidihand_aligned_filled_overlay,
+        )
+        if vidihand_ran or any(
+            _path_older_than(stale_path, vidihand_meta_path)
+            for stale_path in vidihand_dependent_outputs
+        ):
+            for stale_path in vidihand_dependent_outputs:
+                _remove_generated_path(stale_path)
+
+        if not _step("Render ViDiHand2 mesh overlay", os.path.exists(vidihand_overlay)):
+            run_hamer_render(
+                frames_dir       = frames_dir,
+                hamer_dir        = vidihand_dir,
+                mano_assets_root = vidihand_mano_assets_root,
+                output_path      = vidihand_overlay,
+                dev              = dev,
+            )
+
+        vidihand_aligned_done = any(
+            _has_files(os.path.join(vidihand_aligned_dir, d))
+            for d in (os.listdir(vidihand_aligned_dir)
+                      if os.path.isdir(vidihand_aligned_dir) else [])
+        )
+        if not _step("Align ViDiHand2 hands to depth", vidihand_aligned_done):
+            run_align_hands(
+                hamer_dir         = vidihand_dir,
+                depth_dir         = depth_dir,
+                intrinsics_path   = intrinsics_stable,
+                mano_assets_root  = vidihand_mano_assets_root,
+                output_dir        = vidihand_aligned_dir,
+                hand_masks_dir    = hand_masks_dir,
+                object_masks_dir  = object_masks_dir,
+                mask_min_pixels   = mask_min_pixels,
+                dev               = dev,
+            )
+
+        if not _step("Render aligned ViDiHand2 overlay", os.path.exists(vidihand_aligned_overlay)):
+            run_render_hands_aligned_video(
+                frames_dir         = frames_dir,
+                aligned_dir        = vidihand_aligned_dir,
+                mano_assets_root   = vidihand_mano_assets_root,
+                output_path        = vidihand_aligned_overlay,
+                object_mesh_path   = object_mesh_arg,
+                object_poses_dir   = object_poses_arg,
+                dev                = dev,
+            )
+
+        vidihand_filled_done = any(
+            _has_files(os.path.join(vidihand_aligned_filled_dir, d))
+            for d in (os.listdir(vidihand_aligned_filled_dir)
+                      if os.path.isdir(vidihand_aligned_filled_dir) else [])
+        )
+        if not _step("Interpolate ViDiHand2 aligned frames", vidihand_filled_done):
+            run_tracks_interpolate(
+                aligned_dir    = vidihand_aligned_dir,
+                masks_dir      = hand_masks_dir,
+                output_dir     = vidihand_aligned_filled_dir,
+                betas          = interp_betas,
+                max_gap_frames = interp_max_gap_frames,
+                dev            = dev,
+            )
+        _reconcile_hand_tracks_from_handedness(
+            hand_tracks,
+            f"{vidihand_aligned_filled_dir}/handedness.json",
+        )
+
+        if not _step("Render filled aligned ViDiHand2 overlay",
+                     os.path.exists(vidihand_aligned_filled_overlay)):
+            run_render_hands_aligned_video(
+                frames_dir         = frames_dir,
+                aligned_dir        = vidihand_aligned_filled_dir,
+                mano_assets_root   = vidihand_mano_assets_root,
+                output_path        = vidihand_aligned_filled_overlay,
+                object_mesh_path   = object_mesh_arg,
+                object_poses_dir   = object_poses_arg,
+                dev                = dev,
+            )
+
     # 15. Optional joint hand+object refinement via Gaussian splatting -----
     # Mirrors run_hand_masks.py's refinement block. The selected primary hand
     # source supplies aligned+filled records, with one pose per visible mask
     # frame after interpolation.
-    if use_hawor_primary:
+    if use_vidihand_primary:
+        refine_source = "vidihand"
+        refine_hand_pose_dir = vidihand_aligned_filled_dir
+        refine_mano_assets = vidihand_mano_assets_root
+    elif use_hawor_primary:
         refine_source = "hawor"
         refine_hand_pose_dir = hawor_aligned_filled_dir
         refine_mano_assets = hamer_mano_assets_root
@@ -2018,7 +2435,13 @@ def run_ego_wilor(
         ])
 
         primary_hand_roots = []
-        if use_hawor_primary:
+        if use_vidihand_primary:
+            primary_hand_roots.extend([
+                vidihand_aligned_filled_dir,
+                vidihand_aligned_dir,
+                vidihand_dir,
+            ])
+        elif use_hawor_primary:
             primary_hand_roots.extend([
                 hawor_aligned_filled_dir,
                 hawor_aligned_dir,
@@ -2191,6 +2614,9 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--video_path",    required=True)
     p.add_argument("--output_dir",    required=True)
     p.add_argument("--sam2_weights",  default="data/weights/sam2")
+    p.add_argument("--segmentation_backend", default="sam2", choices=("sam2", "sam3"),
+                   help="Video segmentation model: 'sam3' (native text + point/mask/box) or 'sam2'.")
+    p.add_argument("--sam3_weights",  default="data/weights/sam3")
     p.add_argument("--wilor_weights", default="data/weights/wilor")
     p.add_argument("--reference_frame", type=int, default=0)
     p.add_argument("--sam2_bbox_pad", type=float, default=0.2,
@@ -2348,12 +2774,16 @@ def parse_args() -> argparse.Namespace:
                    help="Pixel radius of the dilation kernel applied to the "
                         "rendered MANO silhouette before intersecting with the "
                         "SAM2 mask (only used with --refine_masks_with_silhouette).")
-    p.add_argument("--hand_pose_source", default="wilor", choices=("wilor", "hamer", "hawor"),
-                   help="Primary hand pose source after SAM2 propagation. "
-                        "'wilor' keeps the original WiLoR detection-to-mask "
-                        "matching path; 'hamer' uses WiLoR only to seed SAM2, "
-                        "then runs HaMeR from each SAM2 mask bbox; 'hawor' "
-                        "runs HaWoR from the video and exports canonical hand tracks.")
+    p.add_argument("--hand_pose_source", default="wilor", choices=("wilor", "hamer", "hawor", "vidihand"),
+                   help="Primary hand pose source. 'vidihand' runs whole-video ViDiHand2 directly "
+                        "(no WiLoR/HaMeR); 'wilor'/'hamer'/'hawor' keep the legacy paths.")
+    p.add_argument("--vidihand_weights", default="data/weights/vidihand",
+                   help="ViDiHand2 weights dir (used with --hand_pose_source vidihand).")
+    p.add_argument("--vidihand_mano_dir", default=None,
+                   help="Optional explicit MANO directory for ViDiHand2.")
+    p.add_argument("--vidihand_mode", default="autoregressive", choices=("autoregressive", "independent"))
+    p.add_argument("--vidihand_decode", default="clip", choices=("clip", "per_window"))
+    p.add_argument("--vidihand_resize", type=int, default=480)
     p.add_argument("--run_hamer_pass", action="store_true",
                    help="Also run HaMeR from the SAM2 hand masks and write "
                         "hamer*/ outputs. With --hand_pose_source hamer this "
@@ -2513,6 +2943,8 @@ def run_from_args(args: argparse.Namespace) -> None:
         video_path              = args.video_path,
         output_dir              = args.output_dir,
         sam2_weights            = args.sam2_weights,
+        segmentation_backend    = args.segmentation_backend,
+        sam3_weights            = args.sam3_weights,
         wilor_weights           = args.wilor_weights,
         reference_frame         = args.reference_frame,
         sam2_bbox_pad           = args.sam2_bbox_pad,
@@ -2567,6 +2999,11 @@ def run_from_args(args: argparse.Namespace) -> None:
         hawor_weights                     = args.hawor_weights,
         hawor_focal_length                = args.hawor_focal_length,
         hawor_max_num                     = args.hawor_max_num,
+        vidihand_weights                  = args.vidihand_weights,
+        vidihand_mano_dir                 = args.vidihand_mano_dir,
+        vidihand_mode                     = args.vidihand_mode,
+        vidihand_decode                   = args.vidihand_decode,
+        vidihand_resize                   = args.vidihand_resize,
         run_refinement                    = args.run_refinement,
         run_refinement_simple             = args.run_refinement_simple,
         simple_refinement_epochs          = args.simple_refinement_epochs,

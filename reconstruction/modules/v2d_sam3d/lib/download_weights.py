@@ -40,7 +40,22 @@ def _ensure_hf_token() -> None:
     os.environ["HF_TOKEN"] = token
 
 
-def download_weights(output_dir: str):
+def _download_sam3d_hf(hf_download_dir: str) -> None:
+    _ensure_hf_token()
+    print(f"Downloading SAM 3D checkpoints from Hugging Face to {hf_download_dir}...")
+    from huggingface_hub import snapshot_download
+
+    snapshot_download(repo_id="facebook/sam-3d-objects", local_dir=hf_download_dir)
+
+
+def _download_sam3d_modelscope(hf_download_dir: str) -> None:
+    print(f"Downloading SAM 3D checkpoints from ModelScope to {hf_download_dir}...")
+    from modelscope.hub.snapshot_download import snapshot_download
+
+    snapshot_download("facebook/sam-3d-objects", local_dir=hf_download_dir)
+
+
+def download_weights(output_dir: str, source: str = "auto"):
     hf_download_dir = os.path.join(output_dir, "hf-download")
     hf_home_dir = os.path.join(output_dir, "hf_home")
     torch_ckpt_dir = os.path.join(output_dir, "torch_home", "hub", "checkpoints")
@@ -49,24 +64,27 @@ def download_weights(output_dir: str):
     os.makedirs(hf_home_dir, exist_ok=True)
     os.makedirs(torch_ckpt_dir, exist_ok=True)
 
-    _ensure_hf_token()
+    eff_source = os.environ.get("V2D_WEIGHT_SOURCE", source).strip().lower()
+    if eff_source == "modelscope":
+        _download_sam3d_modelscope(hf_download_dir)
+    elif eff_source == "huggingface":
+        _download_sam3d_hf(hf_download_dir)
+    else:
+        try:
+            _download_sam3d_hf(hf_download_dir)
+        except Exception as exc:
+            print(f"HF download failed ({exc}); falling back to ModelScope mirror...")
+            _download_sam3d_modelscope(hf_download_dir)
 
-    print(f"Downloading SAM 3D checkpoints to {hf_download_dir}...")
-    subprocess.run([
-        "hf", "download", "facebook/sam-3d-objects",
-        "--local-dir", hf_download_dir,
-    ], check=True)
+    print("Downloading MoGE v1 checkpoint (required for SAM3D)...")
+    os.environ["HF_HOME"] = hf_home_dir
+    from huggingface_hub import snapshot_download as hf_snapshot_download
 
-    print(f"Downloading MoGE v1 checkpoint (required for SAM3D)...")
-    env = os.environ.copy()
-    env["HF_HOME"] = hf_home_dir
-    subprocess.run([
-        "hf", "download", "Ruicheng/moge-vitl",
-    ], check=True, env=env)
+    hf_snapshot_download(repo_id="Ruicheng/moge-vitl")
 
     for filename, url in DINOV2_URLS.items():
         dest = os.path.join(torch_ckpt_dir, filename)
-        if os.path.exists(dest):
+        if os.path.exists(dest) and os.path.getsize(dest) > 0:
             print(f"DINOv2 {filename} already exists, skipping.")
             continue
         print(f"Downloading DINOv2 {filename}...")
@@ -78,5 +96,11 @@ def download_weights(output_dir: str):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description="Download all SAM3D weights")
     parser.add_argument("--output_dir", type=str, required=True, help="Output directory for all weights")
+    parser.add_argument(
+        "--source",
+        choices=("auto", "huggingface", "modelscope"),
+        default="auto",
+        help="Download source for facebook/sam-3d-objects (or set V2D_WEIGHT_SOURCE).",
+    )
     args = parser.parse_args()
-    download_weights(args.output_dir)
+    download_weights(args.output_dir, source=args.source)

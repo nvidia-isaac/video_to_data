@@ -17,7 +17,7 @@ MODE="all"
 # FoundationPose model-license acceptance must always be explicit.
 ACCEPT_NVIDIA_MODEL_EULA=false
 usage() {
-  echo "Usage: $0 [--mode all|dynhamr_prompt|hamer_prompt|hamer_mesh|hawor_prompt|hawor_mesh] [--accept-nvidia-model-eula]" >&2
+  echo "Usage: $0 [--mode all|dynhamr_prompt|hamer_prompt|hamer_mesh|hawor_prompt|hawor_mesh|vidihand_sam3] [--accept-nvidia-model-eula]" >&2
 }
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -45,7 +45,7 @@ while [[ $# -gt 0 ]]; do
 done
 
 case "$MODE" in
-  all|dynhamr_prompt|hamer_prompt|hamer_mesh|hawor_prompt|hawor_mesh) ;;
+  all|dynhamr_prompt|hamer_prompt|hamer_mesh|hawor_prompt|hawor_mesh|vidihand_sam3) ;;
   *)
     echo "Unknown mode: $MODE" >&2
     usage
@@ -53,15 +53,27 @@ case "$MODE" in
     ;;
 esac
 
-run_common() {
+run_common_core() {
   local -a foundation_pose_args=(--output_dir data/weights/foundation_pose)
   "$PYTHON_BIN" -m v2d.moge.docker.run_download_weights --output_dir data/weights/moge
-  "$PYTHON_BIN" -m v2d.sam2.docker.run_download_weights --output_dir data/weights/sam2
   if [[ "$ACCEPT_NVIDIA_MODEL_EULA" == true ]]; then
     foundation_pose_args+=(--accept_nvidia_model_eula)
   fi
   "$PYTHON_BIN" -m v2d.foundation_pose.docker.run_download_weights "${foundation_pose_args[@]}"
   "$PYTHON_BIN" -m v2d.anycalib.docker.run_download_weights --output_dir data/weights/anycalib
+}
+
+run_common() {
+  run_common_core
+  "$PYTHON_BIN" -m v2d.sam2.docker.run_download_weights --output_dir data/weights/sam2
+}
+
+run_sam3() {
+  "$PYTHON_BIN" -m v2d.sam3.docker.run_download_weights --output_dir data/weights/sam3
+}
+
+run_vidihand() {
+  "$PYTHON_BIN" -m v2d.vidihand.docker.run_download_weights --weights_dir data/weights/vidihand
 }
 
 run_prompt_object() {
@@ -84,6 +96,13 @@ run_optional_new() {
   "$PYTHON_BIN" -m v2d.gsplat_refinement.docker.run_download_weights --weights_path data/weights/gsplat_refinement
 }
 
+if [[ "$MODE" == "vidihand_sam3" ]]; then
+  run_common_core
+  run_sam3
+  "$PYTHON_BIN" -m v2d.sam3d.docker.run_download_weights --output_dir data/weights/sam3d
+  run_vidihand
+  run_optional_new
+else
 run_common
 case "$MODE" in
   all)
@@ -121,6 +140,7 @@ case "$MODE" in
     run_optional_new
     ;;
 esac
+fi
 
 cat <<'EOF'
 

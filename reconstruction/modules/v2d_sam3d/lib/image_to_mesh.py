@@ -28,6 +28,7 @@ _pipeline = None
 # ---------------------------------------------------------------------------
 try:
     import sam3d_objects.model.backbone.tdfy_dit.utils.render_utils as _render_utils_mod
+    import sam3d_objects.model.backbone.tdfy_dit.renderers.gaussian_render as _gaussian_render_mod
     from sam3d_objects.model.backbone.tdfy_dit.representations import Gaussian as _Gaussian
 
     _orig_render_frames = _render_utils_mod.render_frames
@@ -38,6 +39,21 @@ try:
         return _orig_render_frames(sample, extrinsics, intrinsics, options=options, **kwargs)
 
     _render_utils_mod.render_frames = _render_frames_gsplat
+
+    # gsplat 1.4 requires backgrounds to have shape (C, D), whereas sam3d_objects
+    # passes a 1D (3,) bg_color tensor.
+    if hasattr(_gaussian_render_mod, "rasterization") and _gaussian_render_mod.rasterization is not None:
+        _orig_rasterization = _gaussian_render_mod.rasterization
+
+        def _compat_rasterization(*args, **kwargs):
+            bg = kwargs.get("backgrounds")
+            viewmats = kwargs.get("viewmats")
+            if isinstance(bg, torch.Tensor) and bg.ndim == 1:
+                c = viewmats.shape[0] if isinstance(viewmats, torch.Tensor) and viewmats.ndim >= 3 else 1
+                kwargs["backgrounds"] = bg.unsqueeze(0).expand(c, -1).contiguous()
+            return _orig_rasterization(*args, **kwargs)
+
+        _gaussian_render_mod.rasterization = _compat_rasterization
 except Exception as _e:
     print(f"Warning: could not patch render_frames backend: {_e}")
 
@@ -80,17 +96,25 @@ def _get_pipeline(weights_dir: str):
         moge_model_path = None
 
         moge_cache_paths = [
+            os.path.join(hf_home, "hub", "models--microsoft--moge-vitl", "snapshots"),
+            os.path.join(weights_dir, "hf_home", "hub", "models--microsoft--moge-vitl", "snapshots"),
             os.path.join(hf_home, "hub", "models--Ruicheng--moge-vitl", "snapshots"),
             os.path.join(weights_dir, "hf_home", "hub", "models--Ruicheng--moge-vitl", "snapshots"),
         ]
 
-        for cache_path in moge_cache_paths:
-            if os.path.exists(cache_path):
-                snapshots = [d for d in os.listdir(cache_path) if os.path.isdir(os.path.join(cache_path, d))]
-                if snapshots:
-                    moge_model_path = os.path.join(cache_path, snapshots[0], "model.pt")
-                    if os.path.exists(moge_model_path):
-                        break
+        direct_moge = os.path.join(weights_dir, "moge_vitl", "model.pt")
+        if os.path.exists(direct_moge):
+            moge_model_path = direct_moge
+
+        if not moge_model_path:
+            for cache_path in moge_cache_paths:
+                if os.path.exists(cache_path):
+                    snapshots = [d for d in os.listdir(cache_path) if os.path.isdir(os.path.join(cache_path, d))]
+                    if snapshots:
+                        candidate = os.path.join(cache_path, snapshots[0], "model.pt")
+                        if os.path.exists(candidate):
+                            moge_model_path = candidate
+                            break
 
         if moge_model_path and os.path.exists(moge_model_path):
             if hasattr(config, 'depth_model') and hasattr(config.depth_model, 'model'):

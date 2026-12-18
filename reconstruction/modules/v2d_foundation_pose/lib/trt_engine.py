@@ -145,6 +145,43 @@ def _shape_arg(spec: ModelSpec, batch: int) -> str:
     return ",".join(f"{name}:{shape}" for name in spec.input_names)
 
 
+def _build_engine_python_trt(onnx_path: Path, spec: ModelSpec, output_path: Path) -> None:
+    """Build an FP32 TensorRT engine using the Python tensorrt API (no trtexec binary required)."""
+    import tensorrt as trt
+
+    logger = trt.Logger(trt.Logger.WARNING)
+    builder = trt.Builder(logger)
+    flags = (
+        1 << int(trt.NetworkDefinitionCreationFlag.EXPLICIT_BATCH)
+        if hasattr(trt.NetworkDefinitionCreationFlag, "EXPLICIT_BATCH")
+        else 0
+    )
+    network = builder.create_network(flags)
+    parser = trt.OnnxParser(network, logger)
+    if not parser.parse_from_file(str(onnx_path)):
+        errors = [str(parser.get_error(i)) for i in range(parser.num_errors)]
+        raise RuntimeError(f"Failed to parse ONNX {onnx_path}: {'; '.join(errors)}")
+
+    config = builder.create_builder_config()
+    if hasattr(trt.BuilderFlag, "TF32"):
+        config.clear_flag(trt.BuilderFlag.TF32)
+
+    profile = builder.create_optimization_profile()
+    for name in spec.input_names:
+        profile.set_shape(
+            name,
+            (spec.min_batch, 6, 160, 160),
+            (spec.opt_batch, 6, 160, 160),
+            (spec.max_batch, 6, 160, 160),
+        )
+    config.add_optimization_profile(profile)
+
+    serialized = builder.build_serialized_network(network, config)
+    if serialized is None:
+        raise RuntimeError(f"TensorRT Python builder failed to serialize engine for {onnx_path}")
+    output_path.write_bytes(bytes(serialized))
+
+
 def build_engine(model_dir: str | os.PathLike[str], spec: ModelSpec, *,
                  output_dir: str | os.PathLike[str] | None = None,
                  force: bool = False, trtexec_path: str = TRTEXEC_PATH) -> Path:
@@ -175,11 +212,6 @@ def build_engine(model_dir: str | os.PathLike[str], spec: ModelSpec, *,
         fcntl.flock(lock_stream, fcntl.LOCK_EX)
         if output_path.is_file() and output_path.stat().st_size > 0 and not force:
             return output_path
-        if not os.path.isfile(trtexec_path):
-            raise FileNotFoundError(
-                f"trtexec not found at {trtexec_path}; set TRTEXEC_PATH or use the "
-                "FoundationPose TensorRT container"
-            )
 
         fd, temporary_name = tempfile.mkstemp(
             prefix=f".{output_path.name}.", suffix=".tmp", dir=output_dir
@@ -187,20 +219,27 @@ def build_engine(model_dir: str | os.PathLike[str], spec: ModelSpec, *,
         os.close(fd)
         temporary_path = Path(temporary_name)
         temporary_path.unlink()
-        command = [
-            trtexec_path,
-            f"--onnx={onnx_path}",
-            f"--saveEngine={temporary_path}",
-            f"--minShapes={_shape_arg(spec, spec.min_batch)}",
-            f"--optShapes={_shape_arg(spec, spec.opt_batch)}",
-            f"--maxShapes={_shape_arg(spec, spec.max_batch)}",
-            "--noTF32",
-            "--skipInference",
-        ]
         try:
-            subprocess.run(command, check=True)
+            if os.path.isfile(trtexec_path):
+                command = [
+                    trtexec_path,
+                    f"--onnx={onnx_path}",
+                    f"--saveEngine={temporary_path}",
+                    f"--minShapes={_shape_arg(spec, spec.min_batch)}",
+                    f"--optShapes={_shape_arg(spec, spec.opt_batch)}",
+                    f"--maxShapes={_shape_arg(spec, spec.max_batch)}",
+                    "--noTF32",
+                    "--skipInference",
+                ]
+                subprocess.run(command, check=True)
+            else:
+                print(
+                    f"trtexec not found at {trtexec_path}; building {output_path.name} "
+                    "via Python tensorrt Builder API..."
+                )
+                _build_engine_python_trt(onnx_path, spec, temporary_path)
             if not temporary_path.is_file() or temporary_path.stat().st_size == 0:
-                raise RuntimeError(f"trtexec did not create a valid engine: {temporary_path}")
+                raise RuntimeError(f"TensorRT builder did not create a valid engine: {temporary_path}")
             os.replace(temporary_path, output_path)
         finally:
             temporary_path.unlink(missing_ok=True)
