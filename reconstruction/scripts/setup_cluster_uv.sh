@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 # Provision per-module isolated uv virtualenvs for modernized Ego Reconstruction
-# (SAM 3 + ViDiHand2 + MoGe + SAM3D + FoundationPose + DROID-SLAM + GeoCalib + gsplat)
+# (SAM 3 + ViDiHand2 + MoGe + SAM3D + FoundationPose + ViPE4D + GeoCalib + gsplat)
 # on a shared-storage Linux GPU cluster without Docker or sudo.
 #
 # Usage:
@@ -121,7 +121,7 @@ build_v2d_host() {
     -e "$MODS/v2d_depth" \
     -e "$MODS/v2d_anycalib/docker" \
     -e "$MODS/v2d_geocalib/docker" \
-    -e "$MODS/v2d_droid_slam/docker" \
+    -e "$MODS/v2d_vipe4d/docker" \
     -e "$MODS/v2d_ego_hand_reconstruction/docker" \
     -e "$MODS/v2d_foundation_pose/docker" \
     -e "$MODS/v2d_grounding_dino/docker" \
@@ -251,28 +251,50 @@ EOF
   "$PY" -c "import gsplat; from gsplat.rendering import rasterization; from manotorch.manolayer import ManoLayer; from v2d.gsplat_refinement.lib import refine_simple; print('v2d_gsplat_refinement OK')"
 }
 
-build_v2d_droid_slam() {
-  echo ">>> [9/11] v2d_droid_slam (Python 3.11)"
-  clone_retry https://github.com/princeton-vl/DROID-SLAM.git "$REPOS/DROID-SLAM" 1
-  uv venv --python 3.11 --seed "$ENVS/v2d_droid_slam" --allow-existing
-  local PY="$ENVS/v2d_droid_slam/bin/python"
-  uv_install_torch "$PY" "torch==2.7.0+cu128" "torchvision==0.22.0+cu128"
-  uv_install_pkgs "$PY" \
-    "numpy<2" scipy opencv-python-headless Pillow pyyaml tqdm matplotlib einops evo gdown open3d \
+build_v2d_vipe4d() {
+  echo ">>> [9/11] v2d_vipe4d (Python 3.12: ViPE4D + isolated Pi4 prior env)"
+  clone_retry https://github.com/nv-tlabs/vipe.git "$REPOS/vipe"
+  if [ ! -d "$REPOS/Pi4/.git" ]; then
+    rm -rf "$REPOS/Pi4"
+    git -c http.version=HTTP/1.1 -c http.postBuffer=524288000 clone https://github.com/yyfz/Pi4.git "$REPOS/Pi4"
+  fi
+  git -C "$REPOS/Pi4" checkout --detach 32dfbea9ce6268ea17446208a804710df9475c32
+
+  # 1. Isolated Pi4 4D prior venv (torch==2.12.1 + triton==3.7.1 + flex_gemm).
+  uv venv --python 3.12 --seed "$ENVS/v2d_vipe4d_pi4" --allow-existing
+  local PI4_PY="$ENVS/v2d_vipe4d_pi4/bin/python"
+  uv_install_torch "$PI4_PY" "torch==2.12.1" "triton==3.7.1"
+  uv_install_pkgs "$PI4_PY" \
+    "safetensors>=0.4" "huggingface-hub>=0.27" numpy Pillow opencv-python-headless \
     setuptools wheel ninja
-  uv pip install --python "$PY" --find-links "$PYG_LINKS" torch-scatter
-  uv pip install --python "$PY" --no-build-isolation -e "$REPOS/DROID-SLAM/thirdparty/lietorch"
-  uv pip install --python "$PY" --no-build-isolation -e "$REPOS/DROID-SLAM"
-  uv pip install --python "$PY" --no-deps -e "$MODS/v2d_common" -e "$MODS/v2d_droid_slam/lib"
-  cat > "$ENVS/v2d_droid_slam/v2d_env.json" <<EOF
+  uv pip install --python "$PI4_PY" --no-build-isolation \
+    "flex_gemm @ git+https://github.com/JeffreyXiang/FlexGEMM.git@b2fadb29d41846c7981ade6801ffc689fae119cf"
+  uv pip install --python "$PI4_PY" --no-deps -e "$REPOS/Pi4"
+  "$PI4_PY" -c "import torch, flex_gemm; from pi4 import Pi4; print('v2d_vipe4d_pi4 OK')"
+
+  # 2. Main ViPE4D venv (nv-tlabs/vipe + CUDA dense-BA extensions).
+  uv venv --python 3.12 --seed "$ENVS/v2d_vipe4d" --allow-existing
+  local PY="$ENVS/v2d_vipe4d/bin/python"
+  uv_install_torch "$PY" "torch==2.7.0+cu128" "torchvision==0.22.0+cu128"
+  uv_install_pkgs "$PY" setuptools wheel ninja modelscope
+  USE_SYSTEM_EIGEN=1 uv pip install --python "$PY" \
+    --index-url "$PYPI_INDEX" \
+    --extra-index-url "$PT_INDEX" \
+    --extra-index-url "https://pypi.org/simple" \
+    --index-strategy unsafe-best-match \
+    --no-build-isolation \
+    -e "$REPOS/vipe"
+  uv pip install --python "$PY" --no-deps -e "$MODS/v2d_common" -e "$MODS/v2d_vipe4d/lib"
+  cat > "$ENVS/v2d_vipe4d/v2d_env.json" <<EOF
 {
-  "PYTHONPATH": "$REPOS/DROID-SLAM:$REPOS/DROID-SLAM/droid_slam",
+  "PI4_ROOT": "$REPOS/Pi4",
+  "PI4_PYTHON": "$PI4_PY",
   "CUDA_HOME": "$TC",
   "PATH": "$TC/bin:$BIN",
-  "LD_LIBRARY_PATH": "$TC/lib"
+  "LD_LIBRARY_PATH": "$TC/targets/x86_64-linux/lib:$TC/lib"
 }
 EOF
-  PYTHONPATH="$REPOS/DROID-SLAM:$REPOS/DROID-SLAM/droid_slam" "$PY" -c "import torch_scatter, lietorch, droid_backends; from v2d.droid_slam.lib import video_to_slam; print('v2d_droid_slam OK')"
+  PI4_ROOT="$REPOS/Pi4" PI4_PYTHON="$PI4_PY" "$PY" -c "import vipe, vipe_ext; from vipe.pipeline.vipe4d import ViPE4DPipeline; from v2d.vipe4d.lib import video_to_slam; print('v2d_vipe4d OK')"
 }
 
 build_v2d_sam3d() {
@@ -387,7 +409,7 @@ ALL_MODULES=(
   v2d_vidihand
   v2d_hand_utils
   v2d_gsplat_refinement
-  v2d_droid_slam
+  v2d_vipe4d
   v2d_sam3d
   v2d_foundation_pose
 )

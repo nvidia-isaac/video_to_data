@@ -19,7 +19,7 @@ echo "Installing host packages for ego reconstruction..."
   -e modules/v2d_depth \
   -e modules/v2d_anycalib/docker \
   -e modules/v2d_geocalib/docker \
-  -e modules/v2d_droid_slam/docker \
+  -e modules/v2d_vipe4d/docker \
   -e modules/v2d_ego_hand_reconstruction/docker \
   -e modules/v2d_foundation_pose/docker \
   -e modules/v2d_grounding_dino/docker \

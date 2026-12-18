@@ -536,13 +536,13 @@ def refine(
     valid_mask_threshold:  float = 0.04,
     valid_mask_erode_iters: int = 2,
     # Optional: seed the background pose field with an external VO/SfM solution
-    # (e.g. DROID-SLAM). Folder of per-frame `Transform3d` JSONs encoding
-    # camera-to-world SE(3) (DROID/COLMAP convention). When set, after
+    # (e.g. ViPE4D). Folder of per-frame `Transform3d` JSONs encoding
+    # camera-to-world SE(3) (OpenCV/COLMAP convention). When set, after
     # BackgroundPoseField construction we replace the identity init with
     # T_w2c_gsplat(t) = T_cw(t)^-1 @ T_cw(ref) so the ref frame stays identity
     # and other frames carry the relative motion. Missing/unreadable frames
     # fall back to identity. Frames whose `Transform3d.scale` differs from 1
-    # are ignored — pass a scale-aligned trajectory (e.g. via DROID's
+    # are ignored — pass a scale-aligned trajectory (e.g. via ViPE4D's
     # --align_to_depth_folder).
     background_pose_init_dir: str | None = None,
     # Multi-frame BG point-cloud init (only effective when

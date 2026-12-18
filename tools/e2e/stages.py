@@ -249,7 +249,7 @@ def reconstruct_stages(config: E2EConfig) -> list[Stage]:
         "--undistort",
         "--hand_tracking",
         str(workflow["hand_tracking"]),
-        "--run_droid_slam",
+        "--run_slam",
         "--run_gravity_alignment",
     ]
     if bool(parameters.get("run_gsplat_refinement", False)):

@@ -2,5 +2,5 @@
 # SPDX-License-Identifier: Apache-2.0
 import os
 
-IMAGE_NAME = "v2d_droid_slam"
-MODULES_DIR = os.path.abspath(os.path.join(os.path.dirname(os.path.abspath(__file__)), "..", ".."))
+IMAGE_NAME = "v2d_vipe4d"
+MODULES_DIR = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".."))

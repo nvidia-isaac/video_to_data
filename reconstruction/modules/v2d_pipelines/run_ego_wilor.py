@@ -14,11 +14,11 @@ Steps:
   0b. GeoCalib intrinsics + gravity    [optional, --run_geocalib/--gravity_align]
   1.  Extract frames
   2.  MoGe depth + intrinsics         → depth/ + intrinsics_stable.json
-  2c. DROID-SLAM trajectory           [optional, --run_slam]
+  2c. ViPE4D SLAM trajectory          [optional, --run_slam]
                                        → slam_poses/<frame:06d>.json
-                                       (scale-aligned to MoGe depth; seeds
-                                       gsplat's background pose field
-                                       at step 15 when --run_refinement)
+                                       (scale-aligned to MoGe depth on static
+                                       pixels; seeds gsplat's background pose
+                                       field at step 15 when --run_refinement)
   3.  WiLoR over all frames           → wilor_raw/<frame:06d>.json
   4.  (Object) Grounding DINO          [only when --object_prompt is set]
   5.  Build SAM2 prompts (object + WiLoR hand box/mask prompts)
@@ -59,7 +59,7 @@ Output directory layout:
   ├── intrinsics/                      # MoGe per-frame intrinsics JSONs
   ├── intrinsics_stable.json
   ├── geocalib/                       # [--run_geocalib or --gravity_align]
-  ├── slam_poses/<frame:06d>.json      # [--run_slam] DROID-SLAM cam-to-world
+  ├── slam_poses/<frame:06d>.json      # [--run_slam] ViPE4D cam-to-world
   ├── slam_trajectory.txt              # [--run_slam] TUM format
   ├── wilor_raw/<frame:06d>.json
   ├── hand_detections.json             # ref-frame slice of wilor_raw
@@ -145,7 +145,7 @@ from v2d.common.result_bundle import (
 )
 from v2d.common.utils import extract_images
 from v2d.depth.lib.stabilize_intrinsics import stabilize_intrinsics
-from v2d.droid_slam.docker.run_video_to_slam import run_video_to_slam
+from v2d.vipe4d.docker.run_video_to_slam import run_video_to_slam
 from v2d.foundation_pose.docker.run_ekf_smoothing import run_ekf_smoothing
 from v2d.foundation_pose.docker.run_estimate_mesh_scale import run_estimate_mesh_scale
 from v2d.foundation_pose.docker.run_video_to_poses import run_video_to_poses
@@ -785,7 +785,7 @@ def run_ego_wilor(
     foundation_pose_weights: str = "data/weights/foundation_pose",
     reregister_iou_thresh: float | None = 0.3,
     run_slam: bool = False,
-    droid_slam_weights: str = "data/weights/droid_slam",
+    vipe4d_weights: str = "data/weights/vipe4d",
     bg_init_stride: int = 10,
     bg_voxel_size: float = 0.005,
     bg_max_points: int = 40000,
@@ -1109,18 +1109,18 @@ def run_ego_wilor(
     if not _step("Stabilise intrinsics", os.path.exists(intrinsics_stable)):
         stabilize_intrinsics(intrinsics_dir, intrinsics_stable)
 
-    # 2c. Optional DROID-SLAM ----------------------------------------------
-    # Per-frame camera-to-world Transform3d JSONs. Scale-aligned to MoGe
-    # depth so the trajectory is in metric units consistent with the rest of
-    # the pipeline. Used downstream to seed gsplat's background pose field
-    # (see step 15) — the identity-init basin in gsplat is only good for
+    # 2c. Optional ViPE4D SLAM ---------------------------------------------
+    # Per-frame camera-to-world Transform3d JSONs. Static-masked scale-aligned
+    # to MoGe depth so the trajectory is in metric units consistent with the
+    # rest of the pipeline. Used downstream to seed gsplat's background pose
+    # field (see step 15) — the identity-init basin in gsplat is only good for
     # near-static cameras; ego sequences need this seed.
     if run_slam:
-        if not _step("DROID-SLAM trajectory", _has_files(slam_poses_dir)):
+        if not _step("ViPE4D SLAM trajectory", _has_files(slam_poses_dir)):
             run_video_to_slam(
                 video_path            = video_path,
                 poses_folder          = slam_poses_dir,
-                weights_path          = droid_slam_weights,
+                weights_path          = vipe4d_weights,
                 input_intrinsics_path = intrinsics_stable,
                 align_to_depth_folder = depth_dir,
                 trajectory_path       = slam_trajectory,
@@ -2694,13 +2694,14 @@ def parse_args() -> argparse.Namespace:
                    help="FoundationPose re-register-from-scratch IoU threshold "
                         "(0 to disable).")
     p.add_argument("--run_slam", action="store_true",
-                   help="Run DROID-SLAM after MoGe (scale-aligned to MoGe "
-                        "depth). Per-frame Transform3d JSONs go to "
+                   help="Run ViPE4D SLAM after MoGe (static-masked scale-aligned "
+                        "to MoGe depth). Per-frame Transform3d JSONs go to "
                         "<output_dir>/slam_poses/. When combined with "
                         "--run_refinement, they seed gsplat's background "
                         "pose field (critical for moving cameras).")
-    p.add_argument("--droid_slam_weights", default="data/weights/droid_slam",
-                   help="DROID-SLAM weights dir (used only with --run_slam).")
+    p.add_argument("--vipe4d_weights", "--slam_weights", dest="vipe4d_weights",
+                   default="data/weights/vipe4d",
+                   help="ViPE4D weights dir (used only with --run_slam).")
     p.add_argument("--bg_init_stride", type=int, default=10,
                    help="Stride for multi-frame BG point-cloud init at gsplat "
                         "refinement. Only effective with --run_slam (needs "
@@ -2973,7 +2974,7 @@ def run_from_args(args: argparse.Namespace) -> None:
         foundation_pose_weights = args.foundation_pose_weights,
         reregister_iou_thresh   = args.reregister_iou_thresh,
         run_slam                = args.run_slam,
-        droid_slam_weights      = args.droid_slam_weights,
+        vipe4d_weights          = args.vipe4d_weights,
         bg_init_stride          = args.bg_init_stride,
         bg_voxel_size           = args.bg_voxel_size,
         bg_max_points           = args.bg_max_points,

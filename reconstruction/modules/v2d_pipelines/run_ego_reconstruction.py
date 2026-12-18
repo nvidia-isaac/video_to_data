@@ -8,7 +8,7 @@ CLI onto the existing runners:
 - ``--hand_tracking dynhamr`` runs the legacy ViPE + DynHaMR path with MoGe as
   the only downstream depth source.
 - ``--hand_tracking hamer`` runs the WiLoR/SAM2/HaMeR path, with optional
-  DROID-SLAM, GeoCalib gravity alignment, and refine_simple.py gsplat
+  ViPE4D SLAM, GeoCalib gravity alignment, and refine_simple.py gsplat
   refinement.
 - ``--hand_tracking hawor`` runs the same object/SAM2 path but uses HaWoR as
   the canonical hand-track producer.
@@ -110,8 +110,8 @@ def _import_result_bundle_tools() -> (
     )
 
 
-def _import_droid_slam() -> Callable[..., None]:
-    from v2d.droid_slam.docker.run_video_to_slam import (  # noqa: PLC0415
+def _import_vipe4d_slam() -> Callable[..., None]:
+    from v2d.vipe4d.docker.run_video_to_slam import (  # noqa: PLC0415
         run_video_to_slam,
     )
 
@@ -172,16 +172,16 @@ def _copy_result_bundle(src: Path, dst: Path) -> None:
     shutil.copytree(src, dst, dirs_exist_ok=True)
 
 
-def _run_droid_slam_postprocess(args: argparse.Namespace) -> Path:
+def _run_vipe4d_slam_postprocess(args: argparse.Namespace) -> Path:
     output_dir = Path(args.output_dir).resolve()
     slam_poses_dir = output_dir / "slam_poses"
     slam_trajectory = output_dir / "slam_trajectory.txt"
-    if not _step("DROID-SLAM trajectory", _has_files(slam_poses_dir)):
-        run_video_to_slam = _import_droid_slam()
+    if not _step("ViPE4D SLAM trajectory", _has_files(slam_poses_dir)):
+        run_video_to_slam = _import_vipe4d_slam()
         run_video_to_slam(
             video_path=str(_postprocess_video_path(args)),
             poses_folder=str(slam_poses_dir),
-            weights_path=args.droid_slam_weights,
+            weights_path=args.vipe4d_weights,
             input_intrinsics_path=str(output_dir / "intrinsics_stable.json"),
             align_to_depth_folder=str(output_dir / "depth"),
             trajectory_path=str(slam_trajectory),
@@ -240,7 +240,7 @@ def _write_dynhamr_slam_result(
                 "pipeline": "ego_reconstruction",
                 "base_pipeline": "ego_e2e",
                 "depth_source": "moge",
-                "camera_pose_source": "droid_slam",
+                "camera_pose_source": "vipe4d",
                 "object_id": 1,
                 "left_hand_id": 2,
                 "right_hand_id": 3,
@@ -288,19 +288,19 @@ def _finalize_result_bundle(
     args: argparse.Namespace, base_result_dir: Path, *, dynhamr: bool
 ) -> Path:
     final_result_dir = base_result_dir
-    if args.run_droid_slam:
+    if args.run_slam:
         if dynhamr:
-            slam_poses_dir = _run_droid_slam_postprocess(args)
+            slam_poses_dir = _run_vipe4d_slam_postprocess(args)
             final_result_dir = _write_dynhamr_slam_result(args, slam_poses_dir)
         else:
-            # The HaMeR runner already packages result/ with SLAM poses when
-            # --run_droid_slam is set. Keep a named copy for comparison.
+            # The HaMeR/WiLoR/ViDiHand runner already packages result/ with SLAM poses when
+            # --run_slam is set. Keep a named copy for comparison.
             final_result_dir = _copy_stage_result(args, base_result_dir, "result_slam")
 
     if args.run_gravity_alignment:
         suffix = (
             "result_slam_gravity_aligned"
-            if args.run_droid_slam
+            if args.run_slam
             else "result_gravity_aligned"
         )
         final_result_dir = _gravity_align_stage_result(args, final_result_dir, suffix)
@@ -365,7 +365,12 @@ def _add_weight_args(p: argparse.ArgumentParser) -> None:
     p.add_argument("--anycalib_weights", default="data/weights/anycalib")
     p.add_argument("--wilor_weights", default="data/weights/wilor")
     p.add_argument("--hamer_weights", default="data/weights/hamer")
-    p.add_argument("--droid_slam_weights", default="data/weights/droid_slam")
+    p.add_argument(
+        "--vipe4d_weights",
+        "--slam_weights",
+        dest="vipe4d_weights",
+        default="data/weights/vipe4d",
+    )
     p.add_argument("--geocalib_weights_path", default="data/weights/geocalib")
     p.add_argument("--hawor_weights", default="data/weights/hawor")
     p.add_argument("--vidihand_weights", default="data/weights/vidihand")
@@ -601,7 +606,14 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--vidihand_resize", type=int, default=480)
     p.add_argument("--reference_frame", type=int, default=0)
     p.add_argument("--undistort", action="store_true")
-    p.add_argument("--run_droid_slam", action="store_true")
+    p.add_argument(
+        "--run_slam",
+        "--run_vipe4d",
+        "--run_droid_slam",
+        dest="run_slam",
+        action="store_true",
+        help="Run ViPE4D monocular SLAM (scale-aligned to MoGe depth on static pixels).",
+    )
     p.add_argument("--run_gravity_alignment", action="store_true")
     p.add_argument("--run_gsplat_refinement", action="store_true")
     p.add_argument("--export_threejs_result", action="store_true")
@@ -776,8 +788,8 @@ def _run_hamer(args: argparse.Namespace) -> Path:
         sam3d_weights=args.sam3d_weights,
         foundation_pose_weights=args.foundation_pose_weights,
         reregister_iou_thresh=args.reregister_iou_thresh,
-        run_slam=args.run_droid_slam,
-        droid_slam_weights=args.droid_slam_weights,
+        run_slam=args.run_slam,
+        vipe4d_weights=args.vipe4d_weights,
         bg_init_stride=args.bg_init_stride,
         bg_voxel_size=args.bg_voxel_size,
         bg_max_points=args.bg_max_points,

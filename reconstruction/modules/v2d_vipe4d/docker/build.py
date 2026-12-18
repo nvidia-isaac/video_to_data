@@ -3,7 +3,7 @@
 import os
 import subprocess
 
-IMAGE_NAME = "v2d_droid_slam"
+IMAGE_NAME = "v2d_vipe4d"
 
 current_dir = os.path.dirname(os.path.abspath(__file__))
 module_dir = os.path.join(current_dir, "..")
@@ -12,7 +12,10 @@ dockerfile_path = os.path.join(current_dir, "Dockerfile")
 
 
 def build_docker_image() -> None:
-    subprocess.run(["docker", "build", "-t", IMAGE_NAME, "-f", dockerfile_path, root_dir], check=True)
+    subprocess.run(
+        ["docker", "build", "-t", IMAGE_NAME, "-f", dockerfile_path, root_dir],
+        check=True,
+    )
 
 
 if __name__ == "__main__":

@@ -91,7 +91,7 @@ run_hawor() {
 }
 
 run_optional_new() {
-  "$PYTHON_BIN" -m v2d.droid_slam.docker.run_download_weights --output_dir data/weights/droid_slam
+  "$PYTHON_BIN" -m v2d.vipe4d.docker.run_download_weights --output_dir data/weights/vipe4d
   "$PYTHON_BIN" -m v2d.geocalib.docker.run_download_weights --output_dir data/weights/geocalib
   "$PYTHON_BIN" -m v2d.gsplat_refinement.docker.run_download_weights --weights_path data/weights/gsplat_refinement
 }

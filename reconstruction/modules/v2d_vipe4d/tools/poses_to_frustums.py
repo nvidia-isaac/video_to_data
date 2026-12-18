@@ -2,23 +2,18 @@
 # SPDX-License-Identifier: Apache-2.0
 """
 Convert a folder of Transform3d (camera-to-world) JSONs into a PLY of camera
-frustum wireframes. Open this PLY alongside the point cloud in MeshLab (or
-any PLY viewer) to see where each camera is pointing.
+frustum wireframes. Open this PLY alongside a point cloud in MeshLab (or any
+PLY viewer) to inspect the ViPE4D camera trajectory.
 
 Usage:
-    python modules/v2d_droid_slam/tools/poses_to_frustums.py \
-        --poses_folder    data/clean/agent_90_undist/output/droid_slam/poses \
-        --intrinsics_path data/clean/agent_90_undist/undistorted_intrinsics.json \
-        --output_path     data/clean/agent_90_undist/output/droid_slam/cameras.ply \
+    python modules/v2d_vipe4d/tools/poses_to_frustums.py \
+        --poses_folder    data/outputs/clip/slam_poses \
+        --intrinsics_path data/outputs/clip/intrinsics_stable.json \
+        --output_path     data/outputs/clip/cameras.ply \
         [--frustum_size 0.05]   # near-plane distance in scene units
         [--stride 1]            # skip frames
-
-Open in MeshLab (drag both files into the same window):
-    meshlab data/clean/agent_90_undist/output/droid_slam/pointcloud.ply \
-            data/clean/agent_90_undist/output/droid_slam/cameras.ply
 """
 import argparse
-import json
 import os
 import sys
 
@@ -49,13 +44,13 @@ def _frustum_vertices(K: np.ndarray, T_cw: np.ndarray, near: float,
 
 
 _FRUSTUM_EDGES = [
-    (0, 1), (0, 2), (0, 3), (0, 4),  # apex → corners
+    (0, 1), (0, 2), (0, 3), (0, 4),  # apex -> corners
     (1, 2), (2, 3), (3, 4), (4, 1),  # near-plane rectangle
 ]
 
 
 def _rgb_for_index(i: int, n: int) -> tuple[int, int, int]:
-    """Linearly interpolate red → green → blue across the trajectory."""
+    """Linearly interpolate red -> green -> blue across the trajectory."""
     t = i / max(n - 1, 1)
     if t < 0.5:
         r = int(255 * (1 - 2 * t))

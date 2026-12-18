@@ -85,7 +85,7 @@ ls -lh assets/airplane.mp4
 
 ## 6. Run The Pipeline
 
-DynHaMR hand tracking with prompt-based SAM3D object reconstruction, DROID-SLAM,
+DynHaMR hand tracking with prompt-based SAM3D object reconstruction, ViPE4D SLAM,
 gravity alignment, and Three.js export:
 
 ```bash
@@ -96,17 +96,17 @@ python modules/v2d_pipelines/run_ego_reconstruction.py \
     --reference_frame 0 \
     --undistort \
     --hand_tracking dynhamr \
-    --run_droid_slam \
+    --run_slam \
     --run_gravity_alignment \
     --export_threejs_result \
     --dev
 ```
 
 
-> **Agent prompt:** In Claude or Codex, ask: “Run the DynHaMR ego reconstruction pipeline on `assets/airplane.mp4` for a toy airplane with undistortion, DROID-SLAM, gravity alignment, and Three.js export.” The matching run skill supplies this command.
+> **Agent prompt:** In Claude or Codex, ask: “Run the DynHaMR ego reconstruction pipeline on `assets/airplane.mp4` for a toy airplane with undistortion, ViPE4D SLAM, gravity alignment, and Three.js export.” The matching run skill supplies this command.
 
 New full pipeline with HaMeR hand tracking, prompt-based SAM3D object
-reconstruction, DROID-SLAM, gravity alignment, and gsplat refinement:
+reconstruction, ViPE4D SLAM, gravity alignment, and gsplat refinement:
 
 ```bash
 python modules/v2d_pipelines/run_ego_reconstruction.py \
@@ -116,7 +116,7 @@ python modules/v2d_pipelines/run_ego_reconstruction.py \
     --reference_frame 0 \
     --undistort \
     --hand_tracking hamer \
-    --run_droid_slam \
+    --run_slam \
     --run_gravity_alignment \
     --run_gsplat_refinement \
     --export_threejs_result \
@@ -124,7 +124,7 @@ python modules/v2d_pipelines/run_ego_reconstruction.py \
 ```
 
 
-> **Agent prompt:** In Claude or Codex, ask: “Run the HaMeR ego reconstruction pipeline on `assets/airplane.mp4` for a toy airplane with undistortion, DROID-SLAM, gravity alignment, gsplat refinement, and Three.js export.” The matching run skill supplies this command.
+> **Agent prompt:** In Claude or Codex, ask: “Run the HaMeR ego reconstruction pipeline on `assets/airplane.mp4` for a toy airplane with undistortion, ViPE4D SLAM, gravity alignment, gsplat refinement, and Three.js export.” The matching run skill supplies this command.
 
 New full pipeline with a provided object mesh override. The prompt is still used
 for object detection, masks, and FoundationPose tracking initialization; the mesh
@@ -140,7 +140,7 @@ python modules/v2d_pipelines/run_ego_reconstruction.py \
     --reference_frame 0 \
     --undistort \
     --hand_tracking hamer \
-    --run_droid_slam \
+    --run_slam \
     --run_gravity_alignment \
     --run_gsplat_refinement \
     --export_threejs_result \
@@ -148,7 +148,7 @@ python modules/v2d_pipelines/run_ego_reconstruction.py \
 ```
 
 
-> **Agent prompt:** In Claude or Codex, ask: “Run HaMeR ego reconstruction on `assets/airplane.mp4` using `assets/textured_mesh.obj` for a toy airplane; skip mesh scale estimation and enable undistortion, DROID-SLAM, gravity alignment, gsplat refinement, and Three.js export.” The matching run skill supplies this command.
+> **Agent prompt:** In Claude or Codex, ask: “Run HaMeR ego reconstruction on `assets/airplane.mp4` using `assets/textured_mesh.obj` for a toy airplane; skip mesh scale estimation and enable undistortion, ViPE4D SLAM, gravity alignment, gsplat refinement, and Three.js export.” The matching run skill supplies this command.
 
 ## Legacy Command
 

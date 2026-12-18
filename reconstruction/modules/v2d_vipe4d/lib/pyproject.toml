@@ -5,21 +5,22 @@ requires = ["setuptools>=68.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "v2d-droid-slam-lib"
+name = "v2d-vipe4d-lib"
 version = "0.1.0"
-description = "DROID-SLAM monocular SLAM library"
-requires-python = ">=3.10"
+description = "ViPE4D monocular SLAM library (feed-forward 4D prior + dense BA)"
+requires-python = ">=3.11"
 dependencies = [
     "numpy",
     "scipy",
-    "opencv-python",
+    "opencv-python-headless",
     "Pillow",
     "gdown",
+    "huggingface_hub",
     "v2d-common",
 ]
 
 [tool.setuptools]
-packages = ["v2d.droid_slam.lib"]
+packages = ["v2d.vipe4d.lib"]
 
 [tool.setuptools.package-dir]
-"v2d.droid_slam.lib" = "."
+"v2d.vipe4d.lib" = "."

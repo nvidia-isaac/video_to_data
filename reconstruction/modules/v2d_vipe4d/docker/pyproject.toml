@@ -5,14 +5,14 @@ requires = ["setuptools>=68.0", "wheel"]
 build-backend = "setuptools.build_meta"
 
 [project]
-name = "v2d-droid-slam-docker"
+name = "v2d-vipe4d-docker"
 version = "0.1.0"
-description = "Docker orchestration scripts for DROID-SLAM"
+description = "Docker orchestration scripts for ViPE4D"
 requires-python = ">=3.10"
 dependencies = ["v2d-docker"]
 
 [tool.setuptools]
-packages = ["v2d.droid_slam.docker"]
+packages = ["v2d.vipe4d.docker"]
 
 [tool.setuptools.package-dir]
-"v2d.droid_slam.docker" = "."
+"v2d.vipe4d.docker" = "."
