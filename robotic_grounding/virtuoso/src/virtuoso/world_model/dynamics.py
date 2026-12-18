@@ -168,19 +168,18 @@ def world_loss(world, batch: Batch, ref: ReferenceData, ctrl: ControlParams) -> 
 
 def reward(s: SimState, nxt: SimState, action: jnp.ndarray, goal: ReferenceData) -> jnp.ndarray:
     """Differentiable manipulation tracking reward over imagined transitions."""
-    obj_pos_err = jnp.sum((nxt.pos - goal.pos) ** 2, axis=-1)
-    obj_rot_err = jnp.sum((_align(nxt.quat, goal.quat) - goal.quat) ** 2, axis=-1)
-    tip_err = _mse(nxt.tips - goal.tips)
-    q_err = _mse(nxt.q - goal.q)
-    target_rate = _mse(nxt.target - s.target)
-    act_pen = _mse(action)
-    return (
-        2.0 * jnp.exp(-40.0 * obj_pos_err)
-        + 0.5 * jnp.exp(-4.0 * obj_rot_err)
-        + 0.5 * jnp.exp(-80.0 * tip_err)
-        + 0.25 * jnp.exp(-10.0 * q_err)
-        - 0.25 * target_rate
-        - 0.02 * act_pen
+    pos = _mse((nxt.pos - goal.pos) / 0.03)
+    rot = 1.0 - jnp.square(jnp.sum(nxt.quat * goal.quat, axis=-1))
+    hand = _mse((nxt.tips - goal.tips) / 0.03)
+    joint = _mse((nxt.q - goal.q) / 0.2)
+    rate = _mse((nxt.target - s.target) / 0.1)
+    return -(
+        jnp.log1p(pos)
+        + 2.0 * rot
+        + 0.3 * jnp.log1p(hand)
+        + 0.1 * joint
+        + 0.02 * rate
+        + 0.05 * _mse(action)
     )
 
 
@@ -199,11 +198,12 @@ def actor_loss(
 
     def step(s: SimState, k: jnp.ndarray):
         t = t0 + k
-        live = t < ref.q.shape[0]
         x = features(s, t, ref)
         a = jnp.tanh(_apply_mlp(actor, x))
         g = at(ref, t)
-        nxt = predict(world, s, a, g, ctrl)
+        y = predict(world, s, a, g, ctrl)
+        live = t < ref.q.shape[0]
+        nxt = jax.tree.map(lambda u, v: jnp.where(live[:, None], u, v), y, s)
         r = jnp.where(live, reward(s, nxt, a, g), 0.0)
         disc = gamma * (t + 1 < ref.q.shape[0])
         return nxt, (x, r, disc, live)
