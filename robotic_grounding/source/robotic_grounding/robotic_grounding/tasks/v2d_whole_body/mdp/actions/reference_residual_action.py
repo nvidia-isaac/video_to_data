@@ -207,7 +207,7 @@ class ReferenceResidualJointPositionAction(ActionTerm):
             )
         target = self._reference_joint_pos() + self._filtered_residual
         if self.cfg.clip_to_joint_limits:
-            limits = self._asset.data.joint_pos_limits[:, self._joint_ids, :]
+            limits = self._asset.data.joint_pos_limits.torch[:, self._joint_ids, :]
             target = target.clamp(min=limits[..., 0], max=limits[..., 1])
         self._processed_actions = target
 
@@ -225,6 +225,6 @@ class ReferenceResidualJointPositionAction(ActionTerm):
     def apply_actions(self) -> None:
         """Write the composed targets to the articulation's PD controller."""
         self._last_applied_actions.copy_(self._processed_actions)
-        self._asset.set_joint_position_target(
-            self.processed_actions, joint_ids=self._joint_ids
+        self._asset.actuators.target_command.set_position_index(
+            value=self.processed_actions, joint_ids=self._joint_ids
         )

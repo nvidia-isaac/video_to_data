@@ -359,7 +359,10 @@ class DualHandsObjectTrackingCommand(CommandTerm):
             setattr(
                 self,
                 f"retargeted_{side}_wrist_wxyz",
-                torch.tensor(retargeted_wrist_wxyz, device=self.device),
+                math_utils.convert_quat(
+                    torch.tensor(retargeted_wrist_wxyz, device=self.device).float(),
+                    to="xyzw",
+                ),
             )
 
             # Finger joints reordered to Isaac joint order
@@ -386,10 +389,16 @@ class DualHandsObjectTrackingCommand(CommandTerm):
             retargeted_hand_frame_names = getattr(
                 self._retargeted_motion_data, f"{side}_robot_frame_names"
             )
+            hand_frames_tensor = torch.tensor(
+                retargeted_hand_frames, device=self.device
+            ).float()
+            hand_frames_tensor[..., 3:7] = math_utils.convert_quat(
+                hand_frames_tensor[..., 3:7], to="xyzw"
+            )
             setattr(
                 self,
                 f"retargeted_{side}_hand_frames",
-                torch.tensor(retargeted_hand_frames, device=self.device),
+                hand_frames_tensor,
             )
             setattr(
                 self, f"retargeted_{side}_hand_frame_names", retargeted_hand_frame_names
@@ -421,9 +430,12 @@ class DualHandsObjectTrackingCommand(CommandTerm):
         self.retargeted_object_body_position = torch.tensor(
             self._retargeted_motion_data.object_body_position, device=self.device
         ).float()
-        self.retargeted_object_body_wxyz = torch.tensor(
-            self._retargeted_motion_data.object_body_wxyz, device=self.device
-        ).float()
+        self.retargeted_object_body_wxyz = math_utils.convert_quat(
+            torch.tensor(
+                self._retargeted_motion_data.object_body_wxyz, device=self.device
+            ).float(),
+            to="xyzw",
+        )
         self.retargeted_object_articulation = torch.tensor(
             self._retargeted_motion_data.object_articulation, device=self.device
         ).float()
@@ -450,7 +462,7 @@ class DualHandsObjectTrackingCommand(CommandTerm):
             self._has_multi_object = False
             return
         self._has_multi_object = True
-        self._obj1_root_body_idx = self.objects[0].data.body_link_pos_w.shape[1]
+        self._obj1_root_body_idx = self.objects[0].data.body_link_pos_w.torch.shape[1]
 
         # env-frame positions and world-frame quats (env origin cancels in relative transform)
         demo_obj0_pos = self.retargeted_object_body_position[:, 0, :]
@@ -569,7 +581,7 @@ class DualHandsObjectTrackingCommand(CommandTerm):
         )
 
         object_o_t_com = torch.cat(
-            [object.data.body_com_pose_b for object in self.objects], dim=1
+            [object.data.body_com_pose_b.torch for object in self.objects], dim=1
         ).float()
         object_o_p_com = object_o_t_com[..., :3].mean(dim=0)  # (num_bodies, 3)
         object_o_q_com = object_o_t_com[0, :, 3:7]  # (num_bodies, 4)
@@ -958,10 +970,12 @@ class DualHandsObjectTrackingCommand(CommandTerm):
         )
 
         right_joint_pos_delta = (
-            self.right_hand_finger_joint_pos_command - self.right_robot.data.joint_pos
+            self.right_hand_finger_joint_pos_command
+            - self.right_robot.data.joint_pos.torch
         )
         left_joint_pos_delta = (
-            self.left_hand_finger_joint_pos_command - self.left_robot.data.joint_pos
+            self.left_hand_finger_joint_pos_command
+            - self.left_robot.data.joint_pos.torch
         )
 
         object_current_p_command, object_current_q_command = (
@@ -1285,12 +1299,12 @@ class DualHandsObjectTrackingCommand(CommandTerm):
     @property
     def right_hand_wrist_position_w(self) -> torch.Tensor:
         """The current position in the environment frame for the right hand wrist. Shape is (num_envs, 3)."""
-        return self.right_robot.data.root_link_pos_w
+        return self.right_robot.data.root_link_pos_w.torch
 
     @property
     def left_hand_wrist_position_w(self) -> torch.Tensor:
         """The current position in the environment frame for the left hand wrist. Shape is (num_envs, 3)."""
-        return self.left_robot.data.root_link_pos_w
+        return self.left_robot.data.root_link_pos_w.torch
 
     @property
     def right_hand_wrist_position_e(self) -> torch.Tensor:
@@ -1304,8 +1318,8 @@ class DualHandsObjectTrackingCommand(CommandTerm):
 
     @property
     def right_hand_wrist_wxyz_e(self) -> torch.Tensor:
-        """The current wxyz in the environment frame for the right hand wrist. Shape is (num_envs, 4)."""
-        right_wrist_wxyz = self.right_robot.data.root_link_quat_w.float()
+        """The current orientation (xyzw in Isaac Lab 3.0) in the environment frame for the right hand wrist. Shape is (num_envs, 4)."""
+        right_wrist_wxyz = self.right_robot.data.root_link_quat_w.torch.float()
         return (
             math_utils.quat_unique(right_wrist_wxyz)
             if self.cfg.make_quat_unique
@@ -1314,8 +1328,8 @@ class DualHandsObjectTrackingCommand(CommandTerm):
 
     @property
     def left_hand_wrist_wxyz_e(self) -> torch.Tensor:
-        """The current wxyz in the environment frame for the left hand wrist. Shape is (num_envs, 4)."""
-        left_wrist_wxyz = self.left_robot.data.root_link_quat_w.float()
+        """The current orientation (xyzw in Isaac Lab 3.0) in the environment frame for the left hand wrist. Shape is (num_envs, 4)."""
+        left_wrist_wxyz = self.left_robot.data.root_link_quat_w.torch.float()
         return (
             math_utils.quat_unique(left_wrist_wxyz)
             if self.cfg.make_quat_unique
@@ -1327,8 +1341,8 @@ class DualHandsObjectTrackingCommand(CommandTerm):
         """The current velocity in the body frame for the right hand wrist. Shape is (num_envs, 6)."""
         return torch.cat(
             [
-                self.right_robot.data.root_lin_vel_b,
-                self.right_robot.data.root_ang_vel_b,
+                self.right_robot.data.root_lin_vel_b.torch,
+                self.right_robot.data.root_ang_vel_b.torch,
             ],
             dim=-1,
         ).float()
@@ -1338,8 +1352,8 @@ class DualHandsObjectTrackingCommand(CommandTerm):
         """The current velocity in the body frame for the left hand wrist. Shape is (num_envs, 6)."""
         return torch.cat(
             [
-                self.left_robot.data.root_lin_vel_b,
-                self.left_robot.data.root_ang_vel_b,
+                self.left_robot.data.root_lin_vel_b.torch,
+                self.left_robot.data.root_ang_vel_b.torch,
             ],
             dim=-1,
         ).float()
@@ -1347,32 +1361,36 @@ class DualHandsObjectTrackingCommand(CommandTerm):
     @property
     def right_hand_finger_joint_pos(self) -> torch.Tensor:
         """The current joint position for the right hand. Shape is (num_envs, NUM_RIGHT_HAND_FINGER_JOINTS)."""
-        return self.right_robot.data.joint_pos.float()
+        return self.right_robot.data.joint_pos.torch.float()
 
     @property
     def left_hand_finger_joint_pos(self) -> torch.Tensor:
         """The current joint position for the left hand. Shape is (num_envs, NUM_LEFT_HAND_FINGER_JOINTS)."""
-        return self.left_robot.data.joint_pos.float()
+        return self.left_robot.data.joint_pos.torch.float()
 
     @property
     def right_hand_finger_joint_vel(self) -> torch.Tensor:
         """The current joint velocity for the right hand. Shape is (num_envs, NUM_RIGHT_HAND_FINGER_JOINTS)."""
-        return self.right_robot.data.joint_vel.float()
+        return self.right_robot.data.joint_vel.torch.float()
 
     @property
     def left_hand_finger_joint_vel(self) -> torch.Tensor:
         """The current joint velocity for the left hand. Shape is (num_envs, NUM_LEFT_HAND_FINGER_JOINTS)."""
-        return self.left_robot.data.joint_vel.float()
+        return self.left_robot.data.joint_vel.torch.float()
 
     @property
     def right_hand_fingertip_position_w(self) -> torch.Tensor:
         """The current position in the environment frame for the right fingertip. Shape is (num_envs, NUM_FINGERTIPS, 3)."""
-        return self.right_robot.data.body_link_pos_w[:, self.right_fingertip_body_ids]
+        return self.right_robot.data.body_link_pos_w.torch[
+            :, self.right_fingertip_body_ids
+        ]
 
     @property
     def left_hand_fingertip_position_w(self) -> torch.Tensor:
         """The current position in the environment frame for the left fingertip. Shape is (num_envs, NUM_FINGERTIPS, 3)."""
-        return self.left_robot.data.body_link_pos_w[:, self.left_fingertip_body_ids]
+        return self.left_robot.data.body_link_pos_w.torch[
+            :, self.left_fingertip_body_ids
+        ]
 
     @property
     def right_hand_fingertip_position_e(self) -> torch.Tensor:
@@ -1395,14 +1413,14 @@ class DualHandsObjectTrackingCommand(CommandTerm):
     @property
     def right_hand_fingertip_orientation_e(self) -> torch.Tensor:
         """The current orientation in the environment frame for the left and right fingertip. Shape is (num_envs, NUM_FINGERTIPS, 4)."""
-        return self.right_robot.data.body_link_quat_w[
+        return self.right_robot.data.body_link_quat_w.torch[
             :, self.right_fingertip_body_ids
         ].float()
 
     @property
     def left_hand_fingertip_orientation_e(self) -> torch.Tensor:
         """The current orientation in the environment frame for the left fingertip. Shape is (num_envs, NUM_FINGERTIPS, 4)."""
-        return self.left_robot.data.body_link_quat_w[
+        return self.left_robot.data.body_link_quat_w.torch[
             :, self.left_fingertip_body_ids
         ].float()
 
@@ -1410,7 +1428,7 @@ class DualHandsObjectTrackingCommand(CommandTerm):
     def object_position_w(self) -> torch.Tensor:
         """The current position in the environment frame for the object. Shape is (num_envs, NUM_BODY, 3)."""
         return torch.cat(
-            [object.data.body_link_pos_w for object in self.objects], dim=1
+            [object.data.body_link_pos_w.torch for object in self.objects], dim=1
         ).float()
 
     @property
@@ -1425,7 +1443,7 @@ class DualHandsObjectTrackingCommand(CommandTerm):
     def object_orientation_e(self) -> torch.Tensor:
         """The current orientation in the environment frame for the object. Shape is (num_envs, NUM_BODY, 4)."""
         return torch.cat(
-            [object.data.body_link_quat_w for object in self.objects], dim=1
+            [object.data.body_link_quat_w.torch for object in self.objects], dim=1
         ).float()
 
     @property
@@ -1461,7 +1479,8 @@ class DualHandsObjectTrackingCommand(CommandTerm):
     def object_com_position_and_wxyz_w(self) -> torch.Tensor:
         """The current position and orientation in the environment frame for the object com. Shape is (num_envs, num_bodies, 7)."""
         return torch.cat(
-            [object.data.body_com_state_w[..., :7] for object in self.objects], dim=1
+            [object.data.body_com_state_w.torch[..., :7] for object in self.objects],
+            dim=1,
         ).float()
 
     @property
@@ -1469,7 +1488,7 @@ class DualHandsObjectTrackingCommand(CommandTerm):
         """The current contact positions in the world frame for the right hand. Shape is (num_envs, num_bodies, num_hand_link_w_sensor, 3)."""
         contact_positions = torch.cat(
             [
-                contact_sensor.data.contact_pos_w
+                contact_sensor.data.contact_pos_w.torch
                 for contact_sensor in self.object_to_right_hand_contact_sensors
             ],
             dim=1,
@@ -1491,7 +1510,7 @@ class DualHandsObjectTrackingCommand(CommandTerm):
         """
         return torch.cat(
             [
-                contact_sensor.data.force_matrix_w_history
+                contact_sensor.data.force_matrix_w_history.torch
                 for contact_sensor in self.object_to_right_hand_contact_sensors
             ],
             dim=2,
@@ -1508,7 +1527,7 @@ class DualHandsObjectTrackingCommand(CommandTerm):
         """The current contact positions in the environment frame for the left hand. Shape is (num_envs, num_bodies, num_hand_link_w_sensor, 3)."""
         contact_positions = torch.cat(
             [
-                contact_sensor.data.contact_pos_w
+                contact_sensor.data.contact_pos_w.torch
                 for contact_sensor in self.object_to_left_hand_contact_sensors
             ],
             dim=1,
@@ -1530,7 +1549,7 @@ class DualHandsObjectTrackingCommand(CommandTerm):
         """
         return torch.cat(
             [
-                contact_sensor.data.force_matrix_w_history
+                contact_sensor.data.force_matrix_w_history.torch
                 for contact_sensor in self.object_to_left_hand_contact_sensors
             ],
             dim=2,
@@ -1959,10 +1978,10 @@ class DualHandsObjectTrackingCommand(CommandTerm):
             retargeted_left_wrist_wxyz=self.retargeted_left_wrist_wxyz,
             retargeted_right_finger_joints=self.retargeted_right_finger_joints,
             retargeted_left_finger_joints=self.retargeted_left_finger_joints,
-            right_soft_joint_pos_limits_sel=self.right_robot.data.soft_joint_pos_limits[
+            right_soft_joint_pos_limits_sel=self.right_robot.data.soft_joint_pos_limits.torch[
                 env_ids, :
             ],
-            left_soft_joint_pos_limits_sel=self.left_robot.data.soft_joint_pos_limits[
+            left_soft_joint_pos_limits_sel=self.left_robot.data.soft_joint_pos_limits.torch[
                 env_ids, :
             ],
             reset_finger_openness=float(self.cfg.reset_finger_openness),
@@ -1990,33 +2009,48 @@ class DualHandsObjectTrackingCommand(CommandTerm):
                 object_joint_pos = object_joint_pos.unsqueeze(-1)
 
         for object_idx, object in enumerate(self.objects):
-            object.write_root_pose_to_sim(object_pose[:, object_idx], env_ids=env_ids)
-            object.write_root_velocity_to_sim(
-                object_velocity[:, object_idx], env_ids=env_ids
+            object.write_root_pose_to_sim_index(
+                root_pose=object_pose[:, object_idx], env_ids=env_ids
+            )
+            object.write_root_velocity_to_sim_index(
+                root_velocity=object_velocity[:, object_idx], env_ids=env_ids
             )
             if isinstance(object, Articulation) and object_joint_pos is not None:
-                object.write_joint_state_to_sim(
-                    object_joint_pos,
-                    torch.zeros_like(object_joint_pos),
-                    env_ids=env_ids,
+                object.write_joint_position_to_sim_index(
+                    position=object_joint_pos, env_ids=env_ids
+                )
+                object.write_joint_velocity_to_sim_index(
+                    velocity=torch.zeros_like(object_joint_pos), env_ids=env_ids
                 )
 
         ##########################################################
         # Reset the robots (wrists + finger joints)
         ##########################################################
 
-        self.right_robot.write_root_pose_to_sim(right_hand_wrist_pose, env_ids=env_ids)
-        self.right_robot.write_root_velocity_to_sim(
-            wrist_zero_velocity, env_ids=env_ids
+        self.right_robot.write_root_pose_to_sim_index(
+            root_pose=right_hand_wrist_pose, env_ids=env_ids
         )
-        self.left_robot.write_root_pose_to_sim(left_hand_wrist_pose, env_ids=env_ids)
-        self.left_robot.write_root_velocity_to_sim(wrist_zero_velocity, env_ids=env_ids)
+        self.right_robot.write_root_velocity_to_sim_index(
+            root_velocity=wrist_zero_velocity, env_ids=env_ids
+        )
+        self.left_robot.write_root_pose_to_sim_index(
+            root_pose=left_hand_wrist_pose, env_ids=env_ids
+        )
+        self.left_robot.write_root_velocity_to_sim_index(
+            root_velocity=wrist_zero_velocity, env_ids=env_ids
+        )
 
-        self.right_robot.write_joint_state_to_sim(
-            right_hand_finger_joint_pos, finger_zero_velocity, env_ids=env_ids
+        self.right_robot.write_joint_position_to_sim_index(
+            position=right_hand_finger_joint_pos, env_ids=env_ids
         )
-        self.left_robot.write_joint_state_to_sim(
-            left_hand_finger_joint_pos, finger_zero_velocity, env_ids=env_ids
+        self.right_robot.write_joint_velocity_to_sim_index(
+            velocity=finger_zero_velocity, env_ids=env_ids
+        )
+        self.left_robot.write_joint_position_to_sim_index(
+            position=left_hand_finger_joint_pos, env_ids=env_ids
+        )
+        self.left_robot.write_joint_velocity_to_sim_index(
+            velocity=finger_zero_velocity, env_ids=env_ids
         )
 
         ##########################################################
@@ -2248,12 +2282,12 @@ class DualHandsObjectTrackingCommand(CommandTerm):
                 orientations=object_com_state_w[:, body_idx, 3:7],
             )
         self.right_hand_pose_visualizer.visualize(
-            translations=self.right_robot.data.root_link_pos_w,
-            orientations=self.right_robot.data.root_link_quat_w,
+            translations=self.right_robot.data.root_link_pos_w.torch,
+            orientations=self.right_robot.data.root_link_quat_w.torch,
         )
         self.left_hand_pose_visualizer.visualize(
-            translations=self.left_robot.data.root_link_pos_w,
-            orientations=self.left_robot.data.root_link_quat_w,
+            translations=self.left_robot.data.root_link_pos_w.torch,
+            orientations=self.left_robot.data.root_link_quat_w.torch,
         )
         # Command visualizers
         for body_idx, object_goal_pose_visualizer in enumerate(

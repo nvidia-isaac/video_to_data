@@ -88,9 +88,12 @@ class V2DEnvCfg(ManagerBasedRLEnvCfg):
         self.sim.render_interval = self.decimation
         self.sim.physics_material = self.scene.terrain.physics_material
 
-        self.viewer.eye = (-2.5, -5.0, 2.0)
-        self.viewer.lookat = (0.0, 0.0, 0.75)
-        self.viewer.origin_type = "world"
+        from isaaclab.visualizers import VisualizerCfg  # noqa: PLC0415
+
+        self.sim.default_visualizer_cfg = VisualizerCfg(
+            eye=(-2.5, -5.0, 2.0),
+            lookat=(0.0, 0.0, 0.75),
+        )
 
         if isinstance(self.scene_config_path, str):
             scene_config = SceneConfig.from_motion_file(self.scene_config_path)

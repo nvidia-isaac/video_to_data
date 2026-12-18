@@ -1057,7 +1057,6 @@ G1_CYLINDER_MODEL_12_DEX_DELAYED_CFG = ArticulationCfg(
 G1_CYLINDER_MODEL_12_HANDS_DEX_DELAYED_CFG = ArticulationCfg(
     spawn=sim_utils.UrdfFileCfg(
         fix_base=False,
-        replace_cylinders_with_capsules=True,
         merge_fixed_joints=False,  # Keep palm_link separate from wrist_yaw_link
         asset_path=f"{ASSET_DIR}/urdfs/g1/main_with_hand.urdf",
         activate_contact_sensors=True,

@@ -137,53 +137,17 @@ sys.argv = [sys.argv[0]] + hydra_args
 app_launcher = AppLauncher(args_cli)
 simulation_app = app_launcher.app
 
-"""Check for minimum supported RSL-RL version."""
-
-import importlib.metadata as metadata
-import platform
-from packaging import version
-
-# check minimum supported rsl-rl version
-RSL_RL_VERSION = "3.0.1"
-installed_version = metadata.version("rsl-rl-lib")
-if version.parse(installed_version) < version.parse(RSL_RL_VERSION):
-    if platform.system() == "Windows":
-        cmd = [
-            r".\isaaclab.bat",
-            "-p",
-            "-m",
-            "pip",
-            "install",
-            f"rsl-rl-lib=={RSL_RL_VERSION}",
-        ]
-    else:
-        cmd = [
-            "./isaaclab.sh",
-            "-p",
-            "-m",
-            "pip",
-            "install",
-            f"rsl-rl-lib=={RSL_RL_VERSION}",
-        ]
-    print(
-        f"Please install the correct version of RSL-RL.\nExisting version is: '{installed_version}'"
-        f" and required version is: '{RSL_RL_VERSION}'.\nTo install the correct version, run:"
-        f"\n\n\t{' '.join(cmd)}\n"
-    )
-    exit(1)
-
 """Rest everything follows."""
 
 import gymnasium as gym
 import logging
+import math
 import os
 import time
 import torch
 from datetime import datetime
 from zoneinfo import ZoneInfo
 from download_from_wandb import download_run
-
-from rsl_rl.runners import DistillationRunner, OnPolicyRunner
 
 from isaaclab.envs import (
     DirectMARLEnv,
@@ -195,7 +159,13 @@ from isaaclab.envs import (
 from isaaclab.utils.dict import print_dict
 from isaaclab.utils.io import dump_yaml
 
-from isaaclab_rl.rsl_rl import RslRlBaseRunnerCfg, RslRlVecEnvWrapper
+from isaaclab_rl.rsl_rl import (
+    RslRlBaseRunnerCfg,
+    RslRlVecEnvWrapper,
+    check_rsl_rl_version,
+    create_rsl_rl_runner,
+    handle_deprecated_rsl_rl_cfg,
+)
 
 import isaaclab_tasks  # noqa: F401
 import robotic_grounding.tasks  # noqa: F401
@@ -205,9 +175,12 @@ from robotic_grounding.tasks.scene_utils import (
     discover_motion_files,
 )
 from robotic_grounding.tasks.v2d_whole_body.utils import WandbVideoUploader
+from viewer_utils import configure_video_recording
 
 from isaaclab_tasks.utils import get_checkpoint_path
 from isaaclab_tasks.utils.hydra import hydra_task_config
+
+installed_rsl_rl_version = check_rsl_rl_version()
 
 # import logger
 logger = logging.getLogger(__name__)
@@ -228,6 +201,7 @@ def main(
     """Train with RSL-RL agent."""
     # override configurations with non-hydra CLI arguments
     agent_cfg = cli_args.update_rsl_rl_cfg(agent_cfg, args_cli)
+    agent_cfg = handle_deprecated_rsl_rl_cfg(agent_cfg, installed_rsl_rl_version)
     env_cfg.scene.num_envs = (
         args_cli.num_envs if args_cli.num_envs is not None else env_cfg.scene.num_envs
     )
@@ -322,10 +296,29 @@ def main(
     # set the log directory for the environment (works for all environment types)
     env_cfg.log_dir = log_dir
 
+    # configure Isaac Lab 3.0 internal video recording before gym.make
+    if args_cli.video:
+        video_folder = os.path.join(log_dir, "videos", "train")
+        recorders = configure_video_recording(
+            env_cfg,
+            output_dir=video_folder,
+            video_length=args_cli.video_length,
+            video_interval=args_cli.video_interval,
+        )
+        print("[INFO] Recording videos during training.")
+        for rec in recorders:
+            print_dict(
+                {
+                    "source": rec.source,
+                    "output_dir": rec.output_dir,
+                    "video_length": rec.video_length,
+                    "video_interval": rec.video_interval,
+                },
+                nesting=4,
+            )
+
     # create isaac environment
-    env = gym.make(
-        args_cli.task, cfg=env_cfg, render_mode="rgb_array" if args_cli.video else None
-    )
+    env = gym.make(args_cli.task, cfg=env_cfg)
 
     # convert to single-agent instance if required by the RL algorithm
     if isinstance(env.unwrapped, DirectMARLEnv):
@@ -347,34 +340,13 @@ def main(
                 log_root_path, agent_cfg.load_run, agent_cfg.load_checkpoint
             )
 
-    # wrap for video recording
-    if args_cli.video:
-        video_kwargs = {
-            "video_folder": os.path.join(log_dir, "videos", "train"),
-            "step_trigger": lambda step: step % args_cli.video_interval == 0,
-            "video_length": args_cli.video_length,
-            "disable_logger": True,
-        }
-        print("[INFO] Recording videos during training.")
-        print_dict(video_kwargs, nesting=4)
-        env = gym.wrappers.RecordVideo(env, **video_kwargs)
-
     start_time = time.time()
 
     # wrap around environment for rsl-rl
     env = RslRlVecEnvWrapper(env, clip_actions=agent_cfg.clip_actions)
 
     # create runner from rsl-rl
-    if agent_cfg.class_name == "OnPolicyRunner":
-        runner = OnPolicyRunner(
-            env, agent_cfg.to_dict(), log_dir=log_dir, device=agent_cfg.device
-        )
-    elif agent_cfg.class_name == "DistillationRunner":
-        runner = DistillationRunner(
-            env, agent_cfg.to_dict(), log_dir=log_dir, device=agent_cfg.device
-        )
-    else:
-        raise ValueError(f"Unsupported runner class: {agent_cfg.class_name}")
+    runner = create_rsl_rl_runner(env, agent_cfg, log_dir=log_dir)
     # write git state to logs
     runner.add_git_repo_to_log(__file__)
     # load the checkpoint
@@ -386,12 +358,30 @@ def main(
     # Reset the std of the policy network
     if args_cli.set_std is not None:
         with torch.no_grad():
-            runner.alg.policy.std.fill_(args_cli.set_std)
+            if hasattr(runner.alg, "actor") and getattr(
+                runner.alg.actor, "distribution", None
+            ) is not None:
+                dist = runner.alg.actor.distribution
+                if hasattr(dist, "std_param"):
+                    dist.std_param.fill_(args_cli.set_std)
+                elif hasattr(dist, "log_std_param"):
+                    dist.log_std_param.fill_(math.log(args_cli.set_std))
+                else:
+                    raise AttributeError(
+                        f"Unsupported RSL-RL distribution {type(dist).__name__} for --set-std"
+                    )
+            else:
+                runner.alg.policy.std.fill_(args_cli.set_std)
 
     # set the actor network to zero if requested
     if args_cli.zero_actor:
-        torch.nn.init.zeros_(runner.alg.policy.actor[-1].weight)
-        torch.nn.init.zeros_(runner.alg.policy.actor[-1].bias)
+        actor_mlp = (
+            runner.alg.actor.mlp
+            if hasattr(runner.alg, "actor")
+            else runner.alg.policy.actor
+        )
+        torch.nn.init.zeros_(actor_mlp[-1].weight)
+        torch.nn.init.zeros_(actor_mlp[-1].bias)
 
     # dump the configuration into log-directory
     dump_yaml(os.path.join(log_dir, "params", "env.yaml"), env_cfg)
@@ -406,6 +396,7 @@ def main(
             video_folder,
             check_interval=60.0,
             num_steps_per_env=agent_cfg.num_steps_per_env,
+            video_interval=args_cli.video_interval,
         )
         video_uploader.start()
 

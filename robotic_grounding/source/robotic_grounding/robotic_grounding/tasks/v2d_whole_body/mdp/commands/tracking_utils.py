@@ -72,6 +72,38 @@ def load_motion_data(
     _, target_fps = resolve_playback_timing(cfg.dt, step_dt, cfg.motion_speed)
     md = md.resample(target_fps)
 
+    # Parquet motion_v1 stores quaternions in WXYZ; convert to Isaac Lab 3.0 XYZW at the
+    # simulation-command boundary so all downstream tracking math matches Isaac Lab tensors.
+    import isaaclab.utils.math as math_utils  # noqa: PLC0415
+
+    if md.robot_root_wxyz is not None:
+        md.robot_root_wxyz = math_utils.convert_quat(
+            md.robot_root_wxyz.float(), to="xyzw"
+        )
+    if md.object_quat_w is not None:
+        md.object_quat_w = math_utils.convert_quat(md.object_quat_w.float(), to="xyzw")
+    if md.object_body_wxyz is not None:
+        md.object_body_wxyz = math_utils.convert_quat(
+            md.object_body_wxyz.float(), to="xyzw"
+        )
+    if md.ee_quat_w is not None:
+        md.ee_quat_w = math_utils.convert_quat(md.ee_quat_w.float(), to="xyzw")
+    for side in ("left", "right"):
+        wrist_q = getattr(md, f"{side}_wrist_wxyz", None)
+        if wrist_q is not None:
+            setattr(
+                md,
+                f"{side}_wrist_wxyz",
+                math_utils.convert_quat(wrist_q.float(), to="xyzw"),
+            )
+        frames = getattr(md, f"{side}_hand_frames", None)
+        if frames is not None:
+            frames_xyzw = frames.float().clone()
+            frames_xyzw[..., 3:7] = math_utils.convert_quat(
+                frames_xyzw[..., 3:7], to="xyzw"
+            )
+            setattr(md, f"{side}_hand_frames", frames_xyzw)
+
     if md.ee_link_names:
         ee_link_ids, _ = robot.find_bodies(list(md.ee_link_names))
         md.ee_link_ids = ee_link_ids

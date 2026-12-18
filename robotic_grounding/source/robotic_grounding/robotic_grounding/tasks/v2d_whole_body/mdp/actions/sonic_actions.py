@@ -238,7 +238,7 @@ class SONICActionBase(ActionTerm):
             cfg.use_default_offset if hasattr(cfg, "use_default_offset") else True
         )
         if self._use_default_offset:
-            self._joint_pos_default = self._asset.data.default_joint_pos[
+            self._joint_pos_default = self._asset.data.default_joint_pos.torch[
                 :, self._sonic_joint_ids
             ].clone()
 
@@ -300,7 +300,7 @@ class SONICActionBase(ActionTerm):
 
     def apply_actions(self) -> None:
         """Apply processed actions to robot joints."""
-        self._asset.set_joint_position_target(
-            self._processed_actions, joint_ids=self._joint_ids
+        self._asset.actuators.target_command.set_position_index(
+            value=self._processed_actions, joint_ids=self._joint_ids
         )
         self._command.update_action_history(self._processed_actions)

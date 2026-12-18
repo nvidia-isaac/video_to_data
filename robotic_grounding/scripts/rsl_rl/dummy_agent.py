@@ -164,7 +164,11 @@ from robotic_grounding.tasks.scene_utils import (
     discover_motion_files,
 )
 from isaaclab_tasks.utils import parse_env_cfg
-from viewer_utils import autoframe_viewer
+from viewer_utils import (
+    autoframe_viewer,
+    configure_video_recording,
+    set_visualizer_env_index,
+)
 
 
 def main():
@@ -200,11 +204,9 @@ def main():
         # off-screen otherwise.
         autoframe_viewer(env_cfg, scene_config.motion_file)
 
-    # clamp viewer env_index to valid range (env_cfg may default to a higher index)
-    if isinstance(env_cfg, ManagerBasedRLEnvCfg) and hasattr(env_cfg, "viewer"):
-        env_cfg.viewer.env_index = min(
-            env_cfg.viewer.env_index, env_cfg.scene.num_envs - 1
-        )
+    # clamp visualizer env_index to valid range (env_cfg may default to a higher index)
+    if isinstance(env_cfg, ManagerBasedRLEnvCfg):
+        set_visualizer_env_index(env_cfg, env_cfg.scene.num_envs - 1, clamp=True)
 
     # V2D dual-hands specific config (skip for whole-body envs)
     if hasattr(env_cfg, "commands") and hasattr(
@@ -228,19 +230,15 @@ def main():
             if hasattr(term, "debug_vis"):
                 term.debug_vis = True
 
-    # create environment (with RecordVideo wrapper if requested)
+    # create environment (with Isaac Lab 3.0 VideoRecorderCfg if requested)
     if args_cli.record_video:
-        os.makedirs(args_cli.output_dir, exist_ok=True)
-        env = gym.make(args_cli.task, cfg=env_cfg, render_mode="rgb_array")
-        env = gym.wrappers.RecordVideo(
-            env,
-            video_folder=args_cli.output_dir,
-            step_trigger=lambda step: step == 0,
+        configure_video_recording(
+            env_cfg,
+            output_dir=args_cli.output_dir,
             video_length=args_cli.video_length,
-            disable_logger=True,
+            video_interval=0,
         )
-    else:
-        env = gym.make(args_cli.task, cfg=env_cfg)
+    env = gym.make(args_cli.task, cfg=env_cfg)
 
     print(f"[INFO]: Gym observation space: {env.observation_space}")
     print(f"[INFO]: Gym action space: {env.action_space}")
@@ -275,7 +273,10 @@ def main():
     if args_cli.record_video and args_cli.success_marker:
         from pathlib import Path as _Path
 
-        expected_mp4 = _Path(args_cli.output_dir) / "rl-video-step-0.mp4"
+        out_dir = _Path(args_cli.output_dir)
+        expected_mp4 = out_dir / "clip_0000.mp4"
+        if not expected_mp4.is_file():
+            expected_mp4 = out_dir / "rl-video-step-0.mp4"
         if expected_mp4.is_file() and expected_mp4.stat().st_size > 0:
             marker = _Path(args_cli.success_marker)
             marker.parent.mkdir(parents=True, exist_ok=True)
@@ -283,7 +284,7 @@ def main():
             print(f"[INFO] Wrote success marker {marker}")
         else:
             print(
-                f"[WARN] No MP4 at {expected_mp4}; withholding success marker "
+                f"[WARN] No MP4 in {out_dir}; withholding success marker "
                 f"{args_cli.success_marker}"
             )
 

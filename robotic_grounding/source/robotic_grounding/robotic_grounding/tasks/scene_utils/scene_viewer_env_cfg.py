@@ -3,7 +3,8 @@
 """Minimal env config for verifying object spawning from a scene motion file.
 
 Uses ManagerBasedRLEnvCfg (with empty rewards/terminations) so the env can
-be created via ``gym.make()`` and wrapped with ``RecordVideo`` for MP4 export.
+be created directly with ``ManagerBasedRLEnv`` and configured with
+``VideoRecorderCfg`` for MP4 export.
 """
 
 from __future__ import annotations
@@ -205,8 +206,9 @@ class SceneViewerTerminationsCfg:
 class SceneViewerEnvCfg(ManagerBasedRLEnvCfg):
     """Spawns object + support surface from a SceneConfig. No policy, no RL reward.
 
-    Extends ManagerBasedRLEnvCfg so the env can be created with ``gym.make()``
-    and wrapped with ``gym.wrappers.RecordVideo`` for MP4 export. Keeps an
+    Extends ManagerBasedRLEnvCfg so the env can be created with
+    ``ManagerBasedRLEnv`` and configured with ``VideoRecorderCfg`` for MP4
+    export. Keeps an
     event cfg so ``apply_scene_robot`` can register robot names for
     collision-group configuration.
     """

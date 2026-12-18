@@ -18,6 +18,7 @@ class WandbVideoUploader:
         check_interval: float = 30.0,
         num_steps_per_env: int = 24,
         wandb_key: str = "train/video",
+        video_interval: int | None = None,
     ) -> None:
         """Initialize the video uploader.
 
@@ -26,11 +27,13 @@ class WandbVideoUploader:
             check_interval: How often to check for new videos (in seconds).
             num_steps_per_env: Number of env steps per training iteration (for step conversion).
             wandb_key: W&B metric key to log videos under (e.g. "train/video" or "eval/video").
+            video_interval: Recording interval in env steps for Isaac Lab 3.0 ``clip_XXXX.mp4`` clips.
         """
         self.video_folder = video_folder
         self.check_interval = check_interval
         self.num_steps_per_env = num_steps_per_env
         self.wandb_key = wandb_key
+        self.video_interval = video_interval
         self.uploaded_videos: set = set()
         self._stop_event = threading.Event()
         self._thread: threading.Thread | None = None
@@ -98,14 +101,19 @@ class WandbVideoUploader:
 
                 video_name = os.path.basename(video_path)
 
-                # Extract env step from filename (e.g., rl-video-step-4800.mp4)
+                # Extract env step from filename (legacy rl-video-step-4800.mp4 or Isaac Lab 3.0 clip_0001.mp4)
                 match = re.search(r"step-(\d+)", video_name)
                 if match:
                     env_step = int(match.group(1))
                     # Convert env step to training iteration
                     training_iter = env_step // self.num_steps_per_env
                 else:
-                    training_iter = None
+                    clip_match = re.search(r"clip_(\d+)\.mp4$", video_name)
+                    if clip_match and self.video_interval:
+                        env_step = int(clip_match.group(1)) * self.video_interval
+                        training_iter = env_step // self.num_steps_per_env
+                    else:
+                        training_iter = None
 
                 # Rename to video_train_{training_iter}.mp4 convention
                 if training_iter is not None:

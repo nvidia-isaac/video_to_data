@@ -10,6 +10,7 @@ import yaml
 from robotic_grounding.tests.utils import APP_IS_READY
 
 if APP_IS_READY:
+    import isaaclab.utils.math as math_utils
     from isaaclab.envs import ManagerBasedRLEnv
     from robotic_grounding.assets import MOTION_ASSET_DIR, WHOLE_BODY_EXAMPLE_MOTION
     from robotic_grounding.tasks.v2d_whole_body import G1SonicEEEnvCfg
@@ -50,11 +51,15 @@ class TestTrackingCommand(unittest.TestCase):
             object_pos_w = torch.tensor(data["object_position"]).to(cls.env.device)
             object_quat_w = torch.tensor(data["object_wxyz"]).to(cls.env.device)
 
-        # Extract components
+        # Extract components (YAML stores WXYZ; Isaac Lab 3.0 uses XYZW)
         cls.expected_root_pos = qpos_data[:, :3].float()
-        cls.expected_root_quat = qpos_data[:, 3:7].float()
+        cls.expected_root_quat = math_utils.convert_quat(
+            qpos_data[:, 3:7].float(), to="xyzw"
+        )
         cls.expected_object_pos = object_pos_w.float()
-        cls.expected_object_quat = object_quat_w.float()
+        cls.expected_object_quat = math_utils.convert_quat(
+            object_quat_w.float(), to="xyzw"
+        )
 
     @classmethod
     def tearDownClass(cls) -> None:

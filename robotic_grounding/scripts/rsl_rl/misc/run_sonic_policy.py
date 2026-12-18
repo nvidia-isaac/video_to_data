@@ -72,6 +72,8 @@ simulation_app = app_launcher.app
 
 # Imports after app launch (required by Isaac Lab)
 from isaaclab.envs import ManagerBasedRLEnv  # noqa: E402, PLC0415
+from isaaclab.envs.utils.video_recorder_cfg import VideoRecorderCfg  # noqa: E402, PLC0415
+from isaaclab_visualizers.kit import KitVisualizerCfg  # noqa: E402, PLC0415
 from robotic_grounding.assets import (  # noqa: E402, PLC0415
     POLICY_ASSET_DIR,
     WHOLE_BODY_EXAMPLE_MOTION,
@@ -521,25 +523,36 @@ def main() -> None:
         print("\nDisabling all termination conditions...")
         cfg.terminations = None
 
-    # Create environment with render mode for video
-    render_mode = "rgb_array" if args_cli.video else None
-    env = ManagerBasedRLEnv(cfg=cfg, render_mode=render_mode)
+    # Configure Isaac Lab 3.0 video recording before creating environment
+    if args_cli.video:
+        video_dir = os.path.abspath(os.path.join("videos", "sonic_policy"))
+        os.makedirs(video_dir, exist_ok=True)
+        default_viz = getattr(cfg.sim, "default_visualizer_cfg", None)
+        kit_kwargs: dict[str, Any] = {"headless": True}
+        if default_viz is not None:
+            if hasattr(default_viz, "eye"):
+                kit_kwargs["eye"] = default_viz.eye
+            if hasattr(default_viz, "lookat"):
+                kit_kwargs["lookat"] = default_viz.lookat
+        if not isinstance(getattr(cfg.sim, "visualizer_cfgs", None), list):
+            cfg.sim.visualizer_cfgs = []
+        cfg.sim.visualizer_cfgs.append(KitVisualizerCfg(**kit_kwargs))
+        cfg.video_recorders = [
+            VideoRecorderCfg(
+                source="visualizer:kit",
+                output_dir=video_dir,
+                video_length=args_cli.video_length,
+                video_interval=0,
+            )
+        ]
+        print(f"\n[INFO] Recording video to: {video_dir}")
+
+    # Create environment
+    env = ManagerBasedRLEnv(cfg=cfg)
 
     print(f"Environment created with {env.num_envs} environments")
     print(f"Action space: {env.action_space}")
     print(f"Observation space: {env.observation_space}")
-
-    # Record video
-    if args_cli.video:
-        video_dir = os.path.abspath(os.path.join("videos", "sonic_policy"))
-        video_kwargs = {
-            "video_folder": video_dir,
-            "step_trigger": lambda step: step == 0,
-            "video_length": args_cli.video_length,
-            "disable_logger": True,
-        }
-        print(f"\n[INFO] Recording video to: {video_dir}")
-        env = gym.wrappers.RecordVideo(env, **video_kwargs)
 
     # Run appropriate test
     if args_cli.use_hierarchical_action:

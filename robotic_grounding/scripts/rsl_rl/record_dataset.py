@@ -221,8 +221,6 @@ import sys
 import torch
 from download_from_wandb import download_run
 
-from rsl_rl.runners import DistillationRunner, OnPolicyRunner
-
 from isaaclab.envs import (
     DirectMARLEnv,
     ManagerBasedRLEnvCfg,
@@ -231,7 +229,12 @@ from isaaclab.envs import (
 from isaaclab.managers.recorder_manager import DatasetExportMode
 from isaaclab.utils.assets import retrieve_file_path
 
-from isaaclab_rl.rsl_rl import RslRlVecEnvWrapper
+from isaaclab_rl.rsl_rl import (
+    RslRlVecEnvWrapper,
+    check_rsl_rl_version,
+    create_rsl_rl_runner,
+    handle_deprecated_rsl_rl_cfg,
+)
 
 import isaaclab_tasks  # noqa: F401
 import robotic_grounding.tasks  # noqa: F401
@@ -506,26 +509,14 @@ def main(env_cfg: ManagerBasedRLEnvCfg, agent_cfg):
         print(f"[INFO] Done. Exported episodes -> {output_file}")
         env.close()
     else:
+        agent_cfg = handle_deprecated_rsl_rl_cfg(agent_cfg, check_rsl_rl_version())
         env = RslRlVecEnvWrapper(env, clip_actions=agent_cfg.clip_actions)
 
         # Load policy.
         print(f"[INFO]: Loading model checkpoint from: {resume_path}")
-        if agent_cfg.class_name == "OnPolicyRunner":
-            runner = OnPolicyRunner(
-                env, agent_cfg.to_dict(), log_dir=None, device=agent_cfg.device
-            )
-        elif agent_cfg.class_name == "DistillationRunner":
-            runner = DistillationRunner(
-                env, agent_cfg.to_dict(), log_dir=None, device=agent_cfg.device
-            )
-        else:
-            raise ValueError(f"Unsupported runner class: {agent_cfg.class_name}")
+        runner = create_rsl_rl_runner(env, agent_cfg)
         runner.load(resume_path)
         policy = runner.get_inference_policy(device=env.unwrapped.device)
-        try:
-            policy_nn = runner.alg.policy
-        except AttributeError:
-            policy_nn = runner.alg.actor_critic
 
         base_env = env.unwrapped
         print(
@@ -550,7 +541,7 @@ def main(env_cfg: ManagerBasedRLEnvCfg, agent_cfg):
                 # Stepping triggers the RecorderManager hooks; done envs auto-reset
                 # and their episodes are exported to HDF5 inside step().
                 obs, _, dones, _ = env.step(actions)
-                policy_nn.reset(dones)
+                policy.reset(dones)
             num_done = int(dones.sum().item())
             if num_done:
                 if dr is not None:

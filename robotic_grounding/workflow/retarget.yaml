@@ -316,7 +316,9 @@ workflow:
                   --num_envs 1 --headless \
                   --record_video --output_dir ${TMP_VID} --video_length 300 \
                   --success_marker ${OUTPUT_SEQ_DIR}/.dummy_agent_ok || true
-                if [ -f "${TMP_VID}/rl-video-step-0.mp4" ]; then
+                if [ -f "${TMP_VID}/clip_0000.mp4" ]; then
+                  mv ${TMP_VID}/clip_0000.mp4 ${VIDEO_DIR}/${SEQ_ID}.mp4
+                elif [ -f "${TMP_VID}/rl-video-step-0.mp4" ]; then
                   mv ${TMP_VID}/rl-video-step-0.mp4 ${VIDEO_DIR}/${SEQ_ID}.mp4
                 fi
                 rm -rf ${TMP_VID}

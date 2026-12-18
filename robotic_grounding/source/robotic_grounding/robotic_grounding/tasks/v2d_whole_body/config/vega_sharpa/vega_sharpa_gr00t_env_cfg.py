@@ -198,7 +198,10 @@ class VegaSharpaGr00tRecordEnvCfg(VegaSharpaManipEnvCfg):
         super().__post_init__()
         self.scene.env_spacing = 6.0
         self.scene.replicate_physics = False
-        self.viewer.env_index = 0
+        if self.sim.default_visualizer_cfg is not None and hasattr(
+            self.sim.default_visualizer_cfg, "origin_env_index"
+        ):
+            self.sim.default_visualizer_cfg.origin_env_index = 0
         _add_calibrated_cameras(self)
 
     def register_scene_visual_dr_events(self) -> None:

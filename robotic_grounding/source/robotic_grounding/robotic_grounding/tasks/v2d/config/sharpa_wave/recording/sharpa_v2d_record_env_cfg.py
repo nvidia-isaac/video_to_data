@@ -262,9 +262,12 @@ class SharpaV2DRecordEnvCfg(SharpaV2DEnvCfg):
 
         # Modest env count for data generation (override with --num_envs).
         self.scene.num_envs = 16
-        # Base cfg points the viewer at env 6 (assumes thousands of envs); data-gen
+        # Base cfg points the visualizer at env 6 (assumes thousands of envs); data-gen
         # often runs with only a handful, so use env 0 to stay in range.
-        self.viewer.env_index = 0
+        if self.sim.default_visualizer_cfg is not None and hasattr(
+            self.sim.default_visualizer_cfg, "origin_env_index"
+        ):
+            self.sim.default_visualizer_cfg.origin_env_index = 0
 
         # Cameras (one per env). The look-at orientation baked here is a fallback aimed at
         # CAM_LOOKAT; record_dataset.py re-bakes each camera's rot at the scene's mean

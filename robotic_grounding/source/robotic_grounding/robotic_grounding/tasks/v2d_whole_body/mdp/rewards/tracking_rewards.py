@@ -197,7 +197,7 @@ def motion_object_position_error_exp(
         Reward tensor of shape (num_envs,).
     """
     command = env.command_manager.get_term(command_name)
-    object_pos_w = env.scene["object"].data.root_pos_w
+    object_pos_w = env.scene["object"].data.root_pos_w.torch
     error = torch.sum(torch.square(object_pos_w - command.command_object_pos_w), dim=-1)
     rew = torch.exp(-error / std**2)
 
@@ -219,7 +219,7 @@ def motion_object_lifted(
         Reward tensor of shape (num_envs,) with 1.0 if lifted when should be, 0.0 otherwise.
     """
     command = env.command_manager.get_term(command_name)
-    actual_object_height = env.scene["object"].data.root_pos_w[:, 2]
+    actual_object_height = env.scene["object"].data.root_pos_w.torch[:, 2]
     minimal_height = torch.min(command._object_pos_w[:, 2])
 
     # Check if object is lifted
@@ -237,7 +237,7 @@ def motion_object_orientation_error_exp(
 ) -> torch.Tensor:
     """Reward for tracking object orientation using exponential kernel."""
     command = env.command_manager.get_term(command_name)
-    object_quat_w = env.scene["object"].data.root_quat_w
+    object_quat_w = env.scene["object"].data.root_quat_w.torch
     error = quat_error_magnitude(object_quat_w, command.command_object_quat_w) ** 2
     return torch.exp(-error / std**2)
 

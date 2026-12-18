@@ -110,6 +110,7 @@ from robotic_grounding.rendering.dr.controller import (
     set_visual_event_mode,
 )
 from robotic_grounding.tasks.scene_utils import SceneConfig, apply_scene_config
+from viewer_utils import configure_video_recording, set_visualizer_env_index
 
 _REPO_ROOT = Path(__file__).resolve().parents[2]
 if str(_REPO_ROOT) not in sys.path:
@@ -387,7 +388,7 @@ def main(env_cfg, agent_cfg) -> None:
     if profile_video_layout != contract_video_layout:
         raise ValueError("closed-loop camera profile does not match the contract")
     env_cfg.scene.num_envs = args_cli.num_envs
-    env_cfg.viewer.env_index = 0
+    set_visualizer_env_index(env_cfg, 0)
     if args_cli.motion_file is not None:
         env_cfg.motion_file = args_cli.motion_file
     scene_provenance: dict[str, object] = {}
@@ -465,20 +466,24 @@ def main(env_cfg, agent_cfg) -> None:
         f"chunk={adapter.action_chunk_size}, profile={profile.name}"
     )
 
-    env = gym.make(
-        args_cli.task,
-        cfg=env_cfg,
-        render_mode="rgb_array" if args_cli.video else None,
-    )
     if args_cli.video:
-        kwargs = {
-            "video_folder": "out/gr00t_infer/videos",
-            "step_trigger": lambda step: step == 0,
-            "video_length": args_cli.video_length,
-            "disable_logger": True,
-        }
-        print_dict(kwargs, nesting=4)
-        env = gym.wrappers.RecordVideo(env, **kwargs)
+        recorders = configure_video_recording(
+            env_cfg,
+            output_dir="out/gr00t_infer/videos",
+            video_length=args_cli.video_length,
+            video_interval=0,
+        )
+        for rec in recorders:
+            print_dict(
+                {
+                    "source": rec.source,
+                    "output_dir": rec.output_dir,
+                    "video_length": rec.video_length,
+                    "video_interval": rec.video_interval,
+                },
+                nesting=4,
+            )
+    env = gym.make(args_cli.task, cfg=env_cfg)
     env = RslRlVecEnvWrapper(env, clip_actions=None)
     raw_env = env.unwrapped
     eval_control_contract = _eval_control_contract(raw_env)

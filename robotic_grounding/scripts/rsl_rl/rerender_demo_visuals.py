@@ -144,11 +144,16 @@ import robotic_grounding.tasks  # noqa: F401
 import torch
 from isaaclab.managers import EventTermCfg as EventTerm
 from isaaclab.utils.assets import retrieve_file_path
-from isaaclab_rl.rsl_rl import RslRlVecEnvWrapper
+from isaaclab_rl.rsl_rl import (
+    RslRlVecEnvWrapper,
+    check_rsl_rl_version,
+    create_rsl_rl_runner,
+    handle_deprecated_rsl_rl_cfg,
+)
 from isaaclab_tasks.utils.hydra import hydra_task_config
 from robotic_grounding.rendering.dr.isaaclab_events import prewarm_textures
 from robotic_grounding.tasks.scene_utils import SceneConfig, apply_scene_config
-from rsl_rl.runners import OnPolicyRunner
+from viewer_utils import set_visualizer_env_index
 
 from groot_finetune.contracts import load_embodiment_contract
 from groot_finetune.recording_contract import (
@@ -313,7 +318,7 @@ def _randomize_visuals(env, num_render_ticks: int) -> None:
 
 def _capture_rgb(env, sensor_name: str) -> np.ndarray:
     """Grab ``sensor_name``'s RGB frame for env 0 as uint8 HxWx3."""
-    rgb = env.scene[sensor_name].data.output["rgb"][0, ..., :3]
+    rgb = env.scene[sensor_name].data.output["rgb"].torch[0, ..., :3]
     arr = rgb.detach().cpu().numpy()
     if arr.dtype in (np.float32, np.float64):
         arr = (arr * 255).clip(0, 255).astype(np.uint8)
@@ -324,8 +329,9 @@ def _capture_rgb(env, sensor_name: str) -> np.ndarray:
 def main(env_cfg, agent_cfg) -> None:
     """Roll out one successful episode, then re-render it under random backgrounds."""
     agent_cfg = cli_args.update_rsl_rl_cfg(agent_cfg, args_cli)
+    agent_cfg = handle_deprecated_rsl_rl_cfg(agent_cfg, check_rsl_rl_version())
     env_cfg.scene.num_envs = 1
-    env_cfg.viewer.env_index = 0
+    set_visualizer_env_index(env_cfg, 0)
 
     embodiment_contract = load_embodiment_contract(args_cli.contract)
     task_profile = load_task_profile(args_cli.task_profile)
@@ -384,9 +390,7 @@ def main(env_cfg, agent_cfg) -> None:
     raw_env = env.unwrapped
 
     print(f"[INFO]: Loading model checkpoint from: {resume_path}")
-    runner = OnPolicyRunner(
-        env, agent_cfg.to_dict(), log_dir=None, device=agent_cfg.device
-    )
+    runner = create_rsl_rl_runner(env, agent_cfg)
     runner.load(resume_path)
     policy = runner.get_inference_policy(device=raw_env.device)
 
@@ -433,13 +437,13 @@ def main(env_cfg, agent_cfg) -> None:
                 "states": {
                     **{
                         f"art/{n}": (
-                            a.data.root_state_w[0, :7].clone(),
-                            a.data.joint_pos[0].clone(),
+                            a.data.root_state_w.torch[0, :7].clone(),
+                            a.data.joint_pos.torch[0].clone(),
                         )
                         for n, a in robots.items()
                     },
                     **{
-                        f"obj/{n}": o.data.root_state_w[0, :7].clone()
+                        f"obj/{n}": o.data.root_state_w.torch[0, :7].clone()
                         for n, o in rigid_objects.items()
                     },
                 },
@@ -583,16 +587,17 @@ def main(env_cfg, agent_cfg) -> None:
                 for t, step_data in enumerate(episode):
                     for n, art in robots.items():
                         pose, jpos = step_data["states"][f"art/{n}"]
-                        art.write_root_pose_to_sim(pose.unsqueeze(0))
-                        art.write_root_velocity_to_sim(zero6)
-                        art.write_joint_state_to_sim(
-                            jpos.unsqueeze(0), torch.zeros_like(jpos).unsqueeze(0)
+                        art.write_root_pose_to_sim_index(root_pose=pose.unsqueeze(0))
+                        art.write_root_velocity_to_sim_index(root_velocity=zero6)
+                        art.write_joint_state_to_sim_index(
+                            position=jpos.unsqueeze(0),
+                            velocity=torch.zeros_like(jpos).unsqueeze(0),
                         )
                     for n, obj in rigid_objects.items():
-                        obj.write_root_pose_to_sim(
-                            step_data["states"][f"obj/{n}"].unsqueeze(0)
+                        obj.write_root_pose_to_sim_index(
+                            root_pose=step_data["states"][f"obj/{n}"].unsqueeze(0)
                         )
-                        obj.write_root_velocity_to_sim(zero6)
+                        obj.write_root_velocity_to_sim_index(root_velocity=zero6)
                     raw_env.scene.write_data_to_sim()
                     raw_env.sim.step(render=True)
                     raw_env.scene.update(dt=sim_dt)

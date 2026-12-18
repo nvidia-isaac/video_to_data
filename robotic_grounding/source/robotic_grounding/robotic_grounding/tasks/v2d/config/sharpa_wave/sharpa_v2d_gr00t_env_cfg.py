@@ -313,10 +313,13 @@ class SharpaV2DGr00tRecordEnvCfg(SharpaV2DDREnvCfg):
         super().__post_init__()
         _add_cameras(self)
         self.observations = Gr00tObservationsCfg()
-        # V2DHandEnvCfg pins the viewer to env 6, which raises at construction for any
+        # V2DHandEnvCfg pins the visualizer to env 6, which raises at construction for any
         # --num_envs <= 6. A data-generation env has to work at small env counts, so pin
         # to env 0 (what the base recording cfg does too).
-        self.viewer.env_index = 0
+        if self.sim.default_visualizer_cfg is not None and hasattr(
+            self.sim.default_visualizer_cfg, "origin_env_index"
+        ):
+            self.sim.default_visualizer_cfg.origin_env_index = 0
 
 
 @configclass

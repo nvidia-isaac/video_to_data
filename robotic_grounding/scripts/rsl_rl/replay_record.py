@@ -81,14 +81,14 @@ class _ReplayBuffer(TypedDict):
 
 def _disable_replay_dynamics(env, robot) -> None:
     """Disable drives/colliders and relax limits for exact kinematic rendering."""
-    zeros = torch.zeros_like(robot.data.joint_pos)
-    robot.write_joint_stiffness_to_sim(zeros)
-    robot.write_joint_damping_to_sim(zeros)
+    zeros = torch.zeros_like(robot.data.joint_pos.torch)
+    robot.write_joint_stiffness_to_sim_index(stiffness=zeros)
+    robot.write_joint_damping_to_sim_index(damping=zeros)
 
-    wide_limits = robot.data.joint_pos_limits.clone()
+    wide_limits = robot.data.joint_pos_limits.torch.clone()
     wide_limits[..., 0] -= 0.5
     wide_limits[..., 1] += 0.5
-    robot.write_joint_position_limit_to_sim(wide_limits)
+    robot.write_joint_position_limit_to_sim_index(limits=wide_limits)
 
     stage = env.sim.stage
     for env_prim in stage.GetPrimAtPath("/World/envs").GetChildren():
@@ -249,17 +249,19 @@ def main() -> None:
             next_episode += 1
 
     def write_frame(slot: int, episode: ReplayEpisode, frame: int) -> None:
-        all_joint_pos = robot.data.joint_pos.clone()
+        all_joint_pos = robot.data.joint_pos.torch.clone()
         all_joint_pos[slot, joint_ids] = torch.as_tensor(
             episode.joint_pos[frame], device=raw_env.device
         )
         env_ids = torch.tensor([slot], device=raw_env.device)
-        robot.write_joint_state_to_sim(
-            all_joint_pos[env_ids],
-            torch.zeros_like(all_joint_pos[env_ids]),
+        robot.write_joint_state_to_sim_index(
+            position=all_joint_pos[env_ids],
+            velocity=torch.zeros_like(all_joint_pos[env_ids]),
             env_ids=env_ids,
         )
-        robot.set_joint_position_target(all_joint_pos[env_ids], env_ids=env_ids)
+        robot.actuators.target_command.set_position_index(
+            value=all_joint_pos[env_ids], env_ids=env_ids
+        )
 
         for object_index, scene_object in enumerate(scene_objects):
             pose = torch.as_tensor(
@@ -268,9 +270,11 @@ def main() -> None:
                 device=raw_env.device,
             ).clone()
             pose[:3] += origins[slot]
-            scene_object.write_root_pose_to_sim(pose.unsqueeze(0), env_ids=env_ids)
-            scene_object.write_root_velocity_to_sim(
-                torch.zeros(1, 6, device=raw_env.device), env_ids=env_ids
+            scene_object.write_root_pose_to_sim_index(
+                root_pose=pose.unsqueeze(0), env_ids=env_ids
+            )
+            scene_object.write_root_velocity_to_sim_index(
+                root_velocity=torch.zeros(1, 6, device=raw_env.device), env_ids=env_ids
             )
 
     def render_frame() -> dict[str, torch.Tensor]:
@@ -342,7 +346,10 @@ def main() -> None:
 
                 if args_cli.verify:
                     achieved = (
-                        robot.data.joint_pos[slot, joint_ids].detach().cpu().numpy()
+                        robot.data.joint_pos.torch[slot, joint_ids]
+                        .detach()
+                        .cpu()
+                        .numpy()
                     )
                     max_joint_error = max(
                         max_joint_error,
@@ -350,7 +357,7 @@ def main() -> None:
                     )
                     for object_index, scene_object in enumerate(scene_objects):
                         object_position = (
-                            (scene_object.data.root_pos_w[slot] - origins[slot])
+                            (scene_object.data.root_pos_w.torch[slot] - origins[slot])
                             .detach()
                             .cpu()
                             .numpy()

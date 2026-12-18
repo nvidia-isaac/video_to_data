@@ -50,19 +50,22 @@ class DualHandReplay:
             replay.left_wrist_position, dtype=torch.float32, device=device
         )
         if replay.wrist_orientation_format == "wxyz":
-            self.right_wrist_wxyz = torch.tensor(
+            # Convert WXYZ from parquet to Isaac Lab 3.0 XYZW.
+            r_wxyz = torch.tensor(
                 replay.right_wrist_orientation, dtype=torch.float32, device=device
             )
-            self.left_wrist_wxyz = torch.tensor(
+            l_wxyz = torch.tensor(
                 replay.left_wrist_orientation, dtype=torch.float32, device=device
             )
+            self.right_wrist_wxyz = r_wxyz[..., [1, 2, 3, 0]]
+            self.left_wrist_wxyz = l_wxyz[..., [1, 2, 3, 0]]
         else:
             r = [
-                R.from_euler("XYZ", xyz, degrees=False).as_quat(scalar_first=True)
+                R.from_euler("XYZ", xyz, degrees=False).as_quat(scalar_first=False)
                 for xyz in replay.right_wrist_orientation
             ]
             l = [
-                R.from_euler("XYZ", xyz, degrees=False).as_quat(scalar_first=True)
+                R.from_euler("XYZ", xyz, degrees=False).as_quat(scalar_first=False)
                 for xyz in replay.left_wrist_orientation
             ]
             self.right_wrist_wxyz = torch.tensor(r, dtype=torch.float32, device=device)
@@ -110,9 +113,11 @@ def _write_one_hand(
 ) -> None:
     # Per-env frame index -> per-env pose/joints (handles staggered resets).
     pos = wrist_pos[frame_idx] + env_origins  # (N, 3)
-    wxyz = wrist_wxyz[frame_idx]  # (N, 4)
-    robot.write_root_pose_to_sim(torch.cat([pos, wxyz], dim=-1))
-    robot.write_root_velocity_to_sim(torch.zeros(frame_idx.shape[0], 6, device=device))
+    wxyz = wrist_wxyz[frame_idx]  # (N, 4) xyzw
+    robot.write_root_pose_to_sim_index(root_pose=torch.cat([pos, wxyz], dim=-1))
+    robot.write_root_velocity_to_sim_index(
+        root_velocity=torch.zeros(frame_idx.shape[0], 6, device=device)
+    )
     joints = finger_joints[frame_idx]  # (N, n_parquet)
     if reorder is not None:
         sim_joints = torch.zeros(
@@ -121,7 +126,8 @@ def _write_one_hand(
         sim_joints[:, reorder] = joints
     else:
         sim_joints = joints
-    robot.write_joint_state_to_sim(sim_joints, torch.zeros_like(sim_joints))
+    robot.write_joint_position_to_sim_index(position=sim_joints)
+    robot.write_joint_velocity_to_sim_index(velocity=torch.zeros_like(sim_joints))
 
 
 def write_dual_hand_frame_per_env(

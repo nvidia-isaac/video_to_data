@@ -254,7 +254,7 @@ class Trajectory:
                 replay.object_traj.root_wxyz,
                 dtype=torch.float32,
                 device=device,
-            )
+            )[..., [1, 2, 3, 0]]
         else:
             self.object_root_pos = torch.empty(0, 3, dtype=torch.float32, device=device)
             self.object_root_wxyz = torch.empty(
@@ -268,7 +268,7 @@ class Trajectory:
             )
             self.robot_root_wxyz = torch.tensor(
                 replay.robot_root_wxyz, dtype=torch.float32, device=device
-            )
+            )[..., [1, 2, 3, 0]]
             self.robot_joint_pos = torch.tensor(
                 replay.robot_joint_positions, dtype=torch.float32, device=device
             )
@@ -300,17 +300,17 @@ class Trajectory:
             if replay.wrist_orientation_format == "wxyz":
                 self.right_wrist_wxyz = torch.tensor(
                     replay.right_wrist_orientation, dtype=torch.float32, device=device
-                )
+                )[..., [1, 2, 3, 0]]
                 self.left_wrist_wxyz = torch.tensor(
                     replay.left_wrist_orientation, dtype=torch.float32, device=device
-                )
+                )[..., [1, 2, 3, 0]]
             else:
                 right_wxyz = [
-                    R.from_euler("XYZ", xyz, degrees=False).as_quat(scalar_first=True)
+                    R.from_euler("XYZ", xyz, degrees=False).as_quat(scalar_first=False)
                     for xyz in replay.right_wrist_orientation
                 ]
                 left_wxyz = [
-                    R.from_euler("XYZ", xyz, degrees=False).as_quat(scalar_first=True)
+                    R.from_euler("XYZ", xyz, degrees=False).as_quat(scalar_first=False)
                     for xyz in replay.left_wrist_orientation
                 ]
                 self.right_wrist_wxyz = torch.tensor(
@@ -363,8 +363,10 @@ def _write_single_robot_frame(
     root_wxyz = traj.robot_root_wxyz[t].unsqueeze(0).expand(num_envs, -1)
     root_pos_w = root_pos + env_origins
     root_pose = torch.cat([root_pos_w, root_wxyz], dim=-1)
-    robot.write_root_pose_to_sim(root_pose)
-    robot.write_root_velocity_to_sim(torch.zeros(num_envs, 6, device=device))
+    robot.write_root_pose_to_sim_index(root_pose=root_pose)
+    robot.write_root_velocity_to_sim_index(
+        root_velocity=torch.zeros(num_envs, 6, device=device)
+    )
 
     joint_pos_t = traj.robot_joint_pos[t].unsqueeze(0).expand(num_envs, -1)
     if reorder is not None:
@@ -372,7 +374,8 @@ def _write_single_robot_frame(
         sim_jpos[:, reorder] = joint_pos_t
     else:
         sim_jpos = joint_pos_t
-    robot.write_joint_state_to_sim(sim_jpos, torch.zeros_like(sim_jpos))
+    robot.write_joint_position_to_sim_index(position=sim_jpos)
+    robot.write_joint_velocity_to_sim_index(velocity=torch.zeros_like(sim_jpos))
 
 
 def _write_dual_hand_frame(
@@ -391,14 +394,18 @@ def _write_dual_hand_frame(
     right_pos = traj.right_wrist_pos[t].unsqueeze(0).expand(num_envs, -1) + env_origins
     right_wxyz = traj.right_wrist_wxyz[t].unsqueeze(0).expand(num_envs, -1)
     right_pose = torch.cat([right_pos, right_wxyz], dim=-1)
-    right_robot.write_root_pose_to_sim(right_pose)
-    right_robot.write_root_velocity_to_sim(torch.zeros(num_envs, 6, device=device))
+    right_robot.write_root_pose_to_sim_index(root_pose=right_pose)
+    right_robot.write_root_velocity_to_sim_index(
+        root_velocity=torch.zeros(num_envs, 6, device=device)
+    )
 
     left_pos = traj.left_wrist_pos[t].unsqueeze(0).expand(num_envs, -1) + env_origins
     left_wxyz = traj.left_wrist_wxyz[t].unsqueeze(0).expand(num_envs, -1)
     left_pose = torch.cat([left_pos, left_wxyz], dim=-1)
-    left_robot.write_root_pose_to_sim(left_pose)
-    left_robot.write_root_velocity_to_sim(torch.zeros(num_envs, 6, device=device))
+    left_robot.write_root_pose_to_sim_index(root_pose=left_pose)
+    left_robot.write_root_velocity_to_sim_index(
+        root_velocity=torch.zeros(num_envs, 6, device=device)
+    )
 
     right_joints = traj.right_finger_joints[t].unsqueeze(0).expand(num_envs, -1)
     if right_reorder is not None:
@@ -408,9 +415,9 @@ def _write_dual_hand_frame(
         right_sim_joints[:, right_reorder] = right_joints
     else:
         right_sim_joints = right_joints
-    right_robot.write_joint_state_to_sim(
-        right_sim_joints,
-        torch.zeros_like(right_sim_joints),
+    right_robot.write_joint_position_to_sim_index(position=right_sim_joints)
+    right_robot.write_joint_velocity_to_sim_index(
+        velocity=torch.zeros_like(right_sim_joints)
     )
 
     left_joints = traj.left_finger_joints[t].unsqueeze(0).expand(num_envs, -1)
@@ -421,9 +428,9 @@ def _write_dual_hand_frame(
         left_sim_joints[:, left_reorder] = left_joints
     else:
         left_sim_joints = left_joints
-    left_robot.write_joint_state_to_sim(
-        left_sim_joints,
-        torch.zeros_like(left_sim_joints),
+    left_robot.write_joint_position_to_sim_index(position=left_sim_joints)
+    left_robot.write_joint_velocity_to_sim_index(
+        velocity=torch.zeros_like(left_sim_joints)
     )
 
 
@@ -441,8 +448,10 @@ def _write_object_frame(
     obj_wxyz = traj.object_root_wxyz[t].unsqueeze(0).expand(num_envs, -1)
     obj_pos_w = obj_pos + env_origins
     obj_pose = torch.cat([obj_pos_w, obj_wxyz], dim=-1)
-    obj.write_root_pose_to_sim(obj_pose)
-    obj.write_root_velocity_to_sim(torch.zeros(num_envs, 6, device=device))
+    obj.write_root_pose_to_sim_index(root_pose=obj_pose)
+    obj.write_root_velocity_to_sim_index(
+        root_velocity=torch.zeros(num_envs, 6, device=device)
+    )
 
 
 # =============================================================================
@@ -835,13 +844,13 @@ def main() -> None:
             assert robot is not None
             if left_palm_marker is not None and left_palm_idx is not None:
                 left_palm_marker.visualize(
-                    translations=robot.data.body_pos_w[:, left_palm_idx, :],
-                    orientations=robot.data.body_quat_w[:, left_palm_idx, :],
+                    translations=robot.data.body_pos_w.torch[:, left_palm_idx, :],
+                    orientations=robot.data.body_quat_w.torch[:, left_palm_idx, :],
                 )
             if right_palm_marker is not None and right_palm_idx is not None:
                 right_palm_marker.visualize(
-                    translations=robot.data.body_pos_w[:, right_palm_idx, :],
-                    orientations=robot.data.body_quat_w[:, right_palm_idx, :],
+                    translations=robot.data.body_pos_w.torch[:, right_palm_idx, :],
+                    orientations=robot.data.body_quat_w.torch[:, right_palm_idx, :],
                 )
         else:
             if left_palm_marker is not None:
@@ -878,13 +887,13 @@ def main() -> None:
         # env-0's Z is sufficient to drive the single USD visibility flag.
         if left_foot_marker is not None and left_ankle_idx is not None:
             assert robot is not None
-            ankle_pos = robot.data.body_pos_w[:, left_ankle_idx, :]
+            ankle_pos = robot.data.body_pos_w.torch[:, left_ankle_idx, :]
             left_foot_marker.visualize(translations=ankle_pos)
             z_rel = (ankle_pos[0, 2] - env_origins[0, 2]).item()
             left_foot_marker.set_visibility(z_rel < FOOT_CONTACT_Z_THRESHOLD)
         if right_foot_marker is not None and right_ankle_idx is not None:
             assert robot is not None
-            ankle_pos = robot.data.body_pos_w[:, right_ankle_idx, :]
+            ankle_pos = robot.data.body_pos_w.torch[:, right_ankle_idx, :]
             right_foot_marker.visualize(translations=ankle_pos)
             z_rel = (ankle_pos[0, 2] - env_origins[0, 2]).item()
             right_foot_marker.set_visibility(z_rel < FOOT_CONTACT_Z_THRESHOLD)

@@ -103,20 +103,20 @@ def reset_robot_to_trajectory_start(
             min=command.cfg.reset_root_height_min
         )
 
-    # --- Yaw-only root quaternion ---
+    # --- Yaw-only root quaternion (XYZW, Isaac Lab 3.0) ---
     if command.cfg.reset_yaw_only:
-        w = initial_root_quat[:, 0]
-        x = initial_root_quat[:, 1]
-        y = initial_root_quat[:, 2]
-        z = initial_root_quat[:, 3]
+        x = initial_root_quat[:, 0]
+        y = initial_root_quat[:, 1]
+        z = initial_root_quat[:, 2]
+        w = initial_root_quat[:, 3]
         yaw = torch.atan2(2.0 * (w * z + x * y), 1.0 - 2.0 * (y * y + z * z))
         half_yaw = yaw * 0.5
         initial_root_quat = torch.stack(
             [
-                torch.cos(half_yaw),
                 torch.zeros_like(half_yaw),
                 torch.zeros_like(half_yaw),
                 torch.sin(half_yaw),
+                torch.cos(half_yaw),
             ],
             dim=-1,
         )
@@ -165,22 +165,26 @@ def reset_robot_to_trajectory_start(
             dtype=initial_joint_pos.dtype,
             device=env.device,
         ).uniform_(float(noise_range[0]), float(noise_range[1]))
-        limits = robot.data.joint_pos_limits[env_ids][:, joint_ids]
+        limits = robot.data.joint_pos_limits.torch[env_ids][:, joint_ids]
         initial_joint_pos[:, joint_ids] = (
             initial_joint_pos[:, joint_ids] + offsets
         ).clamp(min=limits[..., 0], max=limits[..., 1])
 
     # --- Write to sim ---
     root_pos_w = initial_root_pos + env.scene.env_origins[env_ids]
-    robot.write_root_pose_to_sim(
-        torch.cat([root_pos_w, initial_root_quat], dim=-1), env_ids=env_ids
+    robot.write_root_pose_to_sim_index(
+        root_pose=torch.cat([root_pos_w, initial_root_quat], dim=-1), env_ids=env_ids
     )
-    robot.write_root_velocity_to_sim(
-        torch.zeros_like(robot.data.root_vel_w[env_ids]), env_ids=env_ids
+    robot.write_root_velocity_to_sim_index(
+        root_velocity=torch.zeros_like(robot.data.root_vel_w.torch[env_ids]),
+        env_ids=env_ids,
     )
-    robot.write_joint_state_to_sim(
-        initial_joint_pos,
-        torch.zeros_like(robot.data.joint_vel[env_ids]),
+    robot.write_joint_position_to_sim_index(
+        position=initial_joint_pos,
+        env_ids=env_ids,
+    )
+    robot.write_joint_velocity_to_sim_index(
+        velocity=torch.zeros_like(robot.data.joint_vel.torch[env_ids]),
         env_ids=env_ids,
     )
 
@@ -227,11 +231,11 @@ def reset_robot_to_trajectory_start(
         old_quat = object_pose[..., 3:7].clone()
         cosine = torch.cos(0.5 * yaw)
         sine = torch.sin(0.5 * yaw)
-        # World-frame yaw: q_new = q_yaw * q_old, with quaternions in wxyz order.
-        object_pose[..., 3] = cosine * old_quat[..., 0] - sine * old_quat[..., 3]
-        object_pose[..., 4] = cosine * old_quat[..., 1] - sine * old_quat[..., 2]
-        object_pose[..., 5] = cosine * old_quat[..., 2] + sine * old_quat[..., 1]
-        object_pose[..., 6] = cosine * old_quat[..., 3] + sine * old_quat[..., 0]
+        # World-frame yaw: q_new = q_yaw * q_old, with quaternions in xyzw order.
+        object_pose[..., 3] = cosine * old_quat[..., 0] - sine * old_quat[..., 1]
+        object_pose[..., 4] = cosine * old_quat[..., 1] + sine * old_quat[..., 0]
+        object_pose[..., 5] = cosine * old_quat[..., 2] + sine * old_quat[..., 3]
+        object_pose[..., 6] = cosine * old_quat[..., 3] - sine * old_quat[..., 2]
     object_velocity = torch.zeros(
         object_pose.shape[0],
         object_pose.shape[1],
@@ -251,9 +255,11 @@ def reset_robot_to_trajectory_start(
             object_joint_pos = object_joint_pos.unsqueeze(-1)
 
     for object_idx, scene_object in enumerate(scene_objects):
-        scene_object.write_root_pose_to_sim(object_pose[:, object_idx], env_ids=env_ids)
-        scene_object.write_root_velocity_to_sim(
-            object_velocity[:, object_idx], env_ids=env_ids
+        scene_object.write_root_pose_to_sim_index(
+            root_pose=object_pose[:, object_idx], env_ids=env_ids
+        )
+        scene_object.write_root_velocity_to_sim_index(
+            root_velocity=object_velocity[:, object_idx], env_ids=env_ids
         )
         if isinstance(scene_object, Articulation) and object_joint_pos is not None:
             if len(scene_objects) > 1:
@@ -261,8 +267,11 @@ def reset_robot_to_trajectory_start(
                     "Multi-object trajectory reset currently supports separate "
                     "RigidObject assets or a single Articulation asset."
                 )
-            scene_object.write_joint_state_to_sim(
-                object_joint_pos,
-                torch.zeros_like(scene_object.data.joint_vel[env_ids]),
+            scene_object.write_joint_position_to_sim_index(
+                position=object_joint_pos,
+                env_ids=env_ids,
+            )
+            scene_object.write_joint_velocity_to_sim_index(
+                velocity=torch.zeros_like(scene_object.data.joint_vel.torch[env_ids]),
                 env_ids=env_ids,
             )

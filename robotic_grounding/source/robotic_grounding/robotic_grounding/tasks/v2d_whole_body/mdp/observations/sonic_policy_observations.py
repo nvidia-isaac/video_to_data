@@ -33,7 +33,7 @@ def joint_pos(
         Joint positions (num_envs, num_joints)
     """
     asset = env.scene[asset_cfg.name]
-    joint_pos = asset.data.joint_pos
+    joint_pos = asset.data.joint_pos.torch
 
     if sonic_joints_only:
         if action_name is None:
@@ -64,7 +64,7 @@ def joint_pos_rel(
         Joint positions (num_envs, num_joints)
     """
     asset = env.scene[asset_cfg.name]
-    joint_pos = asset.data.joint_pos - asset.data.default_joint_pos
+    joint_pos = asset.data.joint_pos.torch - asset.data.default_joint_pos.torch
 
     if sonic_joints_only:
         if action_name is None:
@@ -95,7 +95,7 @@ def joint_vel_rel(
         Joint velocities (num_envs, num_joints)
     """
     asset = env.scene[asset_cfg.name]
-    joint_vel = asset.data.joint_vel
+    joint_vel = asset.data.joint_vel.torch
 
     if sonic_joints_only:
         if action_name is None:

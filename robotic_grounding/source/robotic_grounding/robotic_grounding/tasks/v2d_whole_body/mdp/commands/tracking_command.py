@@ -642,7 +642,7 @@ class TrackingCommand(CommandTerm):
     def _precompute_contact_positions_in_object_frame(self) -> None:
         """Transform contact positions and normals into per-body object/COM frames."""
         object_o_t_com = torch.cat(
-            [obj.data.body_com_pose_b for obj in self.objects], dim=1
+            [obj.data.body_com_pose_b.torch for obj in self.objects], dim=1
         ).float()
         object_o_p_com = object_o_t_com[..., :3].mean(dim=0)
         object_o_q_com = object_o_t_com[0, :, 3:7]
@@ -877,46 +877,46 @@ class TrackingCommand(CommandTerm):
     @property
     def robot_anchor_pos_w(self) -> torch.Tensor:
         """Current anchor (pelvis) position in world frame. (E, 3)."""
-        return self.robot.data.body_pos_w[:, self._anchor_body_id]
+        return self.robot.data.body_pos_w.torch[:, self._anchor_body_id]
 
     @property
     def robot_anchor_quat_w(self) -> torch.Tensor:
         """Current anchor (pelvis) quaternion in world frame. (E, 4)."""
-        return self.robot.data.body_quat_w[:, self._anchor_body_id]
+        return self.robot.data.body_quat_w.torch[:, self._anchor_body_id]
 
     @property
     def robot_joint_pos(self) -> torch.Tensor:
         """Current tracked joint positions. (E, J)."""
-        return self.robot.data.joint_pos[:, self._tracked_joint_ids]
+        return self.robot.data.joint_pos.torch[:, self._tracked_joint_ids]
 
     @property
     def robot_joint_vel(self) -> torch.Tensor:
         """Current tracked joint velocities. (E, J)."""
-        return self.robot.data.joint_vel[:, self._tracked_joint_ids]
+        return self.robot.data.joint_vel.torch[:, self._tracked_joint_ids]
 
     @property
     def robot_ee_pos_w(self) -> torch.Tensor:
         """Current EE positions in world frame. (E, num_ee, 3)."""
         if hasattr(self, "ee_link_ids") and self.ee_link_ids:
-            return self.robot.data.body_pos_w[:, self.ee_link_ids]
+            return self.robot.data.body_pos_w.torch[:, self.ee_link_ids]
         return torch.zeros(self.num_envs, 0, 3, device=self.device)
 
     @property
     def robot_ee_quat_w(self) -> torch.Tensor:
         """Current EE quaternions in world frame. (E, num_ee, 4)."""
         if hasattr(self, "ee_link_ids") and self.ee_link_ids:
-            return self.robot.data.body_quat_w[:, self.ee_link_ids]
+            return self.robot.data.body_quat_w.torch[:, self.ee_link_ids]
         return torch.zeros(self.num_envs, 0, 4, device=self.device)
 
     @property
     def object_pos_w(self) -> torch.Tensor:
         """Current object position in world frame. (E, 3)."""
-        return self.object.data.root_pos_w
+        return self.object.data.root_pos_w.torch
 
     @property
     def object_quat_w(self) -> torch.Tensor:
         """Current object quaternion in world frame. (E, 4)."""
-        return self.object.data.root_quat_w
+        return self.object.data.root_quat_w.torch
 
     @property
     def encoder_mode(self) -> torch.Tensor:
@@ -1115,7 +1115,7 @@ class TrackingCommand(CommandTerm):
         """(E, 3) current left wrist position in env frame."""
         if self._left_wrist_body_id is not None:
             return (
-                self.robot.data.body_pos_w[:, self._left_wrist_body_id]
+                self.robot.data.body_pos_w.torch[:, self._left_wrist_body_id]
                 - self._env_origins
             )
         return torch.zeros(self.num_envs, 3, device=self.device)
@@ -1125,7 +1125,7 @@ class TrackingCommand(CommandTerm):
         """(E, 3) current right wrist position in env frame."""
         if self._right_wrist_body_id is not None:
             return (
-                self.robot.data.body_pos_w[:, self._right_wrist_body_id]
+                self.robot.data.body_pos_w.torch[:, self._right_wrist_body_id]
                 - self._env_origins
             )
         return torch.zeros(self.num_envs, 3, device=self.device)
@@ -1135,10 +1135,10 @@ class TrackingCommand(CommandTerm):
         """(E, 4) current left wrist quaternion."""
         if self._left_wrist_body_id is not None:
             return math_utils.quat_unique(
-                self.robot.data.body_quat_w[:, self._left_wrist_body_id]
+                self.robot.data.body_quat_w.torch[:, self._left_wrist_body_id]
             )
         quat = torch.zeros(self.num_envs, 4, device=self.device)
-        quat[:, 0] = 1.0
+        quat[:, 3] = 1.0
         return quat
 
     @property
@@ -1146,10 +1146,10 @@ class TrackingCommand(CommandTerm):
         """(E, 4) current right wrist quaternion."""
         if self._right_wrist_body_id is not None:
             return math_utils.quat_unique(
-                self.robot.data.body_quat_w[:, self._right_wrist_body_id]
+                self.robot.data.body_quat_w.torch[:, self._right_wrist_body_id]
             )
         quat = torch.zeros(self.num_envs, 4, device=self.device)
-        quat[:, 0] = 1.0
+        quat[:, 3] = 1.0
         return quat
 
     def get_command_contact_object_position_orientation(
@@ -1177,7 +1177,7 @@ class TrackingCommand(CommandTerm):
     def left_hand_fingertip_position_e(self) -> torch.Tensor:
         """(E, K, 3) current left fingertip positions in env frame."""
         if self._left_fingertip_body_ids:
-            return self.robot.data.body_pos_w[
+            return self.robot.data.body_pos_w.torch[
                 :, self._left_fingertip_body_ids
             ] - self._env_origins.unsqueeze(1)
         return torch.zeros(self.num_envs, 0, 3, device=self.device)
@@ -1186,7 +1186,7 @@ class TrackingCommand(CommandTerm):
     def right_hand_fingertip_position_e(self) -> torch.Tensor:
         """(E, K, 3) current right fingertip positions in env frame."""
         if self._right_fingertip_body_ids:
-            return self.robot.data.body_pos_w[
+            return self.robot.data.body_pos_w.torch[
                 :, self._right_fingertip_body_ids
             ] - self._env_origins.unsqueeze(1)
         return torch.zeros(self.num_envs, 0, 3, device=self.device)
@@ -1243,7 +1243,7 @@ class TrackingCommand(CommandTerm):
     def object_position_e(self) -> torch.Tensor:
         """Object body positions in env frame. (E, B, 3) over all object bodies."""
         object_position_w = torch.cat(
-            [obj.data.body_link_pos_w for obj in self.objects], dim=1
+            [obj.data.body_link_pos_w.torch for obj in self.objects], dim=1
         )
         return (object_position_w - self._env_origins.unsqueeze(1)).float()
 
@@ -1251,7 +1251,7 @@ class TrackingCommand(CommandTerm):
     def object_orientation_e(self) -> torch.Tensor:
         """Object body quaternions in env frame. (E, B, 4) over all object bodies."""
         return torch.cat(
-            [obj.data.body_link_quat_w for obj in self.objects], dim=1
+            [obj.data.body_link_quat_w.torch for obj in self.objects], dim=1
         ).float()
 
     @property
@@ -1273,7 +1273,7 @@ class TrackingCommand(CommandTerm):
     def object_com_position_and_wxyz_w(self) -> torch.Tensor:
         """(E, num_bodies, 7) object COM state."""
         return torch.cat(
-            [obj.data.body_com_state_w[..., :7] for obj in self.objects], dim=1
+            [obj.data.body_com_state_w.torch[..., :7] for obj in self.objects], dim=1
         ).float()
 
     # ------------------------------------------------------------------
@@ -1284,14 +1284,14 @@ class TrackingCommand(CommandTerm):
     def left_hand_finger_joint_pos(self) -> torch.Tensor:
         """Current left finger joint positions. (E, J_left)."""
         if self._left_finger_joint_ids:
-            return self.robot.data.joint_pos[:, self._left_finger_joint_ids]
+            return self.robot.data.joint_pos.torch[:, self._left_finger_joint_ids]
         return torch.zeros(self.num_envs, 0, device=self.device)
 
     @property
     def right_hand_finger_joint_pos(self) -> torch.Tensor:
         """Current right finger joint positions. (E, J_right)."""
         if self._right_finger_joint_ids:
-            return self.robot.data.joint_pos[:, self._right_finger_joint_ids]
+            return self.robot.data.joint_pos.torch[:, self._right_finger_joint_ids]
         return torch.zeros(self.num_envs, 0, device=self.device)
 
     @property
@@ -1504,7 +1504,7 @@ class TrackingCommand(CommandTerm):
             if wrist_body_id is not None:
                 self.metrics[f"{side}_hand_wrist_wxyz_error"] = (
                     math_utils.quat_error_magnitude(
-                        self.robot.data.body_quat_w[:, wrist_body_id],
+                        self.robot.data.body_quat_w.torch[:, wrist_body_id],
                         wrist_pose_command_e[:, 3:],
                     )
                 )
@@ -1602,8 +1602,8 @@ class TrackingCommand(CommandTerm):
                     orientations=self.command_ee_quat_w[:, i],
                 )
             if ee_name in self.wrist_pose_visualizer and self.ee_link_ids:
-                wrist_pos = self.robot.data.body_pos_w[:, self.ee_link_ids[i]]
-                wrist_quat = self.robot.data.body_quat_w[:, self.ee_link_ids[i]]
+                wrist_pos = self.robot.data.body_pos_w.torch[:, self.ee_link_ids[i]]
+                wrist_quat = self.robot.data.body_quat_w.torch[:, self.ee_link_ids[i]]
                 self.wrist_pose_visualizer[ee_name].visualize(
                     translations=wrist_pos,
                     orientations=wrist_quat,
@@ -1695,7 +1695,7 @@ class TrackingCommand(CommandTerm):
         num_contacts = getattr(self, f"num_robot_contacts_{side}", 0)
         if sensors:
             raw = torch.nan_to_num(
-                torch.cat([s.data.contact_pos_w for s in sensors], dim=1), nan=0.0
+                torch.cat([s.data.contact_pos_w.torch for s in sensors], dim=1), nan=0.0
             )
             return raw.view(self.num_envs, self.num_bodies, num_contacts, 3)
         return torch.zeros(self.num_envs, 0, 0, 3, device=self.device)
@@ -1711,9 +1711,11 @@ class TrackingCommand(CommandTerm):
         sensors = getattr(self, f"object_to_{side}_hand_contact_sensors", [])
         num_contacts = getattr(self, f"num_robot_contacts_{side}", 0)
         if sensors:
-            H = sensors[0].data.force_matrix_w_history.shape[1]
+            H = sensors[0].data.force_matrix_w_history.torch.shape[1]
             raw = torch.nan_to_num(
-                torch.cat([s.data.force_matrix_w_history for s in sensors], dim=2),
+                torch.cat(
+                    [s.data.force_matrix_w_history.torch for s in sensors], dim=2
+                ),
                 nan=0.0,
             )
             return raw.view(self.num_envs, H, self.num_bodies, num_contacts, 3)

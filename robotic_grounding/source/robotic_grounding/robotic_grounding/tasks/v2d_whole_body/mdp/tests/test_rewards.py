@@ -107,7 +107,7 @@ class TestTrackingRewards(unittest.TestCase):
 
     def test_motion_object_position_error_exp_zero_error(self) -> None:
         """Test that object position reward is 1 when tracking error is 0."""
-        self.env.scene["object"].data.root_pos_w[
+        self.env.scene["object"].data.root_pos_w.torch[
             :
         ] = self.tracking_cmd.command_object_pos_w.clone()
         reward = tracking_rewards.motion_object_position_error_exp(
@@ -126,10 +126,10 @@ class TestTrackingRewards(unittest.TestCase):
 
     def test_motion_object_position_error_exp_nonzero_error(self) -> None:
         """Test that object position reward is less than 1 when tracking error is nonzero."""
-        self.env.scene["object"].data.root_pos_w[
+        self.env.scene["object"].data.root_pos_w.torch[
             :
         ] = self.tracking_cmd.command_object_pos_w.clone()
-        self.env.scene["object"].data.root_pos_w[:, 0] += 1.0
+        self.env.scene["object"].data.root_pos_w.torch[:, 0] += 1.0
         reward = tracking_rewards.motion_object_position_error_exp(
             self.env, command_name="motion", std=1.0
         )
@@ -140,7 +140,7 @@ class TestTrackingRewards(unittest.TestCase):
 
     def test_motion_object_orientation_error_exp_zero_error(self) -> None:
         """Test that object orientation reward is 1 when tracking error is 0."""
-        self.env.scene["object"].data.root_quat_w[
+        self.env.scene["object"].data.root_quat_w.torch[
             :
         ] = self.tracking_cmd.command_object_quat_w.clone()
         reward = tracking_rewards.motion_object_orientation_error_exp(
@@ -159,7 +159,7 @@ class TestTrackingRewards(unittest.TestCase):
 
     def test_motion_object_orientation_error_exp_nonzero_error(self) -> None:
         """Test that object orientation reward is less than 1 when tracking error is nonzero."""
-        self.env.scene["object"].data.root_quat_w[:] = torch.tensor(
+        self.env.scene["object"].data.root_quat_w.torch[:] = torch.tensor(
             [0.7071, 0.0, 0.0, 0.7071], device=self.env.device
         ).repeat(self.env.num_envs, 1)
         reward = tracking_rewards.motion_object_orientation_error_exp(

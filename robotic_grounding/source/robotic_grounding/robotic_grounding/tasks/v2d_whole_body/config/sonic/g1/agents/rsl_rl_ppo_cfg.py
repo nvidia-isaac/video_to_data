@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 from isaaclab.utils import configclass
 from isaaclab_rl.rsl_rl import (
+    RslRlMLPModelCfg,
     RslRlOnPolicyRunnerCfg,
-    RslRlPpoActorCriticCfg,
     RslRlPpoAlgorithmCfg,
 )
 
@@ -16,13 +16,18 @@ class G1SonicRslRlPpoCfg(RslRlOnPolicyRunnerCfg):
     max_iterations = 100_000
     save_interval = 500
     experiment_name = "g1_sonic"
-    empirical_normalization = True
+    obs_groups = {"actor": ["policy"], "critic": ["policy"]}
 
-    policy = RslRlPpoActorCriticCfg(
-        init_noise_std=0.5,
-        actor_hidden_dims=[1024, 512, 256, 128],
-        critic_hidden_dims=[1024, 512, 256, 128],
+    actor = RslRlMLPModelCfg(
+        hidden_dims=[1024, 512, 256, 128],
         activation="elu",
+        obs_normalization=True,
+        distribution_cfg=RslRlMLPModelCfg.GaussianDistributionCfg(init_std=0.5),
+    )
+    critic = RslRlMLPModelCfg(
+        hidden_dims=[1024, 512, 256, 128],
+        activation="elu",
+        obs_normalization=True,
     )
     algorithm = RslRlPpoAlgorithmCfg(
         value_loss_coef=1.0,
@@ -47,11 +52,16 @@ class G1SonicReconHandRslRlPpoCfg(G1SonicRslRlPpoCfg):
     experiment_name = "g1_sonic_recon_hand"
     max_iterations = 5_000
 
-    policy = RslRlPpoActorCriticCfg(
-        init_noise_std=0.5,
-        actor_hidden_dims=[1024, 512, 256, 128],
-        critic_hidden_dims=[1024, 512, 256, 128],
+    actor = RslRlMLPModelCfg(
+        hidden_dims=[1024, 512, 256, 128],
         activation="elu",
+        obs_normalization=True,
+        distribution_cfg=RslRlMLPModelCfg.GaussianDistributionCfg(init_std=0.5),
+    )
+    critic = RslRlMLPModelCfg(
+        hidden_dims=[1024, 512, 256, 128],
+        activation="elu",
+        obs_normalization=True,
     )
     algorithm = RslRlPpoAlgorithmCfg(
         value_loss_coef=1.0,

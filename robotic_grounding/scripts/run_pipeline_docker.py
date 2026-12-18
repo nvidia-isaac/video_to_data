@@ -548,7 +548,11 @@ for seq_dir in "${{SEQ_DIRS[@]}}"; do
       --task Sharpa-V2D-v0-Play --motion_file "$seq_dir" --num_envs 1 --headless \
       --record_video --output_dir "$tmp" --video_length 300 \
       --success_marker "$seq_dir/.dummy_agent_ok" </dev/null >"$LOG_DIR/$sid.log" 2>&1 || true
-    [ -f "$tmp/rl-video-step-0.mp4" ] && mv "$tmp/rl-video-step-0.mp4" "$VIDEO_DIR/$sid.mp4"
+    if [ -f "$tmp/clip_0000.mp4" ]; then
+      mv "$tmp/clip_0000.mp4" "$VIDEO_DIR/$sid.mp4"
+    elif [ -f "$tmp/rl-video-step-0.mp4" ]; then
+      mv "$tmp/rl-video-step-0.mp4" "$VIDEO_DIR/$sid.mp4"
+    fi
     rm -rf "$tmp"
   ) &
   running=$((running+1))

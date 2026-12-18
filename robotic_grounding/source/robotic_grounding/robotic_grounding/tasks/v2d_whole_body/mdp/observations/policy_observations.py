@@ -253,8 +253,8 @@ def wrist_velocity_b(
 
     ee_ids = command.ee_link_ids or []
     if len(ee_ids) >= 2:
-        left_vel_w = robot.data.body_vel_w[:, ee_ids[0], :3]
-        right_vel_w = robot.data.body_vel_w[:, ee_ids[1], :3]
+        left_vel_w = robot.data.body_vel_w.torch[:, ee_ids[0], :3]
+        right_vel_w = robot.data.body_vel_w.torch[:, ee_ids[1], :3]
     else:
         return torch.zeros(env.num_envs, 6, device=env.device)
 
@@ -275,9 +275,9 @@ def wrist_velocity_full_b(
     def _per_wrist(body_id: int | None) -> torch.Tensor:
         if body_id is None:
             return torch.zeros(env.num_envs, 6, device=env.device)
-        quat = robot.data.body_quat_w[:, body_id]
-        lin_w = robot.data.body_lin_vel_w[:, body_id]
-        ang_w = robot.data.body_ang_vel_w[:, body_id]
+        quat = robot.data.body_quat_w.torch[:, body_id]
+        lin_w = robot.data.body_lin_vel_w.torch[:, body_id]
+        ang_w = robot.data.body_ang_vel_w.torch[:, body_id]
         return torch.cat(
             [quat_apply_inverse(quat, lin_w), quat_apply_inverse(quat, ang_w)],
             dim=-1,
@@ -294,7 +294,7 @@ def object_position_b(
     pelvis_pos_w = command.robot_anchor_pos_w
     pelvis_quat_inv = quat_inv(command.robot_anchor_quat_w)
     rot = matrix_from_quat(pelvis_quat_inv)
-    obj_pos_w = command.object.data.root_pos_w
+    obj_pos_w = command.object.data.root_pos_w.torch
     delta = obj_pos_w - pelvis_pos_w
     return torch.bmm(rot, delta.unsqueeze(-1)).squeeze(-1)
 
@@ -305,7 +305,7 @@ def object_orientation_b(
     """Object orientation relative to pelvis as 6D rotation. (num_envs, 6)."""
     command: TrackingCommand = env.command_manager.get_term(command_name)
     pelvis_quat_inv = quat_inv(command.robot_anchor_quat_w)
-    obj_quat_w = command.object.data.root_quat_w
+    obj_quat_w = command.object.data.root_quat_w.torch
     rel_quat = quat_mul(pelvis_quat_inv, obj_quat_w)
     return matrix_from_quat(rel_quat)[..., :2].reshape(env.num_envs, 6)
 
@@ -333,8 +333,8 @@ def hand_object_transform_6d(
     Zeroed when distance exceeds threshold.
     """
     frame_transform = env.scene[frame_transform_cfg.name]
-    pos = frame_transform.data.target_pos_source  # (E, 1, 3)
-    quat = frame_transform.data.target_quat_source  # (E, 1, 4)
+    pos = frame_transform.data.target_pos_source.torch  # (E, 1, 3)
+    quat = frame_transform.data.target_quat_source.torch  # (E, 1, 4)
     rot_6d = matrix_from_quat(quat)[..., :2].reshape(pos.shape[0], pos.shape[1], 6)
     transform = torch.cat([pos, rot_6d], dim=-1)  # (E, 1, 9)
 

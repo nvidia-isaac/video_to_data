@@ -65,18 +65,12 @@ if args_cli.record_video:
 app_launcher = AppLauncher(args_cli)
 simulation_app = app_launcher.app
 
-import gymnasium as gym  # noqa: E402
 import torch  # noqa: E402
 from isaaclab.envs import ManagerBasedRLEnv  # noqa: E402
+from isaaclab.envs.utils.video_recorder_cfg import VideoRecorderCfg  # noqa: E402
+from isaaclab_visualizers.kit import KitVisualizerCfg  # noqa: E402
 from robotic_grounding.tasks.scene_utils.scene_viewer_env_cfg import (  # noqa: E402
     SceneViewerEnvCfg,
-)
-
-# Register for gym.make() + RecordVideo support
-gym.register(
-    id="SceneViewer-v0",
-    entry_point="isaaclab.envs:ManagerBasedRLEnv",
-    disable_env_checker=True,
 )
 
 
@@ -87,23 +81,29 @@ def main() -> None:
 
     if args_cli.record_video:
         os.makedirs(args_cli.output_dir, exist_ok=True)
+        default_viz = getattr(cfg.sim, "default_visualizer_cfg", None)
+        kit_kwargs = {"headless": True}
+        if default_viz is not None:
+            if hasattr(default_viz, "eye"):
+                kit_kwargs["eye"] = default_viz.eye
+            if hasattr(default_viz, "lookat"):
+                kit_kwargs["lookat"] = default_viz.lookat
+        if not isinstance(getattr(cfg.sim, "visualizer_cfgs", None), list):
+            cfg.sim.visualizer_cfgs = []
+        cfg.sim.visualizer_cfgs.append(KitVisualizerCfg(**kit_kwargs))
+        cfg.video_recorders = [
+            VideoRecorderCfg(
+                source="visualizer:kit",
+                output_dir=args_cli.output_dir,
+                video_length=args_cli.video_length,
+                video_interval=0,
+            )
+        ]
 
-        # Use gym.make so RecordVideo can wrap it
-        env = gym.make(
-            "SceneViewer-v0",
-            cfg=cfg,
-            render_mode="rgb_array",
-        )
-        env = gym.wrappers.RecordVideo(
-            env,
-            video_folder=args_cli.output_dir,
-            step_trigger=lambda step: step == 0,
-            video_length=args_cli.video_length,
-            disable_logger=True,
-        )
+        env = ManagerBasedRLEnv(cfg=cfg)
         env.reset()
 
-        actions = torch.zeros(env.unwrapped.num_envs, 0, device=env.unwrapped.device)
+        actions = torch.zeros(env.num_envs, 0, device=env.device)
 
         print(f"[INFO] Scene loaded from: {args_cli.motion_file}")
         print(

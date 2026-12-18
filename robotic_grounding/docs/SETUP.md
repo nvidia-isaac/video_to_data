@@ -49,14 +49,14 @@ right image for each stage automatically.
   PyTorch base.
 - **Retarget image** `robotic-grounding` — IK-retargets hands to the robot, reconstructs
   support surfaces, and renders the visualization. Built locally on top of the **Isaac Lab
-  2.3.2** container base, pulled from NGC (pinned in `workflow/Dockerfile`).
+  3.0.0** container base, pulled from NGC (pinned in `workflow/Dockerfile`).
 
 You drive both from the host with a single script — **`scripts/run_pipeline_docker.py`** —
 which builds the right `docker run` for each stage. You never shell into a container.
 
 ## 2. Prerequisites (host)
 - **Docker** + the [NVIDIA Container Toolkit](https://docs.nvidia.com/datacenter/cloud-native/container-toolkit/install-guide.html); a recent NVIDIA driver + an NVIDIA GPU.
-- **NGC access** — the retarget image builds `FROM nvcr.io/nvidia/isaac-lab:2.3.2`, which Docker
+- **NGC access** — the retarget image builds `FROM nvcr.io/nvidia/isaac-lab:3.0.0`, which Docker
   pulls automatically during the build. Make sure `docker login nvcr.io` (user `$oauthtoken`,
   password = your [NGC API key](https://ngc.nvidia.com/signin)) succeeds before you build. No local Isaac Lab install is needed.
 - **Git LFS**, then pull the **robot** assets:

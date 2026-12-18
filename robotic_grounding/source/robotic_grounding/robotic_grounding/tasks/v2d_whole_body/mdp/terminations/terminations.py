@@ -41,11 +41,11 @@ def robot_state_diverged(
     """
     name = getattr(asset_cfg, "name", None) or "robot"
     data = env.scene[name].data
-    joint_vel = data.joint_vel
+    joint_vel = data.joint_vel.torch
     diverged = ~torch.isfinite(joint_vel).all(dim=1)
     diverged |= (joint_vel.abs() > max_joint_vel).any(dim=1)
-    diverged |= ~torch.isfinite(data.joint_pos).all(dim=1)
-    diverged |= ~torch.isfinite(data.root_state_w).all(dim=1)
+    diverged |= ~torch.isfinite(data.joint_pos.torch).all(dim=1)
+    diverged |= ~torch.isfinite(data.root_state_w.torch).all(dim=1)
     return diverged
 
 

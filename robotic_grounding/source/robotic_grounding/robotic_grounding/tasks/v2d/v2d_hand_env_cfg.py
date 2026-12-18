@@ -404,16 +404,22 @@ class V2DHandEnvCfg(ManagerBasedRLEnvCfg):
         self.decimation = 5  # 20 Hz control
         self.episode_length_s = 20.0  # Overridden by the scene config
         # simulation settings
+        from isaaclab_physx.physics import PhysxCfg  # noqa: PLC0415
+        from isaaclab_visualizers.kit import KitVisualizerCfg  # noqa: PLC0415
+
         self.sim.dt = 0.01  # 100 Hz simulation
         self.sim.render_interval = self.decimation  # 20 Hz rendering
         self.sim.physics_material = self.scene.terrain.physics_material
-        self.sim.physx.bounce_threshold_velocity = 0.2
-        self.sim.physx.gpu_max_rigid_contact_count = 2**23
-        self.sim.physx.gpu_max_rigid_patch_count = 2**23
+        self.sim.physics = PhysxCfg(
+            bounce_threshold_velocity=0.2,
+            gpu_max_rigid_contact_count=2**23,
+            gpu_max_rigid_patch_count=2**23,
+        )
 
-        # viewer settings
-        self.viewer.eye = (-0.5, 0.5, 1.5)
-        self.viewer.lookat = (0.0, 0.0, 1.2)
-        # self.viewer.resolution = (3840, 2160)
-        self.viewer.origin_type = "env"
-        self.viewer.env_index = 6
+        # visualizer / viewport settings
+        self.sim.default_visualizer_cfg = KitVisualizerCfg(
+            eye=(-0.5, 0.5, 1.5),
+            lookat=(0.0, 0.0, 1.2),
+            origin_type="env",
+            origin_env_index=6,
+        )

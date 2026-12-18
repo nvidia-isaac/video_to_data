@@ -43,7 +43,7 @@
         │  产出: processed parquet + object URDF
         ▼
 [Stage 3: 物理仿真与大规模 RL 训练]
-  ├─ Isaac Lab 2.3.2 (USD / PhysX) + RSL-RL PPO
+  ├─ Isaac Lab 3.0.0 (Isaac Sim 6.2 / USD / PhysX) + RSL-RL 5.5.1 PPO
   └─ FlashCHORD (Newton 1.2.0 + MuJoCo-Warp 3.8.1 + JAX 0.10.2) + PPO / FlashSAC
         │  产出: Expert 策略 (RSL-RL .pt / ONNX / FlashCHORD)
         ▼
@@ -70,7 +70,7 @@
 | **手/物/相机联合精修** | **gsplat 1.4.0**（2DGS） | `gsplat==1.4.0` + VGG16 感知损失 (`refine_simple.py`) | `reconstruction/modules/v2d_gsplat_refinement/` | Docker / `uv` | 背景高斯由 Depth Pro 2-L 深度反投影初始化，仅辅助前景位姿优化，无法导出为仿真场景 |
 | **完整场景重建** | **缺失**（已移除旧简易圆盘支撑面） | — | — | — | 原 `support_recon.py` 简易圆盘支撑面及下游加载逻辑已彻底移除；待接入完整背景视觉/碰撞几何、多物体关系与铰接结构 |
 | **Retargeting** | **EMR** (`Beat-in-our-hearts/EMR`) + `v2d_task_library_loader` | `emr==0.2.6` + `frax==0.2.0` + `elastiqp[jax]`（CPU float64，无 Pink / Pinocchio 重定向依赖） | `robotic_grounding/.../retarget/emr_backend.py`、`robotic_grounding/scripts/retarget/` | Docker (`/opt/emr-venv`) / `uv` (`v2d_retarget_emr`) | 物体交互网格感知双手 Sharpa Wave (`InteractionMeshRetargeter` / `DexterousTeleopRetargeter`)、SOMA→G1 全身 (`LocomotionRetargeter`)、Vega Sharpa（EMR hand-first + `frax` 双臂 IK）及 Dex3 (`frax` DiffIK) |
-| **仿真与 RL（Isaac Lab）** | **Isaac Lab 2.3.2** + RSL-RL | `nvcr.io/nvidia/isaac-lab:2.3.2`（USD / PhysX） | `robotic_grounding/` | Docker | 支持 PPO 训练、相机渲染与 GR00T 采数 |
+| **仿真与 RL（Isaac Lab）** | **Isaac Lab 3.0.0** + RSL-RL 5.5.1 | `nvcr.io/nvidia/isaac-lab:3.0.0`（Isaac Sim 6.2 / Python 3.12 / PyTorch 2.11 + CUDA 13.0 / USD / PhysX） | `robotic_grounding/` | Docker | 支持 PPO 训练、相机渲染与 GR00T 采数 |
 | **仿真与 RL（FlashCHORD）** | **Newton 1.2.0 + MuJoCo-Warp 3.8.1** | JAX `0.10.2`, `warp-lang 1.14.0`, `coacd 1.0.11`, `usd-core 26.5`, `viser 1.0.30` | `robotic_grounding/flash_chord/` | Docker / `uv` | 高速并行 PPO / FlashSAC 物理训练；当前无照片级场景闭环渲染 |
 | **策略微调与闭环评估** | **Isaac-GR00T N1.7** + LeRobot | 外部 `Isaac-GR00T` checkout (`uv run python`) | `robotic_grounding/groot_finetune/` | 独立 Python 3.10 | 目前仅配置 `vega_sharpa_joint` 与 `lift_hold` 任务评估 |
 | **基础设施 / 运行时** | Docker + `uv` 双后端 | PyTorch `2.7.0+cu128`（GenIA 独立 `2.8.0+cu128`，Pi4 独立 `2.12.1`），CUDA 12.8 / 13.0 | `reconstruction/modules/v2d_docker/container.py`、`reconstruction/scripts/setup_cluster_uv.sh`、`tools/e2e/` | `V2D_RUNTIME=auto\|uv\|docker`、`run_e2e.sh --runtime docker\|uv` | 支持单机 Docker 与无 Docker/sudo GPU 集群（13 个隔离 `uv` 环境含 `v2d_depth_pro2`、`v2d_task_library_loader` 与 `v2d_retarget_emr` + HF/Apple CDN/ModelScope 多源） |

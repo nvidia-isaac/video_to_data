@@ -472,8 +472,12 @@ class VegaSharpaManipEnvCfg(V2DEnvCfg):
         # (matches the floating-hand recipe). Avoids rigid-contact/patch buffer overflow
         # stalls at scale. Pure allocation caps — no contact-dynamics change (compliant
         # contact / bounce threshold deliberately NOT ported, to keep grasp physics fixed).
-        self.sim.physx.gpu_max_rigid_contact_count = 2**23
-        self.sim.physx.gpu_max_rigid_patch_count = 2**23
+        from isaaclab_physx.physics import PhysxCfg  # noqa: PLC0415
+
+        self.sim.physics = PhysxCfg(
+            gpu_max_rigid_contact_count=2**23,
+            gpu_max_rigid_patch_count=2**23,
+        )
 
         # Gravity OFF on robot links (matches the gravity-compensated real arm);
         # the sysid PD gains are not sized to hold a raised pose against gravity. Global

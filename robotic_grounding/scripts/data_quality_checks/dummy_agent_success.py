@@ -4,11 +4,8 @@
 
 The sentinel file (`.dummy_agent_ok`) is written by
 ``scripts/rsl_rl/dummy_agent.py`` only after (a) the recording loop
-finishes end-to-end, (b) ``env.close()`` returns — which is where
-``gymnasium.wrappers.RecordVideo`` actually flushes the MP4 via moviepy,
-because its in-loop check is a strict ``len(recorded_frames) >
-video_length`` that never fires when the caller runs exactly
-``video_length`` steps — and (c) the rendered MP4 is on disk with
+finishes end-to-end, (b) ``env.close()`` returns — flushing Isaac Lab 3.0's
+``VideoRecorder`` MP4 output via moviepy — and (c) the rendered MP4 is on disk with
 non-zero size.  CUDA assert, uncaught exception, Omniverse-shutdown
 deadlock, silent moviepy failure, or ``timeout --signal=KILL`` all
 prevent the touch, so sentinel *presence* is a strict proof the sim

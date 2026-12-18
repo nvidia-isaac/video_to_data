@@ -74,13 +74,18 @@ import numpy as np  # noqa: E402
 import robotic_grounding.tasks  # noqa: E402, F401
 import torch  # noqa: E402
 from isaaclab.utils.assets import retrieve_file_path  # noqa: E402
-from isaaclab_rl.rsl_rl import RslRlVecEnvWrapper  # noqa: E402
+from isaaclab_rl.rsl_rl import (  # noqa: E402
+    RslRlVecEnvWrapper,
+    check_rsl_rl_version,
+    create_rsl_rl_runner,
+    handle_deprecated_rsl_rl_cfg,
+)
 from isaaclab_tasks.utils.hydra import hydra_task_config  # noqa: E402
 from robotic_grounding.tasks.scene_utils import (  # noqa: E402
     SceneConfig,
     apply_scene_config,
 )
-from rsl_rl.runners import OnPolicyRunner  # noqa: E402
+from viewer_utils import set_visualizer_env_index  # noqa: E402
 
 from groot_finetune.contracts import (  # noqa: E402
     EmbodimentContract,
@@ -190,7 +195,7 @@ def main(env_cfg: Any, agent_cfg: Any) -> None:
     agent_cfg = cli_args.update_rsl_rl_cfg(agent_cfg, args_cli)
     env_cfg.scene.num_envs = args_cli.num_envs
     env_cfg.scene.env_spacing = 6.0
-    env_cfg.viewer.env_index = min(env_cfg.viewer.env_index, args_cli.num_envs - 1)
+    set_visualizer_env_index(env_cfg, args_cli.num_envs - 1, clamp=True)
     env_cfg.motion_file = args_cli.motion_file
     scene_config = SceneConfig.from_motion_file(args_cli.motion_file)
     apply_scene_config(
@@ -221,15 +226,11 @@ def main(env_cfg: Any, agent_cfg: Any) -> None:
         checkpoint_format = "onnx"
         policy_runtime = policy_nn.runtime
     else:
-        runner = OnPolicyRunner(
-            env, agent_cfg.to_dict(), log_dir=None, device=agent_cfg.device
-        )
+        agent_cfg = handle_deprecated_rsl_rl_cfg(agent_cfg, check_rsl_rl_version())
+        runner = create_rsl_rl_runner(env, agent_cfg)
         runner.load(str(checkpoint_path))
         policy = runner.get_inference_policy(device=raw_env.device)
-        try:
-            policy_nn = runner.alg.policy
-        except AttributeError:
-            policy_nn = runner.alg.actor_critic
+        policy_nn = policy
         checkpoint_format = "rsl_rl"
         policy_runtime = "torch"
     print(f"[INFO] source policy runtime: {policy_runtime}")
@@ -324,11 +325,11 @@ def main(env_cfg: Any, agent_cfg: Any) -> None:
     ):
         with torch.inference_mode():
             joint_snapshot = (
-                robot.data.joint_pos[:, joint_ids].detach().cpu().numpy().copy()
+                robot.data.joint_pos.torch[:, joint_ids].detach().cpu().numpy().copy()
             )
             object_snapshot = np.stack(
                 [
-                    obj.data.root_state_w[:, :7].detach().cpu().numpy().copy()
+                    obj.data.root_state_w.torch[:, :7].detach().cpu().numpy().copy()
                     for obj in objects
                 ],
                 axis=1,

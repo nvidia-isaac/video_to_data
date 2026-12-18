@@ -122,8 +122,6 @@ import time
 import torch
 from download_from_wandb import download_run
 
-from rsl_rl.runners import DistillationRunner, OnPolicyRunner
-
 from isaaclab.envs import (
     DirectMARLEnv,
     DirectMARLEnvCfg,
@@ -137,8 +135,9 @@ from isaaclab.utils.dict import print_dict
 from isaaclab_rl.rsl_rl import (
     RslRlBaseRunnerCfg,
     RslRlVecEnvWrapper,
-    export_policy_as_jit,
-    export_policy_as_onnx,
+    check_rsl_rl_version,
+    create_rsl_rl_runner,
+    handle_deprecated_rsl_rl_cfg,
 )
 
 # Optional: pretrained checkpoint download (not available in all Isaac Lab versions)
@@ -157,10 +156,12 @@ from robotic_grounding.tasks.scene_utils import (
     apply_scene_config,
     discover_motion_files,
 )
-from viewer_utils import autoframe_viewer
+from viewer_utils import autoframe_viewer, configure_video_recording
 
 from isaaclab_tasks.utils import get_checkpoint_path
 from isaaclab_tasks.utils.hydra import hydra_task_config
+
+installed_rsl_rl_version = check_rsl_rl_version()
 
 
 @hydra_task_config(args_cli.task, args_cli.agent)
@@ -175,6 +176,7 @@ def main(
 
     # override configurations with non-hydra CLI arguments
     agent_cfg = cli_args.update_rsl_rl_cfg(agent_cfg, args_cli)
+    agent_cfg = handle_deprecated_rsl_rl_cfg(agent_cfg, installed_rsl_rl_version)
     env_cfg.scene.num_envs = (
         args_cli.num_envs if args_cli.num_envs is not None else env_cfg.scene.num_envs
     )
@@ -263,72 +265,48 @@ def main(
     # set the log directory for the environment (works for all environment types)
     env_cfg.log_dir = log_dir
 
+    # configure Isaac Lab 3.0 internal video recording before gym.make
+    if args_cli.video:
+        recorders = configure_video_recording(
+            env_cfg,
+            output_dir=os.path.join(log_dir, "videos", "play"),
+            video_length=args_cli.video_length,
+            video_interval=0,
+        )
+        print("[INFO] Recording videos during playback.")
+        for rec in recorders:
+            print_dict(
+                {
+                    "source": rec.source,
+                    "output_dir": rec.output_dir,
+                    "video_length": rec.video_length,
+                    "video_interval": rec.video_interval,
+                },
+                nesting=4,
+            )
+
     # create isaac environment
-    env = gym.make(
-        args_cli.task, cfg=env_cfg, render_mode="rgb_array" if args_cli.video else None
-    )
+    env = gym.make(args_cli.task, cfg=env_cfg)
 
     # convert to single-agent instance if required by the RL algorithm
     if isinstance(env.unwrapped, DirectMARLEnv):
         env = multi_agent_to_single_agent(env)
-
-    # wrap for video recording
-    if args_cli.video:
-        video_kwargs = {
-            "video_folder": os.path.join(log_dir, "videos", "play"),
-            "step_trigger": lambda step: step == 0,
-            "video_length": args_cli.video_length,
-            "disable_logger": True,
-        }
-        print("[INFO] Recording videos during training.")
-        print_dict(video_kwargs, nesting=4)
-        env = gym.wrappers.RecordVideo(env, **video_kwargs)
 
     # wrap around environment for rsl-rl
     env = RslRlVecEnvWrapper(env, clip_actions=agent_cfg.clip_actions)
 
     print(f"[INFO]: Loading model checkpoint from: {resume_path}")
     # load previously trained model
-    if agent_cfg.class_name == "OnPolicyRunner":
-        runner = OnPolicyRunner(
-            env, agent_cfg.to_dict(), log_dir=None, device=agent_cfg.device
-        )
-    elif agent_cfg.class_name == "DistillationRunner":
-        runner = DistillationRunner(
-            env, agent_cfg.to_dict(), log_dir=None, device=agent_cfg.device
-        )
-    else:
-        raise ValueError(f"Unsupported runner class: {agent_cfg.class_name}")
+    runner = create_rsl_rl_runner(env, agent_cfg)
     runner.load(resume_path)
 
     # obtain the trained policy for inference
     policy = runner.get_inference_policy(device=env.unwrapped.device)
 
-    # extract the neural network module
-    # we do this in a try-except to maintain backwards compatibility.
-    try:
-        # version 2.3 onwards
-        policy_nn = runner.alg.policy
-    except AttributeError:
-        # version 2.2 and below
-        policy_nn = runner.alg.actor_critic
-
-    # extract the normalizer
-    if hasattr(policy_nn, "actor_obs_normalizer"):
-        normalizer = policy_nn.actor_obs_normalizer
-    elif hasattr(policy_nn, "student_obs_normalizer"):
-        normalizer = policy_nn.student_obs_normalizer
-    else:
-        normalizer = None
-
     # export policy to onnx/jit
     export_model_dir = os.path.join(os.path.dirname(resume_path), "exported")
-    export_policy_as_jit(
-        policy_nn, normalizer=normalizer, path=export_model_dir, filename="policy.pt"
-    )
-    export_policy_as_onnx(
-        policy_nn, normalizer=normalizer, path=export_model_dir, filename="policy.onnx"
-    )
+    runner.export_policy_to_jit(path=export_model_dir, filename="policy.pt")
+    runner.export_policy_to_onnx(path=export_model_dir, filename="policy.onnx")
 
     dt = env.unwrapped.step_dt
 
@@ -346,7 +324,7 @@ def main(
             # env stepping
             obs, _, dones, _ = env.step(actions)
             # reset recurrent states for episodes that have terminated
-            policy_nn.reset(dones)
+            policy.reset(dones)
         timestep += 1
         if args_cli.video and timestep == args_cli.video_length:
             break

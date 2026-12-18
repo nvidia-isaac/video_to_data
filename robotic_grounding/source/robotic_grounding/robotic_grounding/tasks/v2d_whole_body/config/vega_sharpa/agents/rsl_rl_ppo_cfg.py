@@ -2,8 +2,8 @@
 # SPDX-License-Identifier: Apache-2.0
 from isaaclab.utils import configclass
 from isaaclab_rl.rsl_rl import (
+    RslRlMLPModelCfg,
     RslRlOnPolicyRunnerCfg,
-    RslRlPpoActorCriticCfg,
     RslRlPpoAlgorithmCfg,
 )
 
@@ -17,14 +17,19 @@ class VegaSharpaWholeBodyRslRlPpoCfg(RslRlOnPolicyRunnerCfg):
     max_iterations = 20_000
     save_interval = 500
     experiment_name = "vega_sharpa_whole_body"
-    empirical_normalization = True
+    obs_groups = {"actor": ["policy"], "critic": ["policy"]}
 
     # Conservative exploration prevents learned action noise from overwhelming tracking.
-    policy = RslRlPpoActorCriticCfg(
-        init_noise_std=0.1,
-        actor_hidden_dims=[512, 256, 128],
-        critic_hidden_dims=[512, 256, 128],
+    actor = RslRlMLPModelCfg(
+        hidden_dims=[512, 256, 128],
         activation="elu",
+        obs_normalization=True,
+        distribution_cfg=RslRlMLPModelCfg.GaussianDistributionCfg(init_std=0.1),
+    )
+    critic = RslRlMLPModelCfg(
+        hidden_dims=[512, 256, 128],
+        activation="elu",
+        obs_normalization=True,
     )
     algorithm = RslRlPpoAlgorithmCfg(
         value_loss_coef=1.0,

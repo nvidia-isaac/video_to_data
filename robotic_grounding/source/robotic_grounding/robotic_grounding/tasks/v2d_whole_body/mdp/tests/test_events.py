@@ -9,6 +9,7 @@ import torch
 from robotic_grounding.tests.utils import APP_IS_READY
 
 if APP_IS_READY:
+    import isaaclab.utils.math as math_utils
     from isaaclab.envs import ManagerBasedRLEnv
     from robotic_grounding.assets import WHOLE_BODY_EXAMPLE_MOTION
     from robotic_grounding.motion_schema.reader import load_motion_data_parquet
@@ -49,9 +50,11 @@ class TestEvents(unittest.TestCase):
         # Load the motion data to compare against
         motion_data = load_motion_data_parquet(self.motion_file, device=self.env.device)
 
-        # Extract first frame data
+        # Extract first frame data (parquet stores WXYZ; Isaac Lab 3.0 uses XYZW)
         expected_root_pos = motion_data.robot_root_position[0]  # (3,)
-        expected_root_quat = motion_data.robot_root_wxyz[0]  # (4,)
+        expected_root_quat = math_utils.convert_quat(
+            motion_data.robot_root_wxyz[0], to="xyzw"
+        )  # (4,)
 
         # Reset the environment
         obs_dict, _ = self.env.reset()
@@ -69,7 +72,7 @@ class TestEvents(unittest.TestCase):
         # Root position should match first frame (plus env origins)
         for env_id in range(self.env.num_envs):
             expected_pos_w = expected_root_pos + self.env.scene.env_origins[env_id]
-            actual_pos_w = robot.data.root_pos_w[env_id]
+            actual_pos_w = robot.data.root_pos_w.torch[env_id]
 
             pos_diff = torch.abs(expected_pos_w - actual_pos_w)
             self.assertTrue(
@@ -81,7 +84,7 @@ class TestEvents(unittest.TestCase):
         # Root orientation should match first frame
         for env_id in range(self.env.num_envs):
             expected_quat = expected_root_quat
-            actual_quat = robot.data.root_quat_w[env_id]
+            actual_quat = robot.data.root_quat_w.torch[env_id]
 
             # Check quaternion similarity (q and -q represent same rotation)
             quat_diff = torch.min(

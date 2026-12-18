@@ -381,35 +381,35 @@ class MotionTrackingCommand(CommandTerm):
     @property
     def robot_anchor_pos_w(self) -> torch.Tensor:
         """Return current robot anchor positions in world coordinates."""
-        return self.robot.data.body_pos_w[:, self._anchor_body_id]
+        return self.robot.data.body_pos_w.torch[:, self._anchor_body_id]
 
     @property
     def robot_anchor_quat_w(self) -> torch.Tensor:
         """Return current robot anchor orientations in world coordinates."""
-        return self.robot.data.body_quat_w[:, self._anchor_body_id]
+        return self.robot.data.body_quat_w.torch[:, self._anchor_body_id]
 
     @property
     def robot_joint_pos(self) -> torch.Tensor:
         """Return current positions for the tracked robot joints."""
-        return self.robot.data.joint_pos[:, self._tracked_joint_ids]
+        return self.robot.data.joint_pos.torch[:, self._tracked_joint_ids]
 
     @property
     def robot_joint_vel(self) -> torch.Tensor:
         """Return current velocities for the tracked robot joints."""
-        return self.robot.data.joint_vel[:, self._tracked_joint_ids]
+        return self.robot.data.joint_vel.torch[:, self._tracked_joint_ids]
 
     @property
     def robot_ee_pos_w(self) -> torch.Tensor:
         """Return current end-effector positions in world coordinates."""
         if self.ee_link_ids:
-            return self.robot.data.body_pos_w[:, self.ee_link_ids]
+            return self.robot.data.body_pos_w.torch[:, self.ee_link_ids]
         return torch.zeros(self.num_envs, 0, 3, device=self.device)
 
     @property
     def robot_ee_quat_w(self) -> torch.Tensor:
         """Return current end-effector orientations in world coordinates."""
         if self.ee_link_ids:
-            return self.robot.data.body_quat_w[:, self.ee_link_ids]
+            return self.robot.data.body_quat_w.torch[:, self.ee_link_ids]
         return torch.zeros(self.num_envs, 0, 4, device=self.device)
 
     @property
@@ -569,15 +569,15 @@ class MotionTrackingCommand(CommandTerm):
         body_id = getattr(self, f"_{side}_wrist_body_id")
         if body_id is None:
             return torch.zeros(self.num_envs, 3, device=self.device)
-        return self.robot.data.body_pos_w[:, body_id] - self._env_origins
+        return self.robot.data.body_pos_w.torch[:, body_id] - self._env_origins
 
     def _current_wrist_quat(self, side: str) -> torch.Tensor:
         body_id = getattr(self, f"_{side}_wrist_body_id")
         if body_id is None:
             quat = torch.zeros(self.num_envs, 4, device=self.device)
-            quat[:, 0] = 1.0
+            quat[:, 3] = 1.0
             return quat
-        return math_utils.quat_unique(self.robot.data.body_quat_w[:, body_id])
+        return math_utils.quat_unique(self.robot.data.body_quat_w.torch[:, body_id])
 
     def _wrist_command_e(self, side: str) -> torch.Tensor:
         positions = getattr(self, f"retargeted_{side}_wrist_position")
@@ -637,7 +637,7 @@ class MotionTrackingCommand(CommandTerm):
         ids = getattr(self, f"_{side}_fingertip_body_ids")
         if not ids:
             return torch.zeros(self.num_envs, 0, 3, device=self.device)
-        return self.robot.data.body_pos_w[:, ids] - self._env_origins.unsqueeze(1)
+        return self.robot.data.body_pos_w.torch[:, ids] - self._env_origins.unsqueeze(1)
 
     @property
     def left_hand_fingertip_position_e(self) -> torch.Tensor:
@@ -653,7 +653,7 @@ class MotionTrackingCommand(CommandTerm):
         ids = getattr(self, f"_{side}_finger_joint_ids")
         if not ids:
             return torch.zeros(self.num_envs, 0, device=self.device)
-        return self.robot.data.joint_pos[:, ids]
+        return self.robot.data.joint_pos.torch[:, ids]
 
     def _finger_joint_command(self, side: str) -> torch.Tensor:
         values = getattr(self, f"retargeted_{side}_finger_joints")

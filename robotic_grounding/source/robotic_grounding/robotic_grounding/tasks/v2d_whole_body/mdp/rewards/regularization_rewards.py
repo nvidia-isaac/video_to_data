@@ -67,16 +67,16 @@ class body_acc_l2(ManagerTermBase):  # noqa: N801
         # Get current velocities (both linear and angular) in world frame
         if self._body_idx is not None:
             # Use specified body velocities
-            current_lin_vel = robot.data.body_lin_vel_w[
+            current_lin_vel = robot.data.body_lin_vel_w.torch[
                 :, self._body_idx, :
             ]  # [num_envs, 3]
-            current_ang_vel = robot.data.body_ang_vel_w[
+            current_ang_vel = robot.data.body_ang_vel_w.torch[
                 :, self._body_idx, :
             ]  # [num_envs, 3]
         else:
             # Default to root velocities
-            current_lin_vel = robot.data.root_lin_vel_w  # [num_envs, 3]
-            current_ang_vel = robot.data.root_ang_vel_w  # [num_envs, 3]
+            current_lin_vel = robot.data.root_lin_vel_w.torch  # [num_envs, 3]
+            current_ang_vel = robot.data.root_ang_vel_w.torch  # [num_envs, 3]
 
         # Concatenate to form 6D velocity vector
         current_body_vel = torch.cat(
@@ -139,10 +139,10 @@ def body_ang_vel_l2(
     if asset_cfg.body_ids is not None and len(asset_cfg.body_ids) > 0:
         # Use specified body angular velocity
         body_idx = asset_cfg.body_ids[0]
-        ang_vel = robot.data.body_ang_vel_w[:, body_idx, :]  # [num_envs, 3]
+        ang_vel = robot.data.body_ang_vel_w.torch[:, body_idx, :]  # [num_envs, 3]
     else:
         # Default to root angular velocity
-        ang_vel = robot.data.root_ang_vel_w  # [num_envs, 3]
+        ang_vel = robot.data.root_ang_vel_w.torch  # [num_envs, 3]
 
     # Compute L2 penalty (sum of squared angular velocities)
     return torch.sum(torch.square(ang_vel), dim=-1)
@@ -190,7 +190,7 @@ class mmd_similarity_reward(ManagerTermBase):  # noqa: N801
         if asset_cfg is None:
             asset_cfg = SceneEntityCfg("robot")
         # Get current robot joint positions (all environments)
-        robot_joint_pos = self.robot.data.joint_pos
+        robot_joint_pos = self.robot.data.joint_pos.torch
         agent_batch = robot_joint_pos[:, self.expert_joint_indices]
         num_envs = agent_batch.shape[0]
 
