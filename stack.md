@@ -34,9 +34,10 @@
         ├─► SAM 3.1 (Object Multiplex 文本 PCS / 点与掩码 PVS 视频分割) ◄──┘
         ├─► GenIA (多视角测试时输入对齐目标物体 Mesh + 3DGS，静态+Two-Pass 动态视角融合) ─► FoundationPose (TRT 6-DoF 追踪 + EKF)
         ├─► ViDiHand2 (视频扩散手部追踪，主线默认；旧 hamer / dynhamr / hawor 入口已移除)
-        ├─► GeoCalib (重力对齐)
-        └─► gsplat 1.4.0 (2DGS 手/物/相机联合位姿精修；背景高斯仅用于辅助位姿优化，不导出场景)
-        │  产出: result[_slam][_gravity_aligned]/ {result.npz, mesh.obj, ...}
+        ├─► GeoCalib (重力对齐，同步旋转静态场景 Mesh 与高斯)
+        ├─► gsplat 1.4.0 (2DGS 手/物/相机联合位姿精修)
+        └─► Gaussian Wrapping (diego1401/GaussianWrapping 静态场景表面 Mesh + 碰撞网格 + 定向高斯，支持动态手/物掩码排除与可选 PAM)
+        │  产出: result[_slam][_gravity_aligned]/ {result.npz, mesh.obj, [scene_mesh.ply, scene_mesh.obj, scene_gaussians.ply, scene_collision_mesh.obj], ...}
         ▼
 [Stage 2: 资产转换与机器人 Retargeting (v2d_task_library_loader + robotic_grounding/)]
   MANO FK 加载 (支持镜像 MANO_RIGHT fallback) ─► 目标物体 URDF 生成 ─► EMR 运动重定向 (InteractionMesh / DexterousTeleop / Locomotion + frax/ElastiQP CPU float64)
@@ -68,12 +69,12 @@
 | **目标物体 3D 重建** | **GenIA** | `facebookresearch/GenIA`（复用冻结 `facebook/sam-3d-objects` 权重 + MoGe v1 + DINOv2 + LPIPS，CC BY-NC 4.0） | `reconstruction/modules/v2d_genia/` | Docker / `uv`（独立 `torch 2.8.0+cu128`） | 支持单视角与多视角（Pass 1 静态视角 + Pass 2 FoundationPose 物体局部坐标系等效多视角），输出规范 Mesh 与 3DGS PLY（可用 `--object_mesh` 覆盖） |
 | **物体 6-DoF 追踪** | **FoundationPose** + EKF | NVIDIA TAO `deployable_v1.0` ONNX/TensorRT 11.5（FP32） | `reconstruction/modules/v2d_foundation_pose/` | Docker / `uv` | 仅追踪单一刚体目标，依赖深度质量与初始掩码 |
 | **手/物/相机联合精修** | **gsplat 1.4.0**（2DGS） | `gsplat==1.4.0` + VGG16 感知损失 (`refine_simple.py`) | `reconstruction/modules/v2d_gsplat_refinement/` | Docker / `uv` | 背景高斯由 Depth Pro 2-L 深度反投影初始化，仅辅助前景位姿优化，无法导出为仿真场景 |
-| **完整场景重建** | **缺失**（已移除旧简易圆盘支撑面） | — | — | — | 原 `support_recon.py` 简易圆盘支撑面及下游加载逻辑已彻底移除；待接入完整背景视觉/碰撞几何、多物体关系与铰接结构 |
+| **静态场景重建** | **Gaussian Wrapping**（`--run_static_scene`） | `diego1401/GaussianWrapping`（ECCV 2026，定向 3DGS + Pivot Marching Tetrahedra + 可选 PAM + 纹理精修；附 V2D 动态前景掩码排除补丁） | `reconstruction/modules/v2d_gaussian_wrapping/` | Docker / `uv`（独立 `v2d_gaussian_wrapping` env + CGAL `tetra_triangulation`） | 从 Depth Pro 2-L 静态深度点云 + ViPE4D/精修相机位姿 + SAM 3.1 动态掩码重建封闭纹理静态场景 `scene_mesh.{ply,obj}`、定向高斯 `scene_gaussians.ply` 与轻量化碰撞网格 `scene_collision_mesh.obj`，并随 GeoCalib 同步重力对齐及导出至 Three.js 预览；单目视角覆盖不足区域的补全与多物体/铰接结构拆解仍待后续增强 |
 | **Retargeting** | **EMR** (`Beat-in-our-hearts/EMR`) + `v2d_task_library_loader` | `emr==0.2.6` + `frax==0.2.0` + `elastiqp[jax]`（CPU float64，无 Pink / Pinocchio 重定向依赖） | `robotic_grounding/.../retarget/emr_backend.py`、`robotic_grounding/scripts/retarget/` | Docker (`/opt/emr-venv`) / `uv` (`v2d_retarget_emr`) | 物体交互网格感知双手 Sharpa Wave (`InteractionMeshRetargeter` / `DexterousTeleopRetargeter`)、SOMA→G1 全身 (`LocomotionRetargeter`)、Vega Sharpa（EMR hand-first + `frax` 双臂 IK）及 Dex3 (`frax` DiffIK) |
 | **仿真与 RL（Isaac Lab）** | **Isaac Lab 3.0.0** + RSL-RL 5.5.1 | `nvcr.io/nvidia/isaac-lab:3.0.0`（Isaac Sim 6.2 / Python 3.12 / PyTorch 2.11 + CUDA 13.0 / USD / PhysX） | `robotic_grounding/` | Docker | 支持 PPO 训练、相机渲染与 GR00T 采数 |
 | **仿真与 RL（FlashCHORD）** | **Newton 1.2.0 + MuJoCo-Warp 3.8.1** | JAX `0.10.2`, `warp-lang 1.14.0`, `coacd 1.0.11`, `usd-core 26.5`, `viser 1.0.30` | `robotic_grounding/flash_chord/` | Docker / `uv` | 高速并行 PPO / FlashSAC 物理训练；当前无照片级场景闭环渲染 |
 | **策略微调与闭环评估** | **Isaac-GR00T N1.7** + LeRobot | 外部 `Isaac-GR00T` checkout (`uv run python`) | `robotic_grounding/groot_finetune/` | 独立 Python 3.10 | 目前仅配置 `vega_sharpa_joint` 与 `lift_hold` 任务评估 |
-| **基础设施 / 运行时** | Docker + `uv` 双后端 | PyTorch `2.7.0+cu128`（GenIA 独立 `2.8.0+cu128`，Pi4 独立 `2.12.1`），CUDA 12.8 / 13.0 | `reconstruction/modules/v2d_docker/container.py`、`reconstruction/scripts/setup_cluster_uv.sh`、`tools/e2e/` | `V2D_RUNTIME=auto\|uv\|docker`、`run_e2e.sh --runtime docker\|uv` | 支持单机 Docker 与无 Docker/sudo GPU 集群（13 个隔离 `uv` 环境含 `v2d_depth_pro2`、`v2d_task_library_loader` 与 `v2d_retarget_emr` + HF/Apple CDN/ModelScope 多源） |
+| **基础设施 / 运行时** | Docker + `uv` 双后端 | PyTorch `2.7.0+cu128`（GenIA 独立 `2.8.0+cu128`，Pi4 独立 `2.12.1`），CUDA 12.8 / 13.0 | `reconstruction/modules/v2d_docker/container.py`、`reconstruction/scripts/setup_cluster_uv.sh`、`tools/e2e/` | `V2D_RUNTIME=auto\|uv\|docker`、`run_e2e.sh --runtime docker\|uv` | 支持单机 Docker 与无 Docker/sudo GPU 集群（14 个隔离 `uv` 环境含 `v2d_depth_pro2`、`v2d_gaussian_wrapping`、`v2d_task_library_loader` 与 `v2d_retarget_emr` + HF/Apple CDN/ModelScope 多源） |
 
 ---
 
@@ -89,10 +90,9 @@
 
 ## 5. 当前核心缺口与待替换项
 
-1. **完整 Sim-Ready 场景重建（P0）**
-   - 仿真中当前只有目标物体、机械手与默认地面（原 `support_recon.py` 简易圆盘支撑面及下游加载逻辑已彻底移除）。
-   - `v2d_gsplat_refinement` 的背景高斯未做低视角覆盖补全、无碰撞网格提取，也未导出到 Isaac Lab / FlashCHORD。
-   - 仅支持单个刚体目标，缺少多物体、支撑/接触关系、铰接结构及物理参数重建，无法支撑视觉与物理同步更新的闭环 Rollout。
+1. **完整 Sim-Ready 场景重建与仿真接入（P0）**
+   - 静态背景几何与外观已接入 **Gaussian Wrapping**（`v2d_gaussian_wrapping`，产出重力对齐的 `scene_mesh.{ply,obj}`、`scene_gaussians.ply`、`scene_collision_mesh.obj`）。
+   - 待将重建出的静态场景碰撞网格 / 3DGS 资产接入 Isaac Lab / FlashCHORD 仿真加载与闭环视觉渲染，并补齐低视角覆盖区域补全、多物体支撑/接触关系、铰接结构及物理参数重建。
 2. **重建链路其余可升级组件（P1）**
    - 标定/重力串联（AnyCalib + Depth Pro 2-L + GeoCalib；深度已升级为 Depth Pro 2-L）
    - 单刚体 6-DoF 追踪（FoundationPose）

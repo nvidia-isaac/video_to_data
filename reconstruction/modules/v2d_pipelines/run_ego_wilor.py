@@ -152,6 +152,9 @@ from v2d.foundation_pose.docker.run_video_to_poses import run_video_to_poses
 from v2d.geocalib.docker.run_video_to_calibration import (
     run_video_to_calibration as run_geocalib_video_to_calibration,
 )
+from v2d.gaussian_wrapping.docker.run_reconstruct_scene import (
+    run_reconstruct_scene as run_gaussian_wrapping_scene,
+)
 from v2d.gsplat_refinement.docker.run_refine import run_refine
 from v2d.gsplat_refinement.docker.run_refine_simple import run_refine_simple
 from v2d.hamer.docker.run_align_hands import run_align_hands
@@ -930,6 +933,29 @@ def run_ego_wilor(
     refinement_second_pass_lr_scale: float = 0.3,
     refinement_second_pass_epochs: int | None = None,
     refinement_second_pass_batch_size: int | None = None,
+    run_static_scene: bool = False,
+    gw_rasterizer: str = "ours",
+    gw_iterations: int = 30000,
+    gw_resolution: int = -1,
+    gw_max_gaussians: int = 6000000,
+    gw_isosurface_value: float = 0.0,
+    gw_postprocess: bool = True,
+    gw_refine_texture: bool = True,
+    gw_texture_iterations: int = 1000,
+    gw_use_pam: bool = False,
+    gw_pam_max_points: int = 1000000,
+    gw_pam_bounding_box_scaling: float = 1.0,
+    gw_pam_bounding_box_file: str | None = None,
+    gw_frame_stride: int = 1,
+    gw_max_frames: int = 200,
+    gw_depth_stride: int = 5,
+    gw_voxel_size: float = 0.01,
+    gw_max_init_points: int = 200000,
+    gw_mask_dilation_px: int = 15,
+    gw_use_static_masks: bool = True,
+    gw_exposure_compensation: bool = True,
+    gw_target_collision_faces: int = 50000,
+    gw_data_device: str = "cpu",
     dev: bool = False,
 ) -> None:
     video_path = os.path.abspath(video_path)
@@ -1095,6 +1121,10 @@ def run_ego_wilor(
         print(f"  object_mesh     : {object_mesh_path}")
     print(f"  run_slam        : {run_slam}")
     print(f"  min_iou         : {min_iou}")
+    if run_static_scene:
+        print(f"  static_scene                 : {static_scene_dir}/")
+        print(f"  static_scene_mesh            : {static_scene_mesh}")
+        print(f"  static_scene_collision_mesh  : {static_scene_collision}")
     print(f"{'='*60}\n")
 
     # 0. AnyCalib undistortion (optional) ------------------------------------
@@ -2669,6 +2699,75 @@ def run_ego_wilor(
                 dev                = dev,
             )
 
+    # Static scene reconstruction via Gaussian Wrapping ----------------------
+    static_scene_dir = f"{output_dir}/static_scene"
+    static_scene_mesh = f"{static_scene_dir}/scene_mesh.ply"
+    static_scene_obj = f"{static_scene_dir}/scene_mesh.obj"
+    static_scene_gaussians = f"{static_scene_dir}/scene_gaussians.ply"
+    static_scene_collision = f"{static_scene_dir}/scene_collision_mesh.obj"
+    static_scene_camera_dir = None
+    static_scene_camera_convention = "camera_to_world"
+    if _has_files(refined_simple_camera_dir):
+        static_scene_camera_dir = refined_simple_camera_dir
+        static_scene_camera_convention = "world_to_camera"
+    elif run_slam and _has_files(slam_poses_dir):
+        static_scene_camera_dir = slam_poses_dir
+        static_scene_camera_convention = "camera_to_world"
+
+    if run_static_scene:
+        if static_scene_camera_dir is None:
+            raise ValueError(
+                "--run_static_scene requires per-frame camera poses; "
+                "enable --run_slam (ViPE4D) or --run_refinement_simple."
+            )
+        static_scene_done = (
+            os.path.exists(static_scene_mesh)
+            and os.path.exists(static_scene_obj)
+            and os.path.exists(static_scene_gaussians)
+            and os.path.exists(static_scene_collision)
+        )
+        if not _step(
+            f"Gaussian Wrapping static scene ({gw_rasterizer}, {gw_iterations} iters)",
+            static_scene_done,
+        ):
+            run_gaussian_wrapping_scene(
+                output_dir=static_scene_dir,
+                frames_dir=frames_dir,
+                intrinsics_path=intrinsics_stable,
+                camera_poses_dir=static_scene_camera_dir,
+                camera_pose_convention=static_scene_camera_convention,
+                depth_dir=depth_dir,
+                masks_dir=masks_dir if os.path.isdir(masks_dir) else None,
+                dynamic_track_ids="all",
+                scene_mesh_path=static_scene_mesh,
+                scene_obj_path=static_scene_obj,
+                scene_gaussians_path=static_scene_gaussians,
+                collision_mesh_path=static_scene_collision,
+                rasterizer=gw_rasterizer,
+                iterations=gw_iterations,
+                resolution=gw_resolution,
+                max_gaussians=gw_max_gaussians,
+                isosurface_value=gw_isosurface_value,
+                postprocess=gw_postprocess,
+                refine_texture=gw_refine_texture,
+                texture_iterations=gw_texture_iterations,
+                use_pam=gw_use_pam,
+                pam_max_points=gw_pam_max_points,
+                pam_bounding_box_scaling=gw_pam_bounding_box_scaling,
+                pam_bounding_box_file=gw_pam_bounding_box_file,
+                frame_stride=gw_frame_stride,
+                max_frames=gw_max_frames,
+                depth_stride=gw_depth_stride,
+                voxel_size=gw_voxel_size,
+                max_init_points=gw_max_init_points,
+                mask_dilation_px=gw_mask_dilation_px,
+                use_static_masks=gw_use_static_masks,
+                exposure_compensation=gw_exposure_compensation,
+                target_collision_faces=gw_target_collision_faces,
+                data_device=gw_data_device,
+                dev=dev,
+            )
+
     # Final: packaged result/ folder (mesh + textures + result.npz). The
     # object branch is required because the bundle is centered on the final
     # object mesh and object-to-camera trajectory; hand tracks are optional.
@@ -2751,10 +2850,17 @@ def run_ego_wilor(
                 and not using_provided_object_mesh):
             final_object_scale = _load_scale_json(refined_object_scale_json, 1.0)
 
+        result_bundle_ready = (
+            os.path.exists(result_npz)
+            and os.path.exists(result_mesh)
+            and (
+                not run_static_scene
+                or os.path.exists(f"{result_dir}/scene_mesh.ply")
+            )
+        )
         if final_object_poses_dir is None:
             print("  [skip] Package result/ (no object poses found)")
-        elif not _step("Package result/", os.path.exists(result_npz)
-                       and os.path.exists(result_mesh)):
+        elif not _step("Package result/", result_bundle_ready):
             write_result_bundle(
                 result_dir=result_dir,
                 frames_dir=frames_dir,
@@ -2766,6 +2872,10 @@ def run_ego_wilor(
                 camera_pose_convention=final_camera_convention,
                 left_hand_dir=final_left_hand_dir,
                 right_hand_dir=final_right_hand_dir,
+                scene_mesh_path=static_scene_mesh if run_static_scene and os.path.exists(static_scene_mesh) else None,
+                scene_obj_path=static_scene_obj if run_static_scene and os.path.exists(static_scene_obj) else None,
+                scene_gaussians_path=static_scene_gaussians if run_static_scene and os.path.exists(static_scene_gaussians) else None,
+                scene_collision_mesh_path=static_scene_collision if run_static_scene and os.path.exists(static_scene_collision) else None,
                 source_manifest={
                     "pipeline": "ego_wilor",
                     "object_prompt": object_prompt,
@@ -2777,6 +2887,8 @@ def run_ego_wilor(
                     "geocalib_calibration_path": geocalib_calib if run_geocalib_eff else None,
                     "gravity_align": gravity_align,
                     "gravity_align_target": gravity_align_target,
+                    "run_static_scene": run_static_scene,
+                    "static_scene_method": "gaussian_wrapping" if run_static_scene else None,
                 },
             )
 
@@ -2855,6 +2967,10 @@ def run_ego_wilor(
         if simple_refinement_render_every > 0:
             print(f"  refined_simple_progress      : {refined_simple_progress_dir}/")
             print(f"  refined_simple_progress_mp4  : {refined_simple_progress_video}")
+    if run_static_scene:
+        print(f"  static_scene                 : {static_scene_dir}/")
+        print(f"  static_scene_mesh            : {static_scene_mesh}")
+        print(f"  static_scene_collision_mesh  : {static_scene_collision}")
     print(f"{'='*60}\n")
 
 
@@ -3211,6 +3327,32 @@ def parse_args() -> argparse.Namespace:
                    help="Number of pass-2 epochs. Defaults to half of pass-1.")
     p.add_argument("--refinement_second_pass_batch_size", type=int, default=None,
                    help="Batch size for pass 2. Defaults to 4x pass-1.")
+    p.add_argument("--run_static_scene", "--run_scene_reconstruction", dest="run_static_scene",
+                   action="store_true",
+                   help="Reconstruct the static background scene mesh and oriented Gaussians "
+                        "using Gaussian Wrapping (requires --run_slam or --run_refinement_simple).")
+    p.add_argument("--gw_rasterizer", default="ours", choices=("ours", "radegs"))
+    p.add_argument("--gw_iterations", type=int, default=30000)
+    p.add_argument("--gw_resolution", type=int, default=-1)
+    p.add_argument("--gw_max_gaussians", type=int, default=6000000)
+    p.add_argument("--gw_isosurface_value", type=float, default=0.0)
+    p.add_argument("--gw_no_postprocess", action="store_true")
+    p.add_argument("--gw_no_refine_texture", action="store_true")
+    p.add_argument("--gw_texture_iterations", type=int, default=1000)
+    p.add_argument("--gw_use_pam", action="store_true")
+    p.add_argument("--gw_pam_max_points", type=int, default=1000000)
+    p.add_argument("--gw_pam_bounding_box_scaling", type=float, default=1.0)
+    p.add_argument("--gw_pam_bounding_box_file", default=None)
+    p.add_argument("--gw_frame_stride", type=int, default=1)
+    p.add_argument("--gw_max_frames", type=int, default=200)
+    p.add_argument("--gw_depth_stride", type=int, default=5)
+    p.add_argument("--gw_voxel_size", type=float, default=0.01)
+    p.add_argument("--gw_max_init_points", type=int, default=200000)
+    p.add_argument("--gw_mask_dilation_px", type=int, default=15)
+    p.add_argument("--gw_no_static_masks", action="store_true")
+    p.add_argument("--gw_no_exposure_compensation", action="store_true")
+    p.add_argument("--gw_target_collision_faces", type=int, default=50000)
+    p.add_argument("--gw_data_device", default="cpu", choices=("cpu", "cuda"))
     p.add_argument("--dev", action="store_true")
     return p.parse_args()
 
@@ -3359,6 +3501,29 @@ def run_from_args(args: argparse.Namespace) -> None:
         refinement_second_pass_lr_scale   = args.refinement_second_pass_lr_scale,
         refinement_second_pass_epochs     = args.refinement_second_pass_epochs,
         refinement_second_pass_batch_size = args.refinement_second_pass_batch_size,
+        run_static_scene                  = args.run_static_scene,
+        gw_rasterizer                     = args.gw_rasterizer,
+        gw_iterations                     = args.gw_iterations,
+        gw_resolution                     = args.gw_resolution,
+        gw_max_gaussians                  = args.gw_max_gaussians,
+        gw_isosurface_value               = args.gw_isosurface_value,
+        gw_postprocess                    = not args.gw_no_postprocess,
+        gw_refine_texture                 = not args.gw_no_refine_texture,
+        gw_texture_iterations             = args.gw_texture_iterations,
+        gw_use_pam                        = args.gw_use_pam,
+        gw_pam_max_points                 = args.gw_pam_max_points,
+        gw_pam_bounding_box_scaling       = args.gw_pam_bounding_box_scaling,
+        gw_pam_bounding_box_file          = args.gw_pam_bounding_box_file,
+        gw_frame_stride                   = args.gw_frame_stride,
+        gw_max_frames                     = args.gw_max_frames,
+        gw_depth_stride                   = args.gw_depth_stride,
+        gw_voxel_size                     = args.gw_voxel_size,
+        gw_max_init_points                = args.gw_max_init_points,
+        gw_mask_dilation_px               = args.gw_mask_dilation_px,
+        gw_use_static_masks               = not args.gw_no_static_masks,
+        gw_exposure_compensation          = not args.gw_no_exposure_compensation,
+        gw_target_collision_faces         = args.gw_target_collision_faces,
+        gw_data_device                    = args.gw_data_device,
         dev                     = args.dev,
     )
 

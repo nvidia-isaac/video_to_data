@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 # Provision per-module isolated uv virtualenvs for modernized Ego Reconstruction
-# (SAM 3 + ViDiHand2 + Depth Pro 2-L + GenIA + FoundationPose + ViPE4D + GeoCalib + gsplat)
+# (SAM 3.1 + ViDiHand2 + Depth Pro 2-L + GenIA + FoundationPose + ViPE4D + GeoCalib + Gaussian Wrapping + gsplat)
 # on a shared-storage Linux GPU cluster without Docker or sudo.
 #
 # Usage:
@@ -124,6 +124,7 @@ build_v2d_host() {
     -e "$MODS/v2d_geocalib/docker" \
     -e "$MODS/v2d_vipe4d/docker" \
     -e "$MODS/v2d_foundation_pose/docker" \
+    -e "$MODS/v2d_gaussian_wrapping/docker" \
     -e "$MODS/v2d_gsplat_refinement/docker" \
     -e "$MODS/v2d_hamer/docker" \
     -e "$MODS/v2d_depth_pro2/docker" \
@@ -133,7 +134,7 @@ build_v2d_host() {
     -e "$MODS/v2d_wilor/docker" \
     -e "$MODS/v2d_task_library_loader/docker" \
     -e "$MODS/v2d_pipelines"
-  "$PY" -c "from v2d.docker.container import resolve_runtime; from v2d.depth_pro2.docker.run_video_to_depth import run_video_to_depth; from v2d.sam3.docker.run_video_to_masks import run_video_to_masks; from v2d.vidihand.docker.run_vidihand import run_vidihand; from v2d.task_library_loader.docker.run_loader import run_loader; print('v2d_host OK')"
+  "$PY" -c "from v2d.docker.container import resolve_runtime; from v2d.depth_pro2.docker.run_video_to_depth import run_video_to_depth; from v2d.sam3.docker.run_video_to_masks import run_video_to_masks; from v2d.vidihand.docker.run_vidihand import run_vidihand; from v2d.gaussian_wrapping.docker.run_reconstruct_scene import run_reconstruct_scene; from v2d.task_library_loader.docker.run_loader import run_loader; print('v2d_host OK')"
 }
 
 build_v2d_anycalib() {
@@ -531,6 +532,68 @@ EOF
     "$PY" -c "import emr, frax, elastiqp; from robotic_grounding.retarget.emr_backend import SharpaMJCFFK; print('v2d_retarget_emr OK, emr:', emr.__file__)"
 }
 
+build_v2d_gaussian_wrapping() {
+  echo ">>> [14/14] v2d_gaussian_wrapping (Python 3.11: diego1401/GaussianWrapping)"
+  if [ ! -d "$REPOS/GaussianWrapping/.git" ]; then
+    rm -rf "$REPOS/GaussianWrapping"
+    git -c http.version=HTTP/1.1 -c http.postBuffer=524288000 clone https://github.com/diego1401/GaussianWrapping.git "$REPOS/GaussianWrapping"
+  fi
+  git -C "$REPOS/GaussianWrapping" checkout --detach 11e3b6fb5ca6f0a54e2b5587a09693488f3655af
+  git -C "$REPOS/GaussianWrapping" submodule update --init --depth 1 \
+    submodules/nvdiffrast submodules/Geometry-Grounded-Gaussian-Splatting
+
+  uv venv --python 3.11 --seed "$ENVS/v2d_gaussian_wrapping" --allow-existing
+  local PY="$ENVS/v2d_gaussian_wrapping/bin/python"
+  uv_install_torch "$PY" "torch==2.7.0+cu128" "torchvision==0.22.0+cu128"
+  uv_install_pkgs "$PY" \
+    "setuptools<81" wheel ninja packaging cython \
+    "numpy>=1.26,<2" "scipy>=1.13,<2" Pillow \
+    "open3d==0.19.0" "trimesh>=4.6,<5" "scikit-image>=0.24" \
+    opencv-python-headless "plyfile>=1.1" "tqdm>=4.67" \
+    einops scikit-learn dacite PyYAML torch_geometric
+  uv pip install --python "$PY" --no-build-isolation \
+    "$REPOS/GaussianWrapping/submodules/diff-gaussian-rasterization_ours" \
+    "$REPOS/GaussianWrapping/submodules/diff-gaussian-rasterization" \
+    "$REPOS/GaussianWrapping/submodules/simple-knn" \
+    "$REPOS/GaussianWrapping/submodules/fused-ssim" \
+    "$REPOS/GaussianWrapping/submodules/nvdiffrast" \
+    "$REPOS/GaussianWrapping/submodules/Geometry-Grounded-Gaussian-Splatting/submodules/warp-patch-ncc"
+
+  local TORCH_CMAKE_DIR
+  TORCH_CMAKE_DIR="$("$PY" -c 'import torch; print(torch.utils.cmake_prefix_path)')"
+  (
+    cd "$REPOS/GaussianWrapping/submodules/tetra_triangulation"
+    cmake . \
+      -DCMAKE_POLICY_VERSION_MINIMUM=3.5 \
+      -DCMAKE_PREFIX_PATH="${TORCH_CMAKE_DIR};${TC}" \
+      -DPYTHON_EXECUTABLE="$PY" \
+      -DPython_EXECUTABLE="$PY"
+    make -j"$MAX_JOBS"
+    uv pip install --python "$PY" --no-build-isolation --no-deps -e .
+  )
+
+  uv pip install --python "$PY" --no-deps \
+    -e "$MODS/v2d_common" \
+    -e "$MODS/v2d_gaussian_wrapping/lib"
+  "$PY" -m v2d.gaussian_wrapping.lib.apply_static_mask_patch --root "$REPOS/GaussianWrapping"
+
+  cat > "$ENVS/v2d_gaussian_wrapping/v2d_env.json" <<EOF
+{
+  "GAUSSIAN_WRAPPING_ROOT": "$REPOS/GaussianWrapping",
+  "CUDA_HOME": "$TC",
+  "PATH": "$TC/bin:$BIN",
+  "CC": "$CC",
+  "CXX": "$CXX",
+  "CUDAHOSTCXX": "$CXX",
+  "CPATH": "$TC/targets/x86_64-linux/include:$TC/include",
+  "LD_LIBRARY_PATH": "$TC/targets/x86_64-linux/lib:$TC/lib",
+  "TORCH_CUDA_ARCH_LIST": "$TORCH_CUDA_ARCH_LIST",
+  "PYOPENGL_PLATFORM": "egl"
+}
+EOF
+  GAUSSIAN_WRAPPING_ROOT="$REPOS/GaussianWrapping" "$PY" -c "import diff_gaussian_rasterization_ours, diff_gaussian_rasterization, simple_knn, fused_ssim, nvdiffrast, tetranerf; from v2d.gaussian_wrapping.lib import reconstruct_scene; print('v2d_gaussian_wrapping OK')"
+}
+
 ALL_MODULES=(
   v2d_host
   v2d_anycalib
@@ -539,6 +602,7 @@ ALL_MODULES=(
   v2d_sam3
   v2d_vidihand
   v2d_hand_utils
+  v2d_gaussian_wrapping
   v2d_gsplat_refinement
   v2d_vipe4d
   v2d_genia

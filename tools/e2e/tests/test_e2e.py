@@ -1027,7 +1027,39 @@ class StageTests(Fixture):
         self.assertNotIn("--object_mesh", command)
         self.assertNotIn("--skip_object_scale_estimation", command)
         self.assertNotIn("--run_gsplat_refinement", command)
+        self.assertNotIn("--run_static_scene", command)
         self.assertNotIn("--dev", command)
+
+    def test_reconstruct_forwards_gaussian_wrapping_static_scene_options(self) -> None:
+        config = self.make_ready_config()
+        with mock.patch.object(cli.Runner, "run_many", return_value=[]):
+            result = cli.main(
+                [
+                    "reconstruct",
+                    "--config",
+                    str(config.path),
+                    "--video",
+                    str(self.video),
+                    "--run-static-scene",
+                    "--gw-rasterizer",
+                    "radegs",
+                    "--gw-iterations",
+                    "15000",
+                    "--gw-use-pam",
+                ]
+            )
+        self.assertEqual(result, 0)
+        reloaded = load_config(config.path)
+        stage = reconstruct_stages(reloaded)[0]
+        command = stage.commands[0].argv
+        self.assertIn("--run_static_scene", command)
+        self.assertEqual(command[command.index("--gw_rasterizer") + 1], "radegs")
+        self.assertEqual(command[command.index("--gw_iterations") + 1], "15000")
+        self.assertIn("--gw_use_pam", command)
+        bundle = reloaded.host_path("bundle")
+        self.assertIn(bundle / "scene_mesh.ply", stage.outputs)
+        self.assertIn(bundle / "scene_mesh.obj", stage.outputs)
+        self.assertIn(bundle / "scene_collision_mesh.obj", stage.outputs)
 
     def test_uv_runtime_setup_doctor_reconstruct_retarget_and_flash_chord(self) -> None:
         uv_envs = self.root / "cluster" / "envs"

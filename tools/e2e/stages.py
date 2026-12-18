@@ -521,13 +521,40 @@ def reconstruct_stages(config: E2EConfig) -> list[Stage]:
             argv.append("--skip_object_scale_estimation")
     if bool(parameters.get("run_gsplat_refinement", False)):
         argv.append("--run_gsplat_refinement")
+    run_static_scene = bool(parameters.get("run_static_scene", False))
+    if run_static_scene:
+        argv.append("--run_static_scene")
+        if parameters.get("gw_rasterizer"):
+            argv.extend(("--gw_rasterizer", str(parameters["gw_rasterizer"])))
+        if parameters.get("gw_iterations") is not None:
+            argv.extend(("--gw_iterations", str(int(parameters["gw_iterations"]))))
+        if bool(parameters.get("gw_use_pam", False)):
+            argv.append("--gw_use_pam")
     argv.append("--export_threejs_result")
     if bool(parameters.get("dev", False)):
         argv.append("--dev")
+    stage_outputs = [
+        bundle / "result.npz",
+        bundle / "mesh.obj",
+        bundle / "manifest.json",
+        bundle / "threejs_scene/index.html",
+    ]
+    if run_static_scene:
+        stage_outputs.extend(
+            (
+                bundle / "scene_mesh.ply",
+                bundle / "scene_mesh.obj",
+                bundle / "scene_collision_mesh.obj",
+            )
+        )
     command = _command(
         argv,
         cwd=RECONSTRUCTION_ROOT,
-        label="reconstruct the egocentric video (SAM 3 + ViDiHand2 + GenIA + ViPE4D)",
+        label=(
+            "reconstruct the egocentric video (SAM 3.1 + ViDiHand2 + GenIA + ViPE4D + Gaussian Wrapping)"
+            if run_static_scene
+            else "reconstruct the egocentric video (SAM 3 + ViDiHand2 + GenIA + ViPE4D)"
+        ),
         env=_uv_runtime_env(config) if config.runtime_backend == "uv" else None,
     )
     return [
@@ -535,12 +562,7 @@ def reconstruct_stages(config: E2EConfig) -> list[Stage]:
             "reconstruct",
             (command,),
             inputs=tuple(stage_inputs),
-            outputs=(
-                bundle / "result.npz",
-                bundle / "mesh.obj",
-                bundle / "manifest.json",
-                bundle / "threejs_scene/index.html",
-            ),
+            outputs=tuple(stage_outputs),
             description="produce the ViPE4D SLAM- and gravity-aligned reconstruction bundle",
         )
     ]

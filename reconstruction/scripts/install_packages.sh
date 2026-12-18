@@ -36,6 +36,7 @@ python -m pip install -e modules/v2d_common \
   -e modules/v2d_foundation_pose/docker \
   -e modules/v2d_foundation_stereo/docker \
   -e modules/v2d_face_detector/docker \
+  -e modules/v2d_gaussian_wrapping/docker \
   -e modules/v2d_grounding_dino/docker \
   -e modules/v2d_gsplat_refinement/docker \
   -e modules/v2d_hamer/docker \

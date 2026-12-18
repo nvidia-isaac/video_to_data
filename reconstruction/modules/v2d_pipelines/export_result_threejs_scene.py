@@ -57,6 +57,7 @@ HTML = """<!doctype html>
       <button id="nextBtn">Next</button>
     </div>
     <div id="toggles">
+      <label><input id="showScene" type="checkbox" checked />Static Scene</label>
       <label><input id="showDepth" type="checkbox" checked />Depth</label>
       <label><input id="showObject" type="checkbox" checked />Object</label>
       <label><input id="showHands" type="checkbox" checked />Hands</label>
@@ -165,6 +166,29 @@ HTML = """<!doctype html>
     const grid = makeGrid(data.grid.size, data.grid.divisions);
     scene.add(grid);
 
+    let staticSceneMesh = null;
+    if (data.static_scene_mesh && data.static_scene_mesh.vertices && data.static_scene_mesh.faces && data.static_scene_mesh.faces.length) {
+      const sceneGeom = new THREE.BufferGeometry();
+      sceneGeom.setAttribute("position", new THREE.Float32BufferAttribute(data.static_scene_mesh.vertices.flat(), 3));
+      sceneGeom.setIndex(data.static_scene_mesh.faces.flat());
+      const hasColors = data.static_scene_mesh.colors && data.static_scene_mesh.colors.length === data.static_scene_mesh.vertices.length;
+      if (hasColors) {
+        sceneGeom.setAttribute("color", new THREE.Float32BufferAttribute(data.static_scene_mesh.colors.flat(), 3));
+      }
+      sceneGeom.computeVertexNormals();
+      staticSceneMesh = new THREE.Mesh(
+        sceneGeom,
+        new THREE.MeshStandardMaterial({
+          color: hasColors ? 0xffffff : 0x8a95a5,
+          vertexColors: hasColors,
+          roughness: 0.85,
+          metalness: 0.02,
+          side: THREE.DoubleSide,
+        })
+      );
+      scene.add(staticSceneMesh);
+    }
+
     const meshGeom = new THREE.BufferGeometry();
     meshGeom.setAttribute("position", new THREE.Float32BufferAttribute(data.object_mesh.vertices.flat(), 3));
     meshGeom.setIndex(data.object_mesh.faces.flat());
@@ -269,11 +293,13 @@ HTML = """<!doctype html>
       }
 
       const handMode = data.meta.hand_mesh_status;
+      const sceneFaces = data.static_scene_mesh ? data.static_scene_mesh.faces.length : 0;
       document.getElementById("stats").textContent =
-        `frame ${frame.frame_index} | depth points ${frame.depth.points.length} | object faces ${data.object_mesh.faces.length} | hands ${handMode}`;
+        `frame ${frame.frame_index} | depth points ${frame.depth.points.length} | object faces ${data.object_mesh.faces.length} | scene faces ${sceneFaces} | hands ${handMode}`;
     }
 
     function applyVisibility() {
+      if (staticSceneMesh) staticSceneMesh.visible = document.getElementById("showScene").checked;
       depthPoints.visible = document.getElementById("showDepth").checked;
       objectMesh.visible = document.getElementById("showObject").checked;
       handGroups.left.visible = document.getElementById("showHands").checked;
@@ -288,7 +314,7 @@ HTML = """<!doctype html>
     slider.addEventListener("input", () => setFrame(Number(slider.value)));
     document.getElementById("prevBtn").addEventListener("click", () => setFrame(Math.max(0, Number(slider.value) - 1)));
     document.getElementById("nextBtn").addEventListener("click", () => setFrame(Math.min(data.frames.length - 1, Number(slider.value) + 1)));
-    for (const id of ["showDepth", "showObject", "showHands", "showCameras", "showGrid"]) {
+    for (const id of ["showScene", "showDepth", "showObject", "showHands", "showCameras", "showGrid"]) {
       document.getElementById(id).addEventListener("change", applyVisibility);
     }
 
@@ -577,7 +603,7 @@ def _sample_depth_world(
     }
 
 
-def _load_mesh(mesh_path: Path, max_faces: int) -> dict[str, list]:
+def _load_mesh(mesh_path: Path, max_faces: int, *, include_colors: bool = False) -> dict[str, list]:
     loaded = trimesh.load(mesh_path, force="scene", process=False)
     if isinstance(loaded, trimesh.Scene):
         meshes = [g for g in loaded.geometry.values() if isinstance(g, trimesh.Trimesh) and len(g.vertices)]
@@ -591,10 +617,39 @@ def _load_mesh(mesh_path: Path, max_faces: int) -> dict[str, list]:
     if max_faces > 0 and len(faces) > max_faces:
         step = int(math.ceil(len(faces) / max_faces))
         faces = faces[::step][:max_faces]
-    return {
+    payload: dict[str, list] = {
         "vertices": _round_array(vertices, 6),
         "faces": faces.astype(int).tolist(),
     }
+    if include_colors:
+        vcolors = getattr(mesh.visual, "vertex_colors", None)
+        if vcolors is not None and len(vcolors) == len(vertices):
+            rgb = np.asarray(vcolors, dtype=np.float64)[:, :3] / 255.0
+            payload["colors"] = _round_array(np.clip(rgb, 0.0, 1.0), 4)
+    return payload
+
+
+def _try_static_scene_mesh(
+    result_dir: Path,
+    manifest: dict[str, Any],
+    max_scene_faces: int,
+) -> dict[str, list] | None:
+    static_info = manifest.get("static_scene") or {}
+    candidates: list[Path] = []
+    for key in ("mesh_ply", "mesh_obj", "collision_mesh"):
+        rel = static_info.get(key)
+        if rel:
+            candidates.append(result_dir / rel)
+    for name in ("scene_mesh.ply", "scene_mesh.obj", "scene_collision_mesh.obj"):
+        candidates.append(result_dir / name)
+
+    for cand in candidates:
+        if cand.is_file():
+            try:
+                return _load_mesh(cand, max_scene_faces, include_colors=True)
+            except Exception:
+                continue
+    return None
 
 
 def _compute_view(arrays: dict[str, np.ndarray], frame_ids: list[int]) -> dict[str, list]:
@@ -717,6 +772,7 @@ def export_scene(
     max_depth: float,
     max_object_faces: int,
     mano_assets_root: Path | None,
+    max_scene_faces: int = 40000,
 ) -> dict[str, Any]:
     arrays = dict(np.load(result_dir / "result.npz", allow_pickle=False))
     manifest = _load_json(result_dir / "manifest.json") if (result_dir / "manifest.json").exists() else {}
@@ -738,6 +794,7 @@ def export_scene(
         mesh_src = ((manifest.get("mesh") or {}).get("mesh")) or "mesh.obj"
         mesh_path = result_dir / mesh_src
     object_mesh = _load_mesh(mesh_path, max_object_faces)
+    static_scene_mesh = _try_static_scene_mesh(result_dir, manifest, max_scene_faces)
     hand_meshes, hand_mesh_status = _try_hand_meshes(arrays, frame_ids, mano_assets_root)
 
     frame_entries = []
@@ -789,6 +846,7 @@ def export_scene(
         "grid": {"size": max(radius * 3.2, 1.0), "divisions": 20},
         "view": {"target": view["target"], "eye": view["eye"]},
         "object_mesh": object_mesh,
+        "static_scene_mesh": static_scene_mesh,
         "hand_meshes": hand_meshes,
         "frames": frame_entries,
     }
@@ -816,6 +874,7 @@ def main() -> None:
     parser.add_argument("--max_depth_points", type=int, default=2500)
     parser.add_argument("--max_depth", type=float, default=8.0)
     parser.add_argument("--max_object_faces", type=int, default=20000)
+    parser.add_argument("--max_scene_faces", type=int, default=40000)
     parser.add_argument("--mano_assets_root", type=Path, default=None)
     args = parser.parse_args()
 
@@ -831,6 +890,7 @@ def main() -> None:
         max_depth_points=max(1, args.max_depth_points),
         max_depth=args.max_depth,
         max_object_faces=args.max_object_faces,
+        max_scene_faces=args.max_scene_faces,
         mano_assets_root=args.mano_assets_root,
     )
     print(f"Wrote Three.js scene: {args.output_dir / 'index.html'}")

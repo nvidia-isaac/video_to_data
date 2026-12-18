@@ -34,6 +34,259 @@ _TEXTURE_KEYS = {
     "map_Bump", "map_bump", "bump", "disp", "decal", "norm",
 }
 
+_PLY_SCALAR_DTYPES: dict[str, str] = {
+    "char": "i1",
+    "int8": "i1",
+    "uchar": "u1",
+    "uint8": "u1",
+    "short": "i2",
+    "int16": "i2",
+    "ushort": "u2",
+    "uint16": "u2",
+    "int": "i4",
+    "int32": "i4",
+    "uint": "u4",
+    "uint32": "u4",
+    "float": "f4",
+    "float32": "f4",
+    "double": "f8",
+    "float64": "f8",
+}
+
+
+def _quat_wxyz_mul(q1: np.ndarray, q2: np.ndarray) -> np.ndarray:
+    """Hamilton product for ``[w, x, y, z]`` quaternions (``q1`` broadcast over ``q2``)."""
+    w1, x1, y1, z1 = q1[..., 0], q1[..., 1], q1[..., 2], q1[..., 3]
+    w2, x2, y2, z2 = q2[..., 0], q2[..., 1], q2[..., 2], q2[..., 3]
+    return np.stack(
+        [
+            w1 * w2 - x1 * x2 - y1 * y2 - z1 * z2,
+            w1 * x2 + x1 * w2 + y1 * z2 - z1 * y2,
+            w1 * y2 - x1 * z2 + y1 * w2 + z1 * x2,
+            w1 * z2 + x1 * y2 - y1 * x2 + z1 * w2,
+        ],
+        axis=-1,
+    )
+
+
+def _transform_obj_in_place(obj_path: str, transform: np.ndarray) -> None:
+    """Apply a rigid 4x4 transform to OBJ ``v`` and ``vn`` records in place."""
+    R = np.asarray(transform[:3, :3], dtype=np.float64)
+    t = np.asarray(transform[:3, 3], dtype=np.float64)
+    out_lines: list[str] = []
+    with open(obj_path, encoding="utf-8") as f:
+        for line in f:
+            if line.startswith("v "):
+                parts = line.strip().split()
+                if len(parts) >= 4:
+                    xyz = R @ np.asarray(parts[1:4], dtype=np.float64) + t
+                    rest = parts[4:]
+                    out_lines.append(
+                        "v "
+                        + " ".join(_format_obj_float(v) for v in xyz)
+                        + ((" " + " ".join(rest)) if rest else "")
+                        + "\n"
+                    )
+                    continue
+            elif line.startswith("vn "):
+                parts = line.strip().split()
+                if len(parts) >= 4:
+                    n = R @ np.asarray(parts[1:4], dtype=np.float64)
+                    n_norm = float(np.linalg.norm(n))
+                    if n_norm > 1e-12:
+                        n = n / n_norm
+                    out_lines.append(
+                        "vn " + " ".join(_format_obj_float(v) for v in n) + "\n"
+                    )
+                    continue
+            out_lines.append(line)
+
+    tmp_path = obj_path + ".gravity_tmp"
+    with open(tmp_path, "w", encoding="utf-8") as f:
+        f.writelines(out_lines)
+    os.replace(tmp_path, obj_path)
+
+
+def _transform_ply_in_place(ply_path: str, transform: np.ndarray) -> None:
+    """Apply a rigid 4x4 transform to a PLY mesh or 3DGS point cloud in place.
+
+    Supports ``ascii``, ``binary_little_endian``, and ``binary_big_endian`` PLY
+    files without external dependencies. Transforms vertex positions ``(x, y, z)``,
+    normals ``(nx, ny, nz)`` if present, and Gaussian orientation quaternions
+    ``(rot_0, rot_1, rot_2, rot_3)`` (wxyz) if present, preserving faces and all
+    other properties verbatim.
+    """
+    R = np.asarray(transform[:3, :3], dtype=np.float64)
+    t = np.asarray(transform[:3, 3], dtype=np.float64)
+    q_xyzw = Rotation.from_matrix(R).as_quat()
+    q_wxyz = np.array([q_xyzw[3], q_xyzw[0], q_xyzw[1], q_xyzw[2]], dtype=np.float64)
+
+    with open(ply_path, "rb") as f:
+        header_lines: list[bytes] = []
+        while True:
+            line = f.readline()
+            if not line:
+                raise ValueError(f"Malformed PLY header (missing end_header): {ply_path}")
+            header_lines.append(line)
+            if line.strip() == b"end_header":
+                break
+        body = f.read()
+
+    fmt = None
+    in_vertex = False
+    vertex_count = 0
+    vertex_props: list[tuple[str, str]] = []
+    for raw_line in header_lines:
+        text = raw_line.decode("ascii", errors="strict").strip()
+        parts = text.split()
+        if not parts:
+            continue
+        if parts[0] == "format" and len(parts) >= 2:
+            fmt = parts[1]
+        elif parts[0] == "element" and len(parts) >= 3:
+            in_vertex = parts[1] == "vertex"
+            if in_vertex:
+                vertex_count = int(parts[2])
+        elif parts[0] == "property" and in_vertex:
+            if parts[1] == "list":
+                raise ValueError(f"Unsupported list property on PLY vertex element: {text}")
+            vertex_props.append((parts[2], parts[1]))
+
+    prop_names = {name for name, _ in vertex_props}
+    if vertex_count == 0 or not {"x", "y", "z"}.issubset(prop_names):
+        return
+
+    header_bytes = b"".join(header_lines)
+    tmp_path = ply_path + ".gravity_tmp"
+
+    if fmt in {"binary_little_endian", "binary_big_endian"}:
+        endian = "<" if fmt == "binary_little_endian" else ">"
+        fields = [(name, endian + _PLY_SCALAR_DTYPES[ptype]) for name, ptype in vertex_props]
+        dtype = np.dtype(fields)
+        vertex_bytes_len = vertex_count * dtype.itemsize
+        if len(body) < vertex_bytes_len:
+            raise ValueError(
+                f"Truncated binary PLY {ply_path}: expected {vertex_bytes_len} vertex bytes, got {len(body)}"
+            )
+        verts = np.frombuffer(body[:vertex_bytes_len], dtype=dtype).copy()
+        remainder = body[vertex_bytes_len:]
+
+        xyz = np.stack([verts["x"], verts["y"], verts["z"]], axis=-1).astype(np.float64)
+        xyz_t = (xyz @ R.T) + t
+        verts["x"] = xyz_t[:, 0].astype(verts["x"].dtype)
+        verts["y"] = xyz_t[:, 1].astype(verts["y"].dtype)
+        verts["z"] = xyz_t[:, 2].astype(verts["z"].dtype)
+
+        if {"nx", "ny", "nz"}.issubset(prop_names):
+            normals = np.stack([verts["nx"], verts["ny"], verts["nz"]], axis=-1).astype(np.float64)
+            norms = np.linalg.norm(normals, axis=-1, keepdims=True)
+            nonzero = norms[:, 0] > 1e-12
+            if np.any(nonzero):
+                normals_t = normals.copy()
+                normals_t[nonzero] = (normals[nonzero] @ R.T) / norms[nonzero]
+                verts["nx"] = normals_t[:, 0].astype(verts["nx"].dtype)
+                verts["ny"] = normals_t[:, 1].astype(verts["ny"].dtype)
+                verts["nz"] = normals_t[:, 2].astype(verts["nz"].dtype)
+
+        if {"rot_0", "rot_1", "rot_2", "rot_3"}.issubset(prop_names):
+            quats = np.stack(
+                [verts["rot_0"], verts["rot_1"], verts["rot_2"], verts["rot_3"]], axis=-1
+            ).astype(np.float64)
+            q_norms = np.linalg.norm(quats, axis=-1, keepdims=True)
+            valid_q = q_norms[:, 0] > 1e-12
+            if np.any(valid_q):
+                quats_unit = quats[valid_q] / q_norms[valid_q]
+                quats_rot = _quat_wxyz_mul(q_wxyz[None, :], quats_unit)
+                quats_rot /= np.maximum(np.linalg.norm(quats_rot, axis=-1, keepdims=True), 1e-12)
+                quats_out = quats.copy()
+                quats_out[valid_q] = quats_rot
+                for i, key in enumerate(("rot_0", "rot_1", "rot_2", "rot_3")):
+                    verts[key] = quats_out[:, i].astype(verts[key].dtype)
+
+        with open(tmp_path, "wb") as f:
+            f.write(header_bytes)
+            f.write(verts.tobytes())
+            f.write(remainder)
+        os.replace(tmp_path, ply_path)
+        return
+
+    if fmt == "ascii":
+        text_lines = body.decode("ascii").splitlines(keepends=True)
+        idx_map = {name: i for i, (name, _) in enumerate(vertex_props)}
+        ix, iy, iz = idx_map["x"], idx_map["y"], idx_map["z"]
+        has_normals = {"nx", "ny", "nz"}.issubset(idx_map)
+        has_rot = {"rot_0", "rot_1", "rot_2", "rot_3"}.issubset(idx_map)
+
+        out_lines = list(text_lines)
+        for row_idx in range(min(vertex_count, len(text_lines))):
+            tokens = text_lines[row_idx].strip().split()
+            if len(tokens) < len(vertex_props):
+                continue
+            xyz = R @ np.array([float(tokens[ix]), float(tokens[iy]), float(tokens[iz])]) + t
+            tokens[ix], tokens[iy], tokens[iz] = (
+                _format_obj_float(xyz[0]),
+                _format_obj_float(xyz[1]),
+                _format_obj_float(xyz[2]),
+            )
+            if has_normals:
+                inx, iny, inz = idx_map["nx"], idx_map["ny"], idx_map["nz"]
+                n = np.array([float(tokens[inx]), float(tokens[iny]), float(tokens[inz])])
+                n_norm = float(np.linalg.norm(n))
+                if n_norm > 1e-12:
+                    n = (R @ n) / n_norm
+                    tokens[inx], tokens[iny], tokens[inz] = (
+                        _format_obj_float(n[0]),
+                        _format_obj_float(n[1]),
+                        _format_obj_float(n[2]),
+                    )
+            if has_rot:
+                ir = [idx_map[k] for k in ("rot_0", "rot_1", "rot_2", "rot_3")]
+                q = np.array([float(tokens[i]) for i in ir], dtype=np.float64)
+                qn = float(np.linalg.norm(q))
+                if qn > 1e-12:
+                    qr = _quat_wxyz_mul(q_wxyz, q / qn)
+                    qr /= max(float(np.linalg.norm(qr)), 1e-12)
+                    for i_tok, val in zip(ir, qr):
+                        tokens[i_tok] = _format_obj_float(val)
+            out_lines[row_idx] = " ".join(tokens) + "\n"
+
+        with open(tmp_path, "wb") as f:
+            f.write(header_bytes)
+            f.write("".join(out_lines).encode("ascii"))
+        os.replace(tmp_path, ply_path)
+        return
+
+    raise ValueError(f"Unsupported PLY format {fmt!r} in {ply_path}")
+
+
+def _transform_static_scene_assets(
+    result_dir: str,
+    manifest: dict,
+    transform_delta: np.ndarray,
+) -> list[str]:
+    """Rigidly transform any world-space static scene assets inside ``result_dir``."""
+    static_scene = manifest.get("static_scene")
+    if not isinstance(static_scene, dict):
+        return []
+    transformed: list[str] = []
+    seen_paths: set[str] = set()
+    for key in ("mesh_ply", "mesh_obj", "gaussians_ply", "collision_mesh"):
+        rel = static_scene.get(key)
+        if not rel or not isinstance(rel, str):
+            continue
+        full = os.path.abspath(os.path.join(result_dir, rel))
+        if full in seen_paths or not os.path.isfile(full):
+            continue
+        seen_paths.add(full)
+        ext = os.path.splitext(full)[1].lower()
+        if ext == ".obj":
+            _transform_obj_in_place(full, transform_delta)
+            transformed.append(rel)
+        elif ext == ".ply":
+            _transform_ply_in_place(full, transform_delta)
+            transformed.append(rel)
+    return transformed
+
 
 def _rotation_matrix_from_wxyz(quat_wxyz: list[float]) -> np.ndarray:
     q = np.asarray(quat_wxyz, dtype=np.float64).reshape(4)
@@ -526,6 +779,18 @@ def gravity_align_result_bundle(
     if os.path.exists(manifest_path):
         with open(manifest_path) as f:
             manifest = json.load(f)
+
+    # World-space static scene assets (meshes and 3D Gaussians) must receive the
+    # exact same rigid alignment delta as world-frame camera/object/hand poses.
+    A_delta = A.astype(np.float64)
+    if old_alignment is not None:
+        A_delta = A_delta @ np.linalg.inv(old_alignment.astype(np.float64))
+    transformed_static_assets = _transform_static_scene_assets(result_dir, manifest, A_delta)
+    if isinstance(manifest.get("static_scene"), dict):
+        manifest["static_scene"]["gravity_aligned"] = True
+        manifest["static_scene"]["alignment_transform"] = A.tolist()
+        manifest["static_scene"]["transformed_assets"] = transformed_static_assets
+
     keys = sorted(arrays_out.keys())
     manifest["keys"] = keys
     manifest["gravity_alignment"] = {
@@ -670,6 +935,54 @@ def _copy_mesh_assets(
     }
 
 
+def _copy_static_scene_assets(
+    result_dir: str,
+    *,
+    scene_mesh_path: str | None = None,
+    scene_obj_path: str | None = None,
+    scene_gaussians_path: str | None = None,
+    scene_collision_mesh_path: str | None = None,
+    scene_method: str = "gaussian_wrapping",
+) -> dict | None:
+    """Copy world-space static scene reconstruction assets into ``result_dir``."""
+    info: dict[str, object] = {}
+
+    def _copy_file(src: str | None, dest_name: str) -> str | None:
+        if not src or not os.path.isfile(src):
+            return None
+        dst = os.path.join(result_dir, dest_name)
+        if os.path.abspath(src) != os.path.abspath(dst):
+            shutil.copy2(src, dst)
+        return dest_name
+
+    if scene_mesh_path and os.path.isfile(scene_mesh_path):
+        ext = os.path.splitext(scene_mesh_path)[1].lower()
+        if ext == ".obj":
+            info["mesh_obj"] = _copy_file(scene_mesh_path, "scene_mesh.obj")
+        else:
+            info["mesh_ply"] = _copy_file(scene_mesh_path, f"scene_mesh{ext or '.ply'}")
+
+    if scene_obj_path and os.path.isfile(scene_obj_path):
+        info["mesh_obj"] = _copy_file(scene_obj_path, "scene_mesh.obj")
+
+    if scene_gaussians_path and os.path.isfile(scene_gaussians_path):
+        info["gaussians_ply"] = _copy_file(scene_gaussians_path, "scene_gaussians.ply")
+
+    if scene_collision_mesh_path and os.path.isfile(scene_collision_mesh_path):
+        coll_ext = os.path.splitext(scene_collision_mesh_path)[1].lower() or ".obj"
+        info["collision_mesh"] = _copy_file(
+            scene_collision_mesh_path,
+            f"scene_collision_mesh{coll_ext}",
+        )
+
+    if not info:
+        return None
+    info["method"] = scene_method
+    info["coordinate_frame"] = "world"
+    info["gravity_aligned"] = False
+    return info
+
+
 def write_result_bundle(
     result_dir: str,
     frames_dir: str,
@@ -682,6 +995,10 @@ def write_result_bundle(
     camera_pose_convention: str = "camera_to_world",
     left_hand_dir: str | None = None,
     right_hand_dir: str | None = None,
+    scene_mesh_path: str | None = None,
+    scene_obj_path: str | None = None,
+    scene_gaussians_path: str | None = None,
+    scene_collision_mesh_path: str | None = None,
     source_manifest: dict | None = None,
 ) -> str:
     """Write ``result.npz`` + mesh assets and return the NPZ path."""
@@ -732,6 +1049,13 @@ def write_result_bundle(
         dest_name="mesh.obj",
         vertex_scale=object_mesh_vertex_scale,
     )
+    static_scene_manifest = _copy_static_scene_assets(
+        result_dir,
+        scene_mesh_path=scene_mesh_path,
+        scene_obj_path=scene_obj_path,
+        scene_gaussians_path=scene_gaussians_path,
+        scene_collision_mesh_path=scene_collision_mesh_path,
+    )
     result_npz = os.path.join(result_dir, "result.npz")
     np.savez(
         result_npz,
@@ -769,6 +1093,7 @@ def write_result_bundle(
         "result_npz": "result.npz",
         "camera_pose_convention": "camera_to_world",
         "mesh": mesh_manifest,
+        **({"static_scene": static_scene_manifest} if static_scene_manifest is not None else {}),
         "sources": {
             "frames_dir": frames_dir,
             "intrinsics_path": intrinsics_path,
@@ -783,6 +1108,10 @@ def write_result_bundle(
             "input_camera_pose_convention": camera_pose_convention,
             "left_hand_dir": left_hand_dir,
             "right_hand_dir": right_hand_dir,
+            "scene_mesh_path": scene_mesh_path,
+            "scene_obj_path": scene_obj_path,
+            "scene_gaussians_path": scene_gaussians_path,
+            "scene_collision_mesh_path": scene_collision_mesh_path,
             **(source_manifest or {}),
         },
         "keys": result_keys,
@@ -806,6 +1135,10 @@ def _parse_args() -> argparse.Namespace:
                    choices=("camera_to_world", "world_to_camera", "as_is"))
     p.add_argument("--left_hand_dir", default=None)
     p.add_argument("--right_hand_dir", default=None)
+    p.add_argument("--scene_mesh_path", default=None)
+    p.add_argument("--scene_obj_path", default=None)
+    p.add_argument("--scene_gaussians_path", default=None)
+    p.add_argument("--scene_collision_mesh_path", default=None)
     return p.parse_args()
 
 
@@ -822,6 +1155,10 @@ def main() -> None:
         camera_pose_convention=args.camera_pose_convention,
         left_hand_dir=args.left_hand_dir,
         right_hand_dir=args.right_hand_dir,
+        scene_mesh_path=args.scene_mesh_path,
+        scene_obj_path=args.scene_obj_path,
+        scene_gaussians_path=args.scene_gaussians_path,
+        scene_collision_mesh_path=args.scene_collision_mesh_path,
     )
     print(f"Wrote result bundle -> {out}")
 

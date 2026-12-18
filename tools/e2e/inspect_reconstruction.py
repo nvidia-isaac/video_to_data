@@ -31,6 +31,15 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(
             f"  {path.relative_to(args.bundle.resolve()).as_posix()}: {path.stat().st_size} bytes"
         )
+    for rel in (
+        "scene_mesh.ply",
+        "scene_mesh.obj",
+        "scene_gaussians.ply",
+        "scene_collision_mesh.obj",
+    ):
+        optional = args.bundle.resolve() / rel
+        if optional.is_file():
+            print(f"  {rel}: {optional.stat().st_size} bytes")
     print(f"Three.js scene: {(args.bundle.resolve() / 'threejs_scene/index.html')}")
     return 0
 

@@ -19,7 +19,7 @@ else
   python modules/v2d_cusfm/docker/gpu_compatibility.py
 fi
 
-MODULES=(geocalib unidepth depth_pro2 moge anycalib sam3 sam2 genia sam3d grounding_dino mediapipe hamer wilor vipe4d foundation_stereo foundation_pose gsplat_refinement cari4d)
+MODULES=(geocalib unidepth depth_pro2 moge anycalib sam3 sam2 genia sam3d grounding_dino mediapipe hamer wilor vipe4d foundation_stereo foundation_pose gaussian_wrapping gsplat_refinement cari4d)
 
 for module in "${MODULES[@]}"; do
   echo "Building v2d_${module}..."

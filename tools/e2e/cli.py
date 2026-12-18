@@ -201,6 +201,30 @@ def build_parser() -> argparse.ArgumentParser:
         help="refine hand, object, and camera poses with 2DGS gsplat",
     )
     reconstruct.add_argument(
+        "--run-static-scene",
+        action="store_true",
+        default=None,
+        help="reconstruct the static background scene mesh and oriented Gaussians with Gaussian Wrapping",
+    )
+    reconstruct.add_argument(
+        "--gw-rasterizer",
+        choices=("ours", "radegs"),
+        default=None,
+        help="Gaussian Wrapping rasterizer ('ours' or 'radegs', default: ours)",
+    )
+    reconstruct.add_argument(
+        "--gw-iterations",
+        type=_positive_int,
+        default=None,
+        help="Gaussian Wrapping optimization iterations (default: 30000)",
+    )
+    reconstruct.add_argument(
+        "--gw-use-pam",
+        action="store_true",
+        default=None,
+        help="enable Primal Adaptive Meshing refinement in Gaussian Wrapping",
+    )
+    reconstruct.add_argument(
         "--dev",
         action="store_true",
         default=None,
@@ -755,6 +779,38 @@ def main(argv: Sequence[str] | None = None) -> int:
                     default=False,
                 )
             )
+            run_static_scene = bool(
+                _stage_value(
+                    args,
+                    config,
+                    "reconstruct",
+                    "run_static_scene",
+                    default=False,
+                )
+            )
+            gw_rasterizer = _stage_value(
+                args,
+                config,
+                "reconstruct",
+                "gw_rasterizer",
+                default=None,
+            )
+            gw_iterations = _stage_value(
+                args,
+                config,
+                "reconstruct",
+                "gw_iterations",
+                default=None,
+            )
+            gw_use_pam = bool(
+                _stage_value(
+                    args,
+                    config,
+                    "reconstruct",
+                    "gw_use_pam",
+                    default=False,
+                )
+            )
             dev = bool(_stage_value(args, config, "reconstruct", "dev", default=False))
             parameters = {
                 "video": video,
@@ -763,8 +819,15 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "segmentation_backend": "sam3",
                 "skip_object_scale_estimation": skip_object_scale_estimation,
                 "run_gsplat_refinement": run_gsplat_refinement,
+                "run_static_scene": run_static_scene,
                 "dev": dev,
             }
+            if gw_rasterizer is not None:
+                parameters["gw_rasterizer"] = gw_rasterizer
+            if gw_iterations is not None:
+                parameters["gw_iterations"] = gw_iterations
+            if gw_use_pam:
+                parameters["gw_use_pam"] = True
             recon_inputs: dict[str, Path] = {"video": video}
             if object_mesh is not None:
                 parameters["object_mesh"] = object_mesh

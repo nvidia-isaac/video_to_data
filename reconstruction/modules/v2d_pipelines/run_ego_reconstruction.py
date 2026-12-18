@@ -4,8 +4,8 @@
 
 Runs the modernized monocular egocentric reconstruction stack:
 AnyCalib -> Depth Pro 2-L -> SAM 3.1 -> ViDiHand2 -> GenIA -> FoundationPose ->
-ViPE4D SLAM -> GeoCalib gravity alignment -> optional 2DGS gsplat refinement ->
-Three.js scene export.
+ViPE4D SLAM -> optional 2DGS gsplat refinement -> optional Gaussian Wrapping
+static scene reconstruction -> GeoCalib gravity alignment -> Three.js scene export.
 
 Run from ``reconstruction/``.
 """
@@ -126,8 +126,13 @@ def _step(label: str, done: bool) -> bool:
     return False
 
 
-def _result_bundle_done(result_dir: Path) -> bool:
-    return (result_dir / "result.npz").exists() and (result_dir / "mesh.obj").exists()
+def _result_bundle_done(result_dir: Path, *, require_static_scene: bool = False) -> bool:
+    base_ok = (result_dir / "result.npz").exists() and (result_dir / "mesh.obj").exists()
+    if not base_ok:
+        return False
+    if require_static_scene:
+        return (result_dir / "scene_mesh.ply").exists()
+    return True
 
 
 def _postprocess_video_path(args: argparse.Namespace) -> Path:
@@ -178,7 +183,11 @@ def _copy_stage_result(
 ) -> Path:
     output_dir = Path(args.output_dir).resolve()
     dst = output_dir / suffix
-    if not _step(f"Copy {suffix}/", _result_bundle_done(dst)):
+    require_static = bool(getattr(args, "run_static_scene", False))
+    if not _step(
+        f"Copy {suffix}/",
+        _result_bundle_done(dst, require_static_scene=require_static),
+    ):
         _copy_result_bundle(src_result_dir, dst)
     return dst
 
@@ -191,13 +200,16 @@ def _gravity_align_stage_result(
     _, gravity_align_result_bundle, result_bundle_has_gravity_alignment = (
         _import_result_bundle_tools()
     )
-    if not result_bundle_has_gravity_alignment(
+    require_static = bool(getattr(args, "run_static_scene", False))
+    needs_copy = not result_bundle_has_gravity_alignment(
         str(dst), target=args.gravity_align_target
-    ):
+    ) or (require_static and not (dst / "scene_mesh.ply").exists())
+    if needs_copy:
         _copy_result_bundle(src_result_dir, dst)
     if not _step(
         f"Gravity-align {suffix}/",
-        result_bundle_has_gravity_alignment(str(dst), target=args.gravity_align_target),
+        result_bundle_has_gravity_alignment(str(dst), target=args.gravity_align_target)
+        and (not require_static or (dst / "scene_mesh.ply").exists()),
     ):
         calibration_path = _run_geocalib_postprocess(args)
         gravity_align_result_bundle(
@@ -262,6 +274,7 @@ def _export_threejs_result(args: argparse.Namespace, result_dir: Path) -> None:
             max_depth_points=max(1, args.threejs_max_depth_points),
             max_depth=args.threejs_max_depth,
             max_object_faces=args.threejs_max_object_faces,
+            max_scene_faces=args.threejs_max_scene_faces,
             mano_assets_root=_default_threejs_mano_assets_root(args),
         )
         print(f"Wrote Three.js scene: {output_dir / 'index.html'}")
@@ -519,6 +532,46 @@ def _add_gsplat_args(p: argparse.ArgumentParser) -> None:
     )
 
 
+def _add_gaussian_wrapping_args(p: argparse.ArgumentParser) -> None:
+    g = p.add_argument_group("gaussian wrapping static scene reconstruction")
+    g.add_argument(
+        "--gw_rasterizer",
+        choices=("ours", "radegs"),
+        default="ours",
+        help="Gaussian Wrapping rasterizer ('ours' median-depth or 'radegs').",
+    )
+    g.add_argument("--gw_iterations", type=int, default=30000)
+    g.add_argument(
+        "--gw_resolution",
+        type=int,
+        default=-1,
+        help="Image downscale factor (-1 auto <=1600px, or 1/2/4/8).",
+    )
+    g.add_argument("--gw_max_gaussians", type=int, default=6000000)
+    g.add_argument("--gw_isosurface_value", type=float, default=0.0)
+    g.add_argument("--gw_no_postprocess", action="store_true")
+    g.add_argument("--gw_no_refine_texture", action="store_true")
+    g.add_argument("--gw_texture_iterations", type=int, default=1000)
+    g.add_argument(
+        "--gw_use_pam",
+        action="store_true",
+        help="Run Primal Adaptive Meshing refinement after pivot extraction (requires --gw_rasterizer ours).",
+    )
+    g.add_argument("--gw_pam_max_points", type=int, default=1000000)
+    g.add_argument("--gw_pam_bounding_box_scaling", type=float, default=1.0)
+    g.add_argument("--gw_pam_bounding_box_file", default=None)
+    g.add_argument("--gw_frame_stride", type=int, default=1)
+    g.add_argument("--gw_max_frames", type=int, default=200)
+    g.add_argument("--gw_depth_stride", type=int, default=5)
+    g.add_argument("--gw_voxel_size", type=float, default=0.01)
+    g.add_argument("--gw_max_init_points", type=int, default=200000)
+    g.add_argument("--gw_mask_dilation_px", type=int, default=15)
+    g.add_argument("--gw_no_static_masks", action="store_true")
+    g.add_argument("--gw_no_exposure_compensation", action="store_true")
+    g.add_argument("--gw_target_collision_faces", type=int, default=50000)
+    g.add_argument("--gw_data_device", choices=("cpu", "cuda"), default="cpu")
+
+
 def parse_args() -> argparse.Namespace:
     """Parse command-line arguments for the reconstruction pipeline."""
     p = argparse.ArgumentParser(description=__doc__)
@@ -562,6 +615,13 @@ def parse_args() -> argparse.Namespace:
     )
     p.add_argument("--run_gravity_alignment", action="store_true")
     p.add_argument("--run_gsplat_refinement", action="store_true")
+    p.add_argument(
+        "--run_static_scene",
+        "--run_scene_reconstruction",
+        dest="run_static_scene",
+        action="store_true",
+        help="Reconstruct the static background scene mesh and Gaussians with Gaussian Wrapping.",
+    )
     p.add_argument("--export_threejs_result", action="store_true")
     p.add_argument("--reregister_iou_thresh", type=float, default=0.3)
     p.add_argument("--seed", type=int, default=0)
@@ -599,10 +659,12 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--threejs_max_depth_points", type=int, default=2500)
     p.add_argument("--threejs_max_depth", type=float, default=8.0)
     p.add_argument("--threejs_max_object_faces", type=int, default=20000)
+    p.add_argument("--threejs_max_scene_faces", type=int, default=40000)
     p.add_argument("--threejs_mano_assets_root", default=None)
 
     _add_weight_args(p)
     _add_gsplat_args(p)
+    _add_gaussian_wrapping_args(p)
     return p.parse_args()
 
 
@@ -720,6 +782,29 @@ def _run_vidihand(args: argparse.Namespace) -> Path:
         init_opacity_hand=args.gsplat_refine_init_opacity_hand,
         init_opacity_bg=args.gsplat_refine_init_opacity_bg,
         init_gaussian_scale_factor=args.gsplat_refine_init_gaussian_scale_factor,
+        run_static_scene=args.run_static_scene,
+        gw_rasterizer=args.gw_rasterizer,
+        gw_iterations=args.gw_iterations,
+        gw_resolution=args.gw_resolution,
+        gw_max_gaussians=args.gw_max_gaussians,
+        gw_isosurface_value=args.gw_isosurface_value,
+        gw_postprocess=not args.gw_no_postprocess,
+        gw_refine_texture=not args.gw_no_refine_texture,
+        gw_texture_iterations=args.gw_texture_iterations,
+        gw_use_pam=args.gw_use_pam,
+        gw_pam_max_points=args.gw_pam_max_points,
+        gw_pam_bounding_box_scaling=args.gw_pam_bounding_box_scaling,
+        gw_pam_bounding_box_file=args.gw_pam_bounding_box_file,
+        gw_frame_stride=args.gw_frame_stride,
+        gw_max_frames=args.gw_max_frames,
+        gw_depth_stride=args.gw_depth_stride,
+        gw_voxel_size=args.gw_voxel_size,
+        gw_max_init_points=args.gw_max_init_points,
+        gw_mask_dilation_px=args.gw_mask_dilation_px,
+        gw_use_static_masks=not args.gw_no_static_masks,
+        gw_exposure_compensation=not args.gw_no_exposure_compensation,
+        gw_target_collision_faces=args.gw_target_collision_faces,
+        gw_data_device=args.gw_data_device,
         dev=args.dev,
     )
     return _finalize_result_bundle(
