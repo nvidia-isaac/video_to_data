@@ -323,3 +323,14 @@ def test_load_motion_v1_task_resampling_and_static_scene():
 
         half_speed = load_motion_v1_task(part_dir, fps=20, motion_speed=0.5)
         assert half_speed.joint_pos.shape == (40, 58)
+
+        archive = root / "fixed_scene.npz"
+        with pytest.raises(FileNotFoundError, match="SimFoundry"):
+            load_motion_v1_task(part_dir, simfoundry_scene=archive)
+        np.savez(archive, metadata="{}")
+        with pytest.raises(ValueError, match="mutually exclusive"):
+            load_motion_v1_task(part_dir, static_collision_mesh=static_mesh, simfoundry_scene=archive)
+        props = load_motion_v1_task(part_dir, simfoundry_scene=archive)
+        assert props.spec.scene.simfoundry_scene == archive
+        assert not props.spec.scene.ground_plane and not props.spec.scene.ground_at_object_start
+        assert len(props.spec.objects) == 1

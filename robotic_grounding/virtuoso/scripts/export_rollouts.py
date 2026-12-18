@@ -19,7 +19,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--checkpoint", required=True, type=Path, help="Trained Virtuoso policy .safetensors")
     parser.add_argument("--contract", required=True, type=Path, help="EmbodimentContract JSON")
     parser.add_argument("--export-dir", required=True, type=Path, help="Output directory for manifest.json and episode_*.npz")
-    parser.add_argument("--static-scene-mesh", type=Path, default=None, help="Optional Stage 1 scene_collision_mesh.obj")
+    scene = parser.add_mutually_exclusive_group()
+    scene.add_argument("--static-scene-mesh", type=Path, help="Optional Stage 1 scene_collision_mesh.obj")
+    scene.add_argument("--simfoundry-scene", type=Path, help="Vega fixed_scene.npz from run_e2e.sh simfoundry")
     parser.add_argument("--device", default="cuda:0", help="Warp device")
     parser.add_argument("--num-envs", type=int, default=1, help="Parallel simulator worlds")
     parser.add_argument("--num-episodes", type=int, default=None, help="Total episodes to export (defaults to --num-envs)")
@@ -52,6 +54,7 @@ def main(argv: list[str] | None = None) -> int:
         motion_speed=args.motion_speed,
         contract_path=args.contract,
         static_collision_mesh=args.static_scene_mesh,
+        simfoundry_scene=args.simfoundry_scene,
     )
     sim_cfg = SimConfig(
         device=args.device,

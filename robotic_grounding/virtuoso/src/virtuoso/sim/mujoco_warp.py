@@ -31,6 +31,7 @@ from ..schema import (
     ControlParams,
     ReferenceData,
     ResetNoiseSpec,
+    SceneSpec,
     SimConfig,
     SimState,
     SimStep,
@@ -39,6 +40,7 @@ from ..schema import (
     compute_reference_control_hash,
 )
 from ..tasks import LoadedMotionTask
+from .simfoundry import add_fixed_scene
 from .vega_urdf import VegaRobotLayout, build_vega_in_builder
 
 
@@ -225,6 +227,22 @@ def _compute_reference_fk(
     return tips_out, palms_out
 
 
+def _solver_options(cfg: SimConfig, scene: SceneSpec) -> dict[str, Any]:
+    return {
+        "solver": cfg.solver,
+        "integrator": cfg.integrator,
+        "njmax": cfg.njmax,
+        "nconmax": cfg.nconmax,
+        "impratio": cfg.impratio,
+        "cone": cfg.cone,
+        "iterations": cfg.iterations,
+        "ls_iterations": cfg.ls_iterations,
+        "use_mujoco_contacts": cfg.use_mujoco_contacts,
+        # A single point contact can sink through thin, flat convex supports.
+        "enable_multiccd": scene.simfoundry_scene is not None,
+    }
+
+
 class MuJoCoWarpBackend:
     """Standalone Newton + MuJoCo-Warp simulation backend implementing ``SimBackend``."""
 
@@ -303,7 +321,10 @@ class MuJoCoWarpBackend:
 
         # Ground plane or Stage 1 static collision mesh
         scene_spec = task.spec.scene
-        if scene_spec.static_collision_mesh is not None:
+        if scene_spec.simfoundry_scene is not None:
+            add_fixed_scene(single, scene_spec.simfoundry_scene, scene_spec.contact_friction)
+            self.ground_height = None
+        elif scene_spec.static_collision_mesh is not None:
             _add_static_scene_mesh(single, scene_spec.static_collision_mesh, scene_spec.contact_friction)
             self.ground_height = None
         elif scene_spec.ground_plane:
@@ -340,18 +361,7 @@ class MuJoCoWarpBackend:
                 world_builder.replicate(single, self.num_envs)
                 self.model = world_builder.finalize()
 
-            self.solver = newton.solvers.SolverMuJoCo(
-                self.model,
-                solver=self.sim_cfg.solver,
-                integrator=self.sim_cfg.integrator,
-                njmax=self.sim_cfg.njmax,
-                nconmax=self.sim_cfg.nconmax,
-                impratio=self.sim_cfg.impratio,
-                cone=self.sim_cfg.cone,
-                iterations=self.sim_cfg.iterations,
-                ls_iterations=self.sim_cfg.ls_iterations,
-                use_mujoco_contacts=self.sim_cfg.use_mujoco_contacts,
-            )
+            self.solver = newton.solvers.SolverMuJoCo(self.model, **_solver_options(self.sim_cfg, scene_spec))
             self.state_0 = self.model.state()
             self.state_1 = self.model.state()
             self.control_buf = self.model.control()

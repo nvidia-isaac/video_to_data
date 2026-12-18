@@ -38,6 +38,8 @@ from .stages import (
     reconstruct_stages,
     retarget_stages,
     setup_stages,
+    simfoundry_signature,
+    simfoundry_stages,
     simulate_stages,
     train_expert_stages,
 )
@@ -184,6 +186,10 @@ def build_parser() -> argparse.ArgumentParser:
     )
     reconstruct.add_argument("--video", type=Path)
     reconstruct.add_argument(
+        "--simfoundry-repo", type=Path,
+        help="also run this SimFoundry checkout through stage 12 (may send frames to remote VLMs)",
+    )
+    reconstruct.add_argument(
         "--object-mesh",
         type=Path,
         help="optional external object mesh OBJ to use instead of GenIA generation",
@@ -249,6 +255,18 @@ def build_parser() -> argparse.ArgumentParser:
         default=None,
         help="mount local reconstruction module sources in the worker containers",
     )
+
+    sf = subparsers.add_parser("simfoundry", help="generate, inspect or activate fixed SimFoundry props")
+    source = sf.add_mutually_exclusive_group()
+    source.add_argument("--repo", type=Path, help="run upstream on the configured video (may use remote VLMs)")
+    source.add_argument("--scene", type=Path, help="existing stage 1-12 scene directory, no model calls")
+    source.add_argument("--disable", action="store_true", help="return to the default Virtuoso scene")
+    sf.add_argument("--fixed", nargs="+", metavar="NAME",
+                    help="compile only these stage 11 names after Vega retargeting, omit to list objects")
+    sf.add_argument("--source-frame", type=_nonnegative_int, help="override zero-based Human2Sim camera frame")
+    sf.add_argument("--scale", type=_positive_float, help="SimFoundry to bundle metric scale (default 1)")
+    sf.add_argument("--table-bounds", type=float, nargs=4, metavar=("XMIN", "YMIN", "XMAX", "YMAX"),
+                    help="finite tabletop in SimFoundry metres, otherwise use its z=0 support plane")
 
     import_reconstruction = subparsers.add_parser(
         "import-reconstruction", help="copy a precomputed reconstruction bundle"
@@ -865,7 +883,45 @@ def main(argv: Sequence[str] | None = None) -> int:
                     "segmentation_backend": "sam3",
                 },
             )
-            _runner(args, config).run_many(reconstruct_stages(config))
+            stages = reconstruct_stages(config)
+            if args.simfoundry_repo:
+                stages.extend(simfoundry_stages(config, repo=args.simfoundry_repo))
+            _runner(args, config).run_many(stages)
+        elif args.command == "simfoundry":
+            if not args.fixed and any(v is not None for v in (args.source_frame, args.scale, args.table_bounds)):
+                raise ConfigError("placement options require --fixed")
+            if args.disable:
+                if args.fixed:
+                    raise ConfigError("--disable cannot be combined with --fixed")
+                _configure(args, config, "simfoundry", {"enabled": False})
+                print("Would disable SimFoundry" if args.dry_run else "SimFoundry disabled")
+                return 0
+            options = {
+                "repo": args.repo,
+                "scene": args.scene,
+                "fixed": args.fixed or [],
+                "source_frame": args.source_frame,
+                "scale": args.scale or 1.0,
+                "table_bounds": args.table_bounds,
+            }
+            stages = simfoundry_stages(config, **options)
+            outcomes = _runner(args, config).run_many(stages)
+            if not args.fixed and outcomes and outcomes[-1] == "skipped":
+                # Inventory is a query. Always show the selection even on resume.
+                from .simfoundry import print_inventory
+
+                print_inventory(args.scene or config.run_root / "simfoundry/source")
+            if args.fixed and not args.dry_run:
+                # Activate only after a successful, complete compile. Never rerun
+                # an external VLM pipeline from saved configuration.
+                options.pop("repo")
+                options["scene"] = (args.scene or config.run_root / "simfoundry/source").expanduser().resolve()
+                signature = simfoundry_signature(config)
+                previous = config.stage("simfoundry")
+                if outcomes[-1] == "skipped" and previous.get("enabled") and previous["signature"] != signature:
+                    raise ConfigError("SimFoundry archive changed. Recompile with --force.")
+                _configure(args, config, "simfoundry", {**options, "enabled": True, "signature": signature})
+                print("Enabled SimFoundry fixed colliders for Vega / Virtuoso")
         elif args.command == "import-reconstruction":
             bundle = Path(
                 _stage_value(

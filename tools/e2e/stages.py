@@ -10,7 +10,7 @@ from pathlib import Path
 from typing import Any
 
 from .config import RECONSTRUCTION_BUNDLE_FILES, REPO_ROOT, E2EConfig
-from .runner import Command, Stage
+from .runner import Command, Stage, fingerprint
 
 RECONSTRUCTION_ROOT = REPO_ROOT / "reconstruction"
 ROBOTIC_ROOT = REPO_ROOT / "robotic_grounding"
@@ -651,6 +651,108 @@ def reconstruct_stages(config: E2EConfig) -> list[Stage]:
     ]
 
 
+def _simfoundry_paths(config: E2EConfig) -> tuple[Path, Path, Path]:
+    sequence = config.workflow["sequence_id"]
+    return (
+        config.host_path("bundle") / "result.npz",
+        config.run_root / "vega_retarget_qa" / f"{sequence}_vega_sharpa_ik.npz",
+        config.run_root / "simfoundry" / "fixed_scene.npz",
+    )
+
+
+def simfoundry_signature(config: E2EConfig) -> list[str]:
+    """Bind a compiled world to the exact bundle, retarget and collision archive."""
+    return [fingerprint(path)["sha256"] for path in _simfoundry_paths(config)]
+
+
+def simfoundry_stages(
+    config: E2EConfig, *, repo: Path | None = None, scene: Path | None = None,
+    fixed: Sequence[str] = (), source_frame: int | None = None, scale: float = 1.0,
+    table_bounds: Sequence[float] | None = None,
+) -> list[Stage]:
+    """Generate or reuse an upstream scene, then optionally compile selected props."""
+    result, placement, output = _simfoundry_paths(config)
+    root = output.parent
+    if repo and scene:
+        raise ValueError("choose either --repo or --scene")
+    scene = scene.expanduser().resolve() if scene else root / "source"
+    info = scene / "s11_sim/scene_objects_info.json"
+    poses = scene / "s12_physics/pb_scene_poses.json"
+    stages = []
+    if repo:
+        repo = repo.expanduser().resolve()
+        launcher = repo / "scripts/pipeline/A_reconstruction/run.sh"
+        video = config.input_path("video")
+        commands = []
+        upstream_video = video
+        if video.name == "scene.mp4":
+            # Stage 1b copies the input by basename and transcodes to scene.mp4.
+            # Give it a distinct input name so ffmpeg never writes over its input.
+            upstream_video = root / "human2sim_input.mp4"
+            commands.extend((
+                _command(("mkdir", "-p", root), cwd=REPO_ROOT, label="prepare SimFoundry workspace"),
+                _command(("ln", "-sfnT", video, upstream_video), cwd=REPO_ROOT, label="alias scene.mp4"),
+            ))
+        # The upstream runner switches mamba envs itself. Do not pull its GPU
+        # stack into V2D or the standalone Virtuoso environment.
+        command = _command(
+            ("bash", launcher, "--pipeline", "video", "--root-dir", root,
+             "--scene-name", scene.name, "--video-fpath", upstream_video,
+             "--include", "1b,2,3,4,5,6,7,8,10,11,12", "--", "visualize=false"),
+            cwd=repo, label="run SimFoundry video reconstruction through physics settling",
+            env={"CUDA_VISIBLE_DEVICES": str(config.runtime["gpu"])},
+        )
+        stages.append(Stage(
+            "simfoundry.generate", (*commands, command,),
+            inputs=(launcher, repo / "scripts/cfg/real2sim_cfg.yaml", video),
+            outputs=(info, poses, scene / "s4_frame", scene / "s11_sim/objects"),
+            description="generate rigid assets with SimFoundry (may use remote VLMs)",
+        ))
+
+    argv = [sys.executable, "-m", "tools.e2e.simfoundry", "--scene", scene]
+    if not fixed:
+        stages.append(Stage(
+            "simfoundry.inventory",
+            (_command(argv, cwd=REPO_ROOT, label="list available props and instance names"),),
+            inputs=(info,), description="inspect SimFoundry objects without enabling collisions",
+        ))
+        return stages
+    if not math.isfinite(scale) or scale <= 0:
+        raise ValueError("--scale must be finite and positive")
+    argv.extend(("--result", result, "--placement", placement, "--output", output,
+                 "--scale", str(scale), "--fixed", *fixed))
+    if source_frame is not None:
+        argv.extend(("--source-frame", str(source_frame)))
+    if table_bounds is not None:
+        argv.extend(("--table-bounds", *map(str, table_bounds)))
+    if output.is_relative_to(scene):
+        raise ValueError("--scene must point to the upstream scene directory, not the run root")
+    stages.append(Stage(
+        "simfoundry.compile",
+        (_command(argv, cwd=REPO_ROOT, label="register fixed props in the Vega motion frame"),),
+        inputs=(scene, info, poses, result, placement), outputs=(output,),
+        description="compile selected stage 11 collision pieces at stage 12 settled poses",
+    ))
+    return stages
+
+
+def _virtuoso_scene(config: E2EConfig) -> tuple[list[str], tuple[Path, ...]]:
+    active = config.stage("simfoundry")
+    if active.get("enabled"):
+        paths = _simfoundry_paths(config)
+        if active["signature"] != simfoundry_signature(config):
+            raise ValueError("SimFoundry scene, reconstruction or placement changed. Recompile with --force.")
+        return ["--simfoundry-scene", str(paths[-1])], paths
+    mesh = config.host_path("bundle") / "scene_collision_mesh.obj"
+    return (["--static-scene-mesh", str(mesh)], (mesh,)) if mesh.is_file() else ([], ())
+
+
+def _rollout_scene_inputs(config: E2EConfig) -> tuple[Path, ...]:
+    if config.input_path("rl_checkpoint").suffix == ".safetensors":
+        return _virtuoso_scene(config)[1]
+    return ()
+
+
 def import_reconstruction_stages(config: E2EConfig) -> list[Stage]:
     """Build the stage that imports a precomputed reconstruction bundle."""
     source = config.input_path("reconstruction_bundle")
@@ -925,12 +1027,17 @@ def simulate_stages(
         if backend == "virtuoso":
             if name != "vega":
                 raise ValueError("virtuoso requires --embodiment vega")
+            scene_args, scene_inputs = _virtuoso_scene(config)
+            scene_kw = ""
+            if scene_args:
+                field = "simfoundry_scene" if scene_args[0] == "--simfoundry-scene" else "static_collision_mesh"
+                scene_kw = f", {field}={scene_args[1]!r}"
             smoke_code = (
                 "import numpy as np; "
                 "from virtuoso.schema import SimConfig; "
                 "from virtuoso.sim.mujoco_warp import MuJoCoWarpBackend; "
                 "from virtuoso.tasks import load_motion_v1_task; "
-                f"t = load_motion_v1_task({str(motion_host)!r}, fps=20, contract_path={str(config.host_path('embodiment_contract'))!r}); "
+                f"t = load_motion_v1_task({str(motion_host)!r}, fps=20, contract_path={str(config.host_path('embodiment_contract'))!r}{scene_kw}); "
                 "sim = MuJoCoWarpBackend(t, SimConfig(device='cuda:0', num_envs=1)); "
                 "s, _ = sim.reset(first=True); "
                 "sim.step(np.zeros_like(s.q)); sim.step(np.zeros_like(s.q)); sim.close(); print('Virtuoso sim OK')"
@@ -944,7 +1051,7 @@ def simulate_stages(
                 Stage(
                     f"simulate.{name}",
                     (command,),
-                    inputs=(motion_host,),
+                    inputs=(motion_host, *scene_inputs),
                     description=f"verify the {name} standalone Virtuoso MuJoCo-Warp scene builds and steps",
                 )
             )
@@ -1063,9 +1170,8 @@ def train_expert_stages(
                 "--device",
                 "cuda:0",
             ]
-            static_mesh = config.host_path("bundle") / "scene_collision_mesh.obj"
-            if static_mesh.is_file():
-                argv.extend(("--static-scene-mesh", static_mesh))
+            scene_args, scene_inputs = _virtuoso_scene(config)
+            argv.extend(scene_args)
             command = _virtuoso_command(
                 config,
                 argv,
@@ -1075,7 +1181,7 @@ def train_expert_stages(
                 Stage(
                     f"train-expert.{name}",
                     (command,),
-                    inputs=(motion_host,),
+                    inputs=(motion_host, *scene_inputs),
                     outputs=(output_host,),
                     description=f"train the {name} standalone Virtuoso world-model policy",
                 )
@@ -1260,9 +1366,7 @@ def _rollout_command(
             str(workflow["reset_object_yaw_noise_rad"]),
             "--replace-export",
         ]
-        static_mesh = config.host_path("bundle") / "scene_collision_mesh.obj"
-        if static_mesh.is_file():
-            argv.extend(("--static-scene-mesh", static_mesh))
+        argv.extend(_virtuoso_scene(config)[0])
         return _virtuoso_command(config, argv, label=label)
 
     motion_rel = _motion_partition_relative(workflow, "vega_sharpa")
@@ -1322,7 +1426,7 @@ def pilot_collection_stage(config: E2EConfig) -> Stage:
                 label="measure source-policy success on a camera-free pilot",
             ),
         ),
-        inputs=(processed_host, config.input_path("rl_checkpoint")),
+        inputs=(processed_host, config.input_path("rl_checkpoint"), *_rollout_scene_inputs(config)),
         outputs=(pilot_host / "manifest.json",),
         description=f"measure timeout eligibility over {attempts} source attempts",
     )
@@ -1496,7 +1600,7 @@ def collect_stages(
         Stage(
             "collect.rollouts",
             (rollout_command,),
-            inputs=(processed_host, config.input_path("rl_checkpoint")),
+            inputs=(processed_host, config.input_path("rl_checkpoint"), *_rollout_scene_inputs(config)),
             outputs=(source_host / "manifest.json",),
             description="collect bounded Vega source-policy attempts",
         ),
