@@ -44,22 +44,21 @@ raw dataset  +  MANO models
           ▼
 ╔═══════════════════════════════════════════════╗
 ║  IMAGE 2 · robotic-grounding                    ║
-║  segment → urdf → processed → support → vis     ║
-║  (IK retarget · support surfaces · viz)         ║
+║  segment → urdf → processed → vis               ║
+║  (IK retarget · viz)                            ║
 ╚═══════════════════════════════════════════════╝
           │
           ▼
        outputs
   <ds>_processed                retargeted robot motion
   object_assets/urdfs/<ds>      object URDFs
-  reconstructed_stage/*.usda    support surfaces
   <ds>_html/                    viser recording + MP4
           │
           ▼
     Isaac Lab RL training
 ```
 
-**IMAGE 1** (`v2d_task_library_loader`) reads the raw dataset and MANO models and runs MANO forward-kinematics to produce `<ds>_loaded` — a Parquet of per-frame MANO joints and object poses. **IMAGE 2** (`robotic-grounding`) takes that Parquet and runs: optional `segment` (atomic clip splitting, hot3d only), `urdf` (object URDF generation), `processed` (IK retargeting to the robot), `support` (support-surface reconstruction for sim collision geometry), and `vis` (viser recording + MP4). Both images are driven from the host by a single orchestrator script — `scripts/run_pipeline_docker.py` — with no need to shell into a container.
+**IMAGE 1** (`v2d_task_library_loader`) reads the raw dataset and MANO models and runs MANO forward-kinematics to produce `<ds>_loaded` — a Parquet of per-frame MANO joints and object poses. **IMAGE 2** (`robotic-grounding`) takes that Parquet and runs: optional `segment` (atomic clip splitting, hot3d only), `urdf` (object URDF generation), `processed` (IK retargeting to the robot), and `vis` (viser recording + MP4). Both images are driven from the host by a single orchestrator script — `scripts/run_pipeline_docker.py` — with no need to shell into a container.
 
 Full end-to-end flow: [`../workflow/data_pipeline.md`](../workflow/data_pipeline.md); dataset download/layout: [`SETUP.md`](SETUP.md).
 
@@ -92,7 +91,7 @@ The versioned Parquet **motion interchange format** (`motion_v1`) shared across 
 
 ### retarget
 
-**Hand and whole-body IK retargeting** from MANO/SOMA representations to target robots, plus the dataset registry, ground alignment, and support-surface reconstruction. Per-robot configuration lives under `retarget/configs/<robot_name>/` and is loaded via `robot_config.py`. Key files: `dataset_registry.py`, `hand_kinematics.py`, `whole_body_kinematics.py`, `support_recon.py`, `ground_alignment.py`, `robot_config.py`. See [`retarget/configs/README.md`](../source/robotic_grounding/robotic_grounding/retarget/configs/README.md).
+**Hand and whole-body IK retargeting** from MANO/SOMA representations to target robots, plus the dataset registry and ground alignment. Per-robot configuration lives under `retarget/configs/<robot_name>/` and is loaded via `robot_config.py`. Key files: `dataset_registry.py`, `hand_kinematics.py`, `whole_body_kinematics.py`, `ground_alignment.py`, `robot_config.py`. See [`retarget/configs/README.md`](../source/robotic_grounding/robotic_grounding/retarget/configs/README.md).
 
 ### tasks
 
@@ -127,7 +126,7 @@ Bundled **robot models and data** used across the package:
 All runnable entry points live under `scripts/`. They are grouped by function below; for exact invocation commands see [`../README.md`](../README.md) and [`SETUP.md`](SETUP.md).
 
 **Pipeline orchestration**
-- `run_pipeline_docker.py` — host-side orchestrator; runs each pipeline stage (`load`, `segment`, `urdf`, `processed`, `support`, `vis`) in the appropriate Docker image without manual container entry.
+- `run_pipeline_docker.py` — host-side orchestrator; runs each pipeline stage (`load`, `segment`, `urdf`, `processed`, `vis`) in the appropriate Docker image without manual container entry.
 - `run_osmo.py` — submits the pipeline as an OSMO cloud job.
 
 **Retarget (`retarget/`)**
@@ -139,19 +138,18 @@ All runnable entry points live under `scripts/`. They are grouped by function be
 - `train.py`, `eval.py`, `dummy_agent.py`, `cli_args.py` — RSL-RL training, evaluation, dummy-agent baseline, and shared CLI argument definitions.
 
 **Data quality (`data_quality_checks/`)**
-- `hand_penetration.py`, `arctic_support_disks.py`, `dummy_agent_success.py` — per-sequence quality checks for hand–object penetration, support-disk validity, and dummy-agent success rate.
+- `hand_penetration.py`, `dummy_agent_success.py` — per-sequence quality checks for hand–object penetration and dummy-agent success rate.
 - `data_assessor.py`, `filter_penetrations.py` — top-level scripts that apply quality checks across an entire processed dataset and filter out failing sequences.
 
 **Asset generation**
 - `generate_rigid_urdfs.py` — generates per-object rigid URDFs from mesh assets.
 - `fetch_object_assets.py`, `upload_object_assets.py` — download / upload object asset archives to/from remote storage.
-- `reconstruct_support_surfaces.py` — reconstructs support-surface meshes (`.usda`) from processed motion data.
 - `setup_soma_assets.py` — prepares SOMA body model assets required for whole-body retargeting.
 
 **Download / replay / view**
 - `download_sources/dexycb.sh`, `download_sources/grab.sh` — dataset download helpers for DexYCB and GRAB.
 - `replay_motion.py`, `replay_motion_viser.py` — replay a `motion_v1` Parquet sequence (headless and viser-based, respectively).
-- `view_scene.py` — inspect a reconstructed scene (support surfaces + object URDFs) in a viser window.
+- `view_scene.py` — inspect a reconstructed scene (object URDFs) in a viser window.
 
 For exact commands see [`../README.md`](../README.md) and [`SETUP.md`](SETUP.md).
 

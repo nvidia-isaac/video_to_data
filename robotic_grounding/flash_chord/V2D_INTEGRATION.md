@@ -39,7 +39,6 @@ current contracts by name; it does not introduce a separate legacy data path.
 | Per-side contacts `(T,K_side,3)` and part IDs `(T,K_side)` | Validate each side independently, allowing schema-valid `K_left != K_right`. | Time length, finite values, unit active normals, integral IDs, and object-body ID range checks remain strict. |
 | Producer-absolute paths containing `/assets/` | Preserve an existing path; otherwise reroot the suffix against the physical Parquet's nearest `assets` ancestor, then use Flash's historical asset fallback. | Paths with no known marker are not rewritten. |
 | Current articulated-object layout `object_assets/meshes/<dataset>/<object>/<body>` with no per-body URDF list | Resolve sibling `object_assets/urdfs/<dataset>/<object>.urdf` for current ARCTIC/Synthbox data, then bind the declared bodies and `rotation` joint. | Unknown datasets and malformed layouts still fail closed; the bundled ARCTIC URDF remains a fallback. |
-| Support surfaces | Prefer colocated `<sequence>_<robot>_support.usda`, then `<sequence>_support.usda`, then the historical Flash asset tree. | Support remains optional unless the selected scene config requires it. |
 
 `motion_v1/dual_hand` is intentionally not added. V2D declares that schema variant, but no current production
 writer emits it and none of the five released Flash recipes uses it. Add such an adapter only with a real supported
@@ -61,7 +60,7 @@ Example inside the Flash container:
 PARQUET=/v2d/assets/human_motion_data/ego_recon/processed/sequence_id=tissue_box_simple/robot_name=vega_sharpa
 python scripts/debug/replay.py "task.parquet='${PARQUET}'" \
   embodiment=dexmate_sharpa action=residual_joint_position \
-  collision=manipulation collision.robot_support_collision=true
+  collision=manipulation
 ```
 
 OSMO inputs must expose the same Parquet-plus-assets closure inside the submitted image or a mounted dataset. The
@@ -77,8 +76,6 @@ native workflow templates are unchanged and continue to accept an explicit `parq
   fills its intentionally empty `robot_*` fields.
 - All five native recipe scripts compose with real current-main Hive partition paths. Because those paths contain
   `=`, shell commands must quote the Hydra value as `"task.parquet='${PARQUET}'"`.
-- Current main does not track a blue-trash support USDA. That checked-in representative scene passes with
-  `scene.support=false`; snack and corn pass with their tracked support assets.
 
 These are import/scene gates, not the final training-reproduction gate. The release cohort still requires bounded
 train/save/resume/evaluate smokes and the signed-off full Sharpa, Dexmate/Sharpa, and G1 training runs.

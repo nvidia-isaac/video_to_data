@@ -82,7 +82,7 @@ python scripts/debug/replay.py "task.parquet='${SHARPA_PARQUET}'" \
 PARQUET=/v2d/assets/human_motion_data/ego_recon/processed/sequence_id=tissue_box_simple/robot_name=vega_sharpa/data.parquet
 python scripts/debug/replay.py "task.parquet='${PARQUET}'" \
   embodiment=dexmate_sharpa action=residual_joint_position \
-  collision=manipulation collision.robot_support_collision=true
+  collision=manipulation
 
 # Bounded capture: 800 G1 control frames at 50 fps.
 python scripts/view_policy.py \

@@ -169,7 +169,6 @@ external Isaac-GR00T environment, the mounted worktree, and the Isaac Lab messag
 Retargeting must produce all of the following beneath the run root:
 
 - `human_motion_data/ego_recon/processed/sequence_id=<id>/robot_name=vega_sharpa/`;
-- `human_motion_data/ego_recon/reconstructed_stage/<id>_vega_sharpa_support.usda`;
 - `vega_retarget_qa/<id>_vega_sharpa_report.json`;
 - `vega_retarget_qa/<id>_vega_sharpa_ik.npz`; and
 - `vega_retarget_qa/<id>_vega_sharpa.mp4`.

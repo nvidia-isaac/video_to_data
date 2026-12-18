@@ -40,8 +40,7 @@
         ▼
 [Stage 2: 资产转换与机器人 Retargeting (v2d_task_library_loader + robotic_grounding/)]
   MANO FK 加载 (支持镜像 MANO_RIGHT fallback) ─► 目标物体 URDF 生成 ─► EMR 运动重定向 (InteractionMesh / DexterousTeleop / Locomotion + frax/ElastiQP CPU float64)
-  └─ 支撑面生成 (support_recon.py): 仅按物体静止帧反推简单圆盘/薄片 USD
-        │  产出: processed parquet + object URDF + *_support.usda
+        │  产出: processed parquet + object URDF
         ▼
 [Stage 3: 物理仿真与大规模 RL 训练]
   ├─ Isaac Lab 2.3.2 (USD / PhysX) + RSL-RL PPO
@@ -69,7 +68,7 @@
 | **目标物体 3D 重建** | **GenIA** | `facebookresearch/GenIA`（复用冻结 `facebook/sam-3d-objects` 权重 + MoGe v1 + DINOv2 + LPIPS，CC BY-NC 4.0） | `reconstruction/modules/v2d_genia/` | Docker / `uv`（独立 `torch 2.8.0+cu128`） | 支持单视角与多视角（Pass 1 静态视角 + Pass 2 FoundationPose 物体局部坐标系等效多视角），输出规范 Mesh 与 3DGS PLY（可用 `--object_mesh` 覆盖） |
 | **物体 6-DoF 追踪** | **FoundationPose** + EKF | NVIDIA TAO `deployable_v1.0` ONNX/TensorRT 11.5（FP32） | `reconstruction/modules/v2d_foundation_pose/` | Docker / `uv` | 仅追踪单一刚体目标，依赖深度质量与初始掩码 |
 | **手/物/相机联合精修** | **gsplat 1.4.0**（2DGS） | `gsplat==1.4.0` + VGG16 感知损失 (`refine_simple.py`) | `reconstruction/modules/v2d_gsplat_refinement/` | Docker / `uv` | 背景高斯由 MoGe 深度反投影初始化，仅辅助前景位姿优化，无法导出为仿真场景 |
-| **完整场景重建** | **缺失**（仅简易支撑面） | 物体静止帧反推 1cm 厚圆盘 USD | `robotic_grounding/.../retarget/support_recon.py` | — | 无完整背景视觉/碰撞几何、无多物体关系与铰接结构 |
+| **完整场景重建** | **缺失**（已移除旧简易圆盘支撑面） | — | — | — | 原 `support_recon.py` 简易圆盘支撑面及下游加载逻辑已彻底移除；待接入完整背景视觉/碰撞几何、多物体关系与铰接结构 |
 | **Retargeting** | **EMR** (`Beat-in-our-hearts/EMR`) + `v2d_task_library_loader` | `emr==0.2.6` + `frax==0.2.0` + `elastiqp[jax]`（CPU float64，无 Pink / Pinocchio 重定向依赖） | `robotic_grounding/.../retarget/emr_backend.py`、`robotic_grounding/scripts/retarget/` | Docker (`/opt/emr-venv`) / `uv` (`v2d_retarget_emr`) | 物体交互网格感知双手 Sharpa Wave (`InteractionMeshRetargeter` / `DexterousTeleopRetargeter`)、SOMA→G1 全身 (`LocomotionRetargeter`)、Vega Sharpa（EMR hand-first + `frax` 双臂 IK）及 Dex3 (`frax` DiffIK) |
 | **仿真与 RL（Isaac Lab）** | **Isaac Lab 2.3.2** + RSL-RL | `nvcr.io/nvidia/isaac-lab:2.3.2`（USD / PhysX） | `robotic_grounding/` | Docker | 支持 PPO 训练、相机渲染与 GR00T 采数 |
 | **仿真与 RL（FlashCHORD）** | **Newton 1.2.0 + MuJoCo-Warp 3.8.1** | JAX `0.10.2`, `warp-lang 1.14.0`, `coacd 1.0.11`, `usd-core 26.5`, `viser 1.0.30` | `robotic_grounding/flash_chord/` | Docker / `uv` | 高速并行 PPO / FlashSAC 物理训练；当前无照片级场景闭环渲染 |
@@ -91,7 +90,7 @@
 ## 5. 当前核心缺口与待替换项
 
 1. **完整 Sim-Ready 场景重建（P0）**
-   - 仿真中只有目标物体、机械手和根据物体静止帧反推的简单圆盘支撑面（`support_recon.py`）。
+   - 仿真中当前只有目标物体、机械手与默认地面（原 `support_recon.py` 简易圆盘支撑面及下游加载逻辑已彻底移除）。
    - `v2d_gsplat_refinement` 的背景高斯未做低视角覆盖补全、无碰撞网格提取，也未导出到 Isaac Lab / FlashCHORD。
    - 仅支持单个刚体目标，缺少多物体、支撑/接触关系、铰接结构及物理参数重建，无法支撑视觉与物理同步更新的闭环 Rollout。
 2. **重建链路其余可升级组件（P1）**
