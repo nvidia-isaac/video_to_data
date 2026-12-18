@@ -39,6 +39,7 @@ from robotic_grounding.retarget.retarget_utils import (
     setup_sharpa_kinematics,
     wrist_pose_from_mano_joint0,
 )
+from robotic_grounding.retarget.warmup import prepend_mano_sharpa_warmup
 from tqdm import tqdm
 
 logging.getLogger().setLevel(logging.ERROR)
@@ -181,7 +182,23 @@ def parse_args() -> argparse.Namespace:
         "--surface_method",
         type=str,
         default="obb",
-        help="Object collision proxy for projection (only 'obb' implemented).",
+        choices=["obb", "sdf", "coacd"],
+        help="Object collision proxy for projection: 'obb' (oriented box), 'sdf' "
+        "(exact non-convex triangle-mesh signed distance), or 'coacd' (CoACD convex "
+        "hull decomposition).",
+    )
+    parser.add_argument(
+        "--warmup_frames",
+        type=int,
+        default=0,
+        help="Number of collision-free minimum-jerk pre-grasp lead-in frames to prepend "
+        "before frame 0 (Do as I Do style warm-up prepend; 0 disables).",
+    )
+    parser.add_argument(
+        "--warmup_standoff",
+        type=float,
+        default=0.03,
+        help="Outward pre-grasp standoff distance in metres for --warmup_frames.",
     )
     add_sequence_filter_args(parser)
     return parser.parse_args()
@@ -337,17 +354,30 @@ def main(args: argparse.Namespace) -> None:
                 data, args.smooth_reference_window, args.smooth_reference_polyorder
             )
 
-        # Optional per-frame surface projection (de-penetration). Build one OBB proxy
+        # Optional per-frame surface projection (de-penetration). Build one proxy
         # per object body from the stored meshes; scaled by the dataset's vertex scale.
-        # The projector is also needed by --adaptive_offset for depth measurement.
+        # The projector is also needed by --adaptive_offset and --warmup_frames.
         projector = None
-        if args.surface_project or args.adaptive_offset:
+        if args.surface_project or args.adaptive_offset or args.warmup_frames > 0:
             vertex_scale = get_dataset_config("ego_recon").mesh_vertex_scale
             projector = make_object_projector(
                 list(data.object_mesh_paths),
                 vertex_scale=vertex_scale,
                 method=args.surface_method,
             )
+
+        # Optional collision-free pre-grasp warm-up prepend before offsets/IK so
+        # initial penetration or snap-on contact does not eject the object in sim.
+        if args.warmup_frames > 0:
+            prepend_mano_sharpa_warmup(
+                data,
+                num_warmup_frames=args.warmup_frames,
+                standoff_m=args.warmup_standoff,
+                projector=projector,
+                margin=args.surface_margin,
+                granularity=args.surface_granularity,
+            )
+            num_frames = len(data.mano_right_trans)
 
         # Constant per-hand outward (sideways) offset to pull the hands off the
         # object collider — the source MANO grasps penetrate the box, so without

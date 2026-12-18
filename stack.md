@@ -23,9 +23,9 @@
 仓库基于 NVIDIA Isaac Video to Data (V2D) 架构，由 [`run_e2e.sh`](run_e2e.sh) / [`tools/e2e/stages.py`](tools/e2e/stages.py) 与 [`reconstruction/modules/v2d_pipelines/run_ego_reconstruction.py`](reconstruction/modules/v2d_pipelines/run_ego_reconstruction.py) 编排：
 
 ```text
-[Stage 0: 数据接入与检索]
+[Stage 0: 数据接入与语义切分]
   单目 RGB 视频 / Gen-HumanEgo MCAP (Double-Sphere 鱼眼去畸变)
-  └─ 可选: video_ingestion_agent (Cosmos3-Nano + SigLIP-2 + LangGraph 动作切分与检索)
+  └─ 可选（默认不运行）: NVIDIA Flora (Flora-TempSeg + Flora-Captioner 时序语义切分)
         │
         ▼
 [Stage 1: 单目第一视角 4D 重建 (reconstruction/)]
@@ -59,7 +59,7 @@
 | 阶段 / 能力 | 当前组件 | 版本 / 关键权重 | 仓库路径 | 运行时 | 现状与局限 |
 |---|---|---|---|---|---|
 | **数据预处理（MCAP）** | `extract_gen_humanego_clip.py` | Double-Sphere (`ds`) 去畸变 | `reconstruction/scripts/extract_gen_humanego_clip.py` | Host Python | 支持将 Gen-HumanEgo MCAP 解码并去畸变为针孔 MP4 |
-| **视频切分与检索** | `video_ingestion_agent` | LangGraph + vLLM (`nvidia/Cosmos3-Nano`) + `google/siglip2-base-patch16-256` | `video_ingestion_agent/` | Python venv + vLLM | 独立模块，输出 `graph.db` + `vector.db`，未接入 `run_e2e.sh` |
+| **视频语义切分** | **NVIDIA Flora**（默认不运行） | `nvidia/Flora-TempSeg` (`Qwen3.5-9B` + LoRA) + `nvidia/Flora-Captioner` (`Qwen3.5-27B`) | 外部 `NVlabs/Flora`（待接入；原 `video_ingestion_agent/` 保留） | 独立 Python / `uv`（默认关闭） | 规划作为 Stage 0 时序语义切分方案，当前默认不跑、未接入 `run_e2e.sh`；接入时需补齐 `target_object` 抽取给 SAM 3，并按显存权衡 27B Captioner 或轻量 VLM |
 | **去畸变 / 初始标定** | **AnyCalib** | `javrtg/AnyCalib` | `reconstruction/modules/v2d_anycalib/` | Docker / `uv` | 可选 `--undistort` 预处理 |
 | **单目深度与内参** | **MoGe-2** | `microsoft/moge-2-vitl-normal` | `reconstruction/modules/v2d_moge/` | Docker / `uv` | 输出逐帧深度与稳定化内参 `intrinsics_stable.json` |
 | **重力对齐** | **GeoCalib** | `cvg/GeoCalib` (`pinhole` / `distorted`) | `reconstruction/modules/v2d_geocalib/` | Docker / `uv` | 将世界坐标系对齐至重力方向（默认 `z_up`） |
@@ -101,3 +101,4 @@
    - 2DGS 位姿精修与场景重建的衔接（`v2d_gsplat_refinement`）
 3. **E2E 编排对齐（P2）**
    - `tools/e2e/stages.py` 当前默认参数仍偏向 `hamer` + Docker，尚未与 `sam3` + `vidihand` + `vipe4d` + `uv` + FlashCHORD 主线对齐。
+   - Stage 0 时序语义切分已定为 NVIDIA Flora（默认不运行），后续启用时需接入 `run_e2e.sh` 并补齐面向 SAM 3 的结构化物体短语抽取。

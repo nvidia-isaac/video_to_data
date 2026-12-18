@@ -1,0 +1,32 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+
+# Annealed Sampling-MPC (MPPI) + Do as I Do force perturbations + Tier A/B/C Physics Gate.
+_target_: flash_chord.sampling.config.MPPIConfig
+horizon: 16
+num_iterations: 6
+sigma_init: 0.35
+sigma_final: 0.05
+temperature: 0.2
+action_clip: 1.0
+temporal_smoothing: 0.25
+voc_schedule: [1.0, 0.75, 0.5, 0.25, 0.1, 0.0]
+cvar_alpha: 1.0
+elite_fraction: 0.25
+verification_worlds: 16
+seed: 0
+perturbation:
+  _target_: flash_chord.sampling.config.PerturbationConfig
+  force_std_n: 0.5
+  torque_std_nm: 0.02
+  apply_probability: 0.5
+  max_force_n: 5.0
+  max_torque_nm: 0.2
+  start_iteration_fraction: 0.5
+gate:
+  _target_: flash_chord.sampling.config.PhysicsGateConfig
+  tier_a_max_mppe_cm: 8.0
+  tier_a_min_completion: 0.95
+  tier_a_min_perturbed_survival: 0.85
+  tier_b_max_mppe_cm: 20.0
+  tier_b_min_completion: 0.50
