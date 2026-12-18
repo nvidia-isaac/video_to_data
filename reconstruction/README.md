@@ -6,7 +6,10 @@ Docker-based modules for video reconstruction, depth estimation, object detectio
 
 The [EgoMatrix module](modules/v2d_egomatrix/README.md) is the default solver for
 [raw videos](../docs/e2e_workflow.md#route-a-reconstruct-a-raw-video).
-It calibrates depth with MANO and publishes stable contact targets for retargeting.
+It calibrates depth with MANO and uses [Point2Pose](https://github.com/tzuyuan/point-to-pose)
+to track a GenIA mesh or supplied OBJ. The EgoMatrix worker handles rigid pose recovery,
+hand-object refinement and contact export. See the [setup guide](docs/ego_e2e_setup.md)
+for weights and runtime installation.
 
 ## Quickstart (MOGE)
 
@@ -310,6 +313,9 @@ Stereo depth estimation from left/right image pairs.
 ---
 
 ### v2d_foundation_pose
+
+This standalone module is used by multiview and legacy pipelines. The unified egocentric
+pipeline installs and runs Point2Pose in `v2d_egomatrix`.
 
 6D object pose estimation and mesh alignment from video.
 

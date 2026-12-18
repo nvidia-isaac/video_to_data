@@ -204,7 +204,7 @@ def test_missing_object_references_do_not_teleport_to_identity():
 
     poses = np.tile(np.eye(4), (5, 1, 1))
     poses[[1, 3], 0, 3] = [2, 4]
-    poses[[1, 3], :3, :3] = Rotation.from_euler("z", [170, -170], degrees=True).as_matrix()
+    poses[[1, 3], :3, :3] = Rotation.from_euler("z", [[170], [-170]], degrees=True).as_matrix()
     valid = np.array([False, True, False, True, False])
     data = dict(object_to_world_transform=poses, object_is_valid=valid)
     reference = object_reference(data)

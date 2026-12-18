@@ -40,30 +40,36 @@ def solve_pose(xyz, xy, k, visible, depth, surface):
         return None
     extent = max(cv2.boundingRect(visible.astype(np.uint8))[2:])
     tolerance = float(np.clip(0.02 * extent, 2, 10))
-    register = PnPClusterRANSACRegister(
-        dict(
-            min_inliers=8,
-            max_clusters=3,
-            ransac_iters=500,
-            reproj_thres_px=tolerance,
-            min_image_span_px=max(4, 0.12 * extent),
-            min_3d_span_m=0.0,
+    # With many competing views the inlier fraction can be small on the first
+    # frame. Retry with a smaller minimal sample and the same acceptance gates.
+    for method, iterations in (("EPNP", 500), ("AP3P", 2048)):
+        register = PnPClusterRANSACRegister(
+            dict(
+                min_inliers=8,
+                max_clusters=3,
+                ransac_iters=iterations,
+                pnp_ransac_method=method,
+                reproj_thres_px=tolerance,
+                min_image_span_px=max(4, 0.12 * extent),
+                min_3d_span_m=0.0,
+            )
         )
-    )
-    # This revision fits src_pcd and projects tgt_pcd for its reprojection errors.
-    # Both inputs must be canonical. We compute metric depth separately below.
-    try:
-        pose, stats = register.register(
-            xyz, xyz, cur_frame=SimpleNamespace(intrinsics=k), img_pts=xy
-        )
-    except cv2.error:
-        return None
-    inliers = stats["inliers"] & (stats["reproj_errors"] <= tolerance)
-    if (
-        inliers.sum() < max(8, len(xy) * 0.15)
-        or not np.isfinite(pose).all()
-        or np.ptp(xy[inliers], axis=0).max() < 0.18 * extent
-    ):
+        # This revision fits src_pcd and projects tgt_pcd for its reprojection errors.
+        # Both inputs must be canonical. Metric depth is evaluated separately below.
+        try:
+            pose, stats = register.register(
+                xyz, xyz, cur_frame=SimpleNamespace(intrinsics=k), img_pts=xy
+            )
+        except cv2.error:
+            continue
+        inliers = stats["inliers"] & (stats["reproj_errors"] <= tolerance)
+        if (
+            inliers.sum() >= max(8, len(xy) * 0.15)
+            and np.isfinite(pose).all()
+            and np.ptp(xy[inliers], axis=0).max() >= 0.18 * extent
+        ):
+            break
+    else:
         return None
     r, t = pose[:3, :3], pose[:3, 3]
     if (xyz[inliers] @ r[2] + t[2] <= 0).any():

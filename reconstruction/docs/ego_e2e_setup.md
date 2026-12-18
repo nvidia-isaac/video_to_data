@@ -6,12 +6,11 @@ Setup for the unified egocentric reconstruction entrypoint:
 python modules/v2d_pipelines/run_ego_reconstruction.py
 ```
 
-The pipeline runs the modernized monocular 4D reconstruction stack:
-**AnyCalib** (undistortion) -> **Depth Pro 2-L** (temporally consistent depth + intrinsics) -> **SAM 3.1** (video segmentation, `facebook/sam3.1` from ModelScope)
--> **ViDiHand2** (video diffusion 3D hand tracking) -> **GenIA** (multi-view object 3D
-reconstruction) -> **FoundationPose** (6-DoF tracking + EKF) -> **ViPE4D + Pi4** (dynamic SLAM)
--> **GeoCalib** (gravity alignment) -> optional **gsplat** (2DGS joint pose refinement) ->
-**Three.js** export.
+AnyCalib undistorts the input. Depth Pro 2-L, SAM 3.1 and ViDiHand2 provide depth,
+masks and hands. EgoMatrix calibrates scale before ViPE4D and GenIA. Point2Pose
+tracks the mesh using BootsTAPIR, PnP-RANSAC and a hand-assisted temporal fit.
+EgoMatrix refines hand-object contact before gravity alignment and Three.js export.
+See the [module guide](../modules/v2d_egomatrix/README.md) for diagnostics.
 
 ## Agent Skills
 
@@ -53,17 +52,20 @@ export V2D_UV_ENV_ROOT=/data/shared/human2sim/envs
 
 ```bash
 ./scripts/download_ego_reconstruction_weights.sh \
-    --mode vidihand_sam3 \
-    --accept-nvidia-model-eula
+    --mode vidihand_sam3
 ```
 
 When supplying an external metric mesh (`--object_mesh`), you can skip GenIA weights:
 
 ```bash
 ./scripts/download_ego_reconstruction_weights.sh \
-    --mode vidihand_mesh \
-    --accept-nvidia-model-eula
+    --mode vidihand_mesh
 ```
+
+Both modes download `data/weights/point2pose/causal_bootstapir_checkpoint.pt`
+and verify its SHA-256. To refresh just this checkpoint, use
+`python -m v2d.egomatrix.docker.download_point2pose`. Use `--point2pose_weights`
+to set the checkpoint directory when invoking the pipeline directly.
 
 Under `V2D_RUNTIME=uv`, run the downloader with `PYTHON="$V2D_UV_ENV_ROOT/v2d_host/bin/python"`.
 
@@ -81,7 +83,7 @@ ls -lh assets/airplane.mp4
 ## 5. Run The Pipeline
 
 Full prompt-based reconstruction with SAM 3.1, ViDiHand2, GenIA multi-view object
-reconstruction, ViPE4D SLAM, GeoCalib gravity alignment, gsplat refinement, and
+reconstruction, ViPE4D SLAM, GeoCalib gravity alignment, EgoMatrix contact refinement, and
 Three.js export:
 
 ```bash
@@ -94,13 +96,13 @@ python modules/v2d_pipelines/run_ego_reconstruction.py \
     --undistort \
     --run_slam \
     --run_gravity_alignment \
-    --run_gsplat_refinement \
     --export_threejs_result \
     --dev
 ```
 
-With a provided object mesh override (the prompt is still used for SAM 3.1 masks and
-FoundationPose tracking initialization; `--object_mesh` replaces GenIA mesh generation):
+With an external OBJ, the prompt supplies the SAM 3.1 masks for Point2Pose.
+Use `--skip_object_scale_estimation` only for an OBJ already in metres.
+Pass `--run_gsplat_refinement` to select the optional 2DGS refinement path.
 
 ```bash
 python modules/v2d_pipelines/run_ego_reconstruction.py \
@@ -114,7 +116,6 @@ python modules/v2d_pipelines/run_ego_reconstruction.py \
     --undistort \
     --run_slam \
     --run_gravity_alignment \
-    --run_gsplat_refinement \
     --export_threejs_result \
     --dev
 ```

@@ -10,6 +10,8 @@
 export V2D_CLUSTER_ROOT=/data/shared/human2sim
 export V2D_UV_ENV_ROOT="$V2D_CLUSTER_ROOT/envs"
 bash reconstruction/scripts/setup_cluster_uv.sh v2d_host v2d_egomatrix v2d_task_library_loader
+"$V2D_UV_ENV_ROOT/v2d_host/bin/python" -m v2d.egomatrix.docker.download_point2pose \
+  --output_dir reconstruction/data/weights/point2pose
 ```
 
 在仓库根目录运行。以下示例使用已有的 tissue_box 任务配置和离线 HACO 概率。
@@ -22,6 +24,15 @@ VIDEO="$PWD/reconstruction/assets/tissue_box.mp4"
 ```
 
 若更换已完成阶段的求解器，用 `--force --egomatrix` 重新运行并更新后续阶段。`--run-gsplat-refinement` 选择旧版 2DGS。底层统一入口 `v2d_pipelines/run_ego_reconstruction.py` 也默认选择 EgoMatrix，使用下划线形式的参数。`--object-mesh` 可以提供 OBJ，已知尺寸正确且单位为米时再加 `--skip-object-scale-estimation`。仅在快速连通性检查时缩短默认的 `--egomatrix-coarse-steps 45 --egomatrix-local-steps 1000`。
+
+### Point2Pose 追踪
+
+安装脚本从 [Point2Pose](https://github.com/tzuyuan/point-to-pose/tree/51856226610df75e5c06e8de545bd27f7c4ba99c) 和 [TAPNet](https://github.com/google-deepmind/tapnet/tree/ceedd60bb9f6c9f7c74796e4445aff6c6ddf7c9b) 固定版本提取运行所需的 PyTorch 模块和许可证。需要 Git 和网络。`setup` 下载官方 `causal_bootstapir_checkpoint.pt` 并校验 SHA-256。底层入口的 `--point2pose_weights` 可指定其他权重目录。已有 Docker 环境需要重新安装宿主机包并重建 `v2d_egomatrix` 镜像。
+
+- **点图与定位。** 在 OBJ 自身坐标系中，用 libigl 从球面 42 个方向渲染网格，支持 UV 纹理和顶点色。去除背景并校正曝光后，选取最多 8 个视频帧与渲染缩略图比较，按 15 度间隔搜索平面内旋转。分配 16 个候选视角，每个视角最多 28 个角点和补充表面点，交给上游 `TapirTracker`。每帧按物体掩码裁剪，恢复到原图像素坐标后排除手、遮挡与高不确定度的点。用上游 `PnPClusterRANSACRegister` 估计绝对位姿。EPnP 共识不足时使用 AP3P 重试。两者均要求至少 8 个内点且内点率至少为 15%，并检查重投影、正深度和可见表面覆盖率。建图与筛选针对单目视频实现，未使用上游 RealSense 演示程序。
+- **尺度与视角。** 用同一像素的实测深度和射线首交深度求比值，按帧和序列取对数中位数。尺度只写入一次网格和位姿平移，旋转保持刚体变换。标记为可信尺寸的外部 OBJ 使用倍率 1。GenIA 第二轮只用有视觉观测的帧构造等效相机。参考帧失跟或视角增益不足时直接采用第一轮模型。
+- **手部运动。** 借鉴 [ComPose](https://arxiv.org/abs/2605.23523) 的手部辅助思路，自行实现几何估计。使用物体附近的 MANO 蒙皮区域，各区域投一票，根据刚体残差迭代降权。至少三个分布足够分散的区域支持同一运动时，使用该手传播位姿。双手时选择支持度更高的一侧。未接入 ComPose 的学习式校正器。手部证据不足时在世界坐标系中保持物体，关闭 SLAM 时按静止相机处理。最多连续推算 12 帧，之后保留无效标记，直到重新获得视觉定位。最后联合优化内点重投影、刚体探针在世界坐标系的加速度和遮挡期运动约束。
+- **诊断。** `egomatrix/point2pose-*/{provided,pass1,pass2}/tracking.json` 和最终 `manifest.json` 的 `sources.object_tracking` 包含每帧 `mode`、内点数和中位重投影误差（像素）。`visual` 与 `reacquired` 表示视觉观测，`hand` 与 `hold` 表示推算，`missing` 表示无效。旋转对称、纹理稀少或模型外观与视频差异大时容易失跟。完全无法定位时会报错。
 
 ### 接触概率
 
@@ -36,7 +47,7 @@ VIDEO="$PWD/reconstruction/assets/tissue_box.mp4"
 ## 求解步骤
 
 1. **标定尺度。** `observations.py` 在可见手掩码中向原始 MANO 表面发射相机射线，统计手深度与 Depth Pro 2-L 深度的对数比，先对每个手帧取中位数，再对序列取中位数并取指数。校正深度写到 `egomatrix/depth/`，供 ViPE4D、物体建模和追踪、静态场景与预览共享。没有有效重叠会报错。原始深度保留。
-2. **初始化与支撑。** 使用 GenIA 或外部网格和 FoundationPose 轨迹，从多帧可见区域反投影估计一次尺度修正。严重遮挡时根据相机运动传播上帧位姿，仅在还看得到部分物体时修正平移。用采样轮廓、可见性、深度顺序和间隔优化平移。右手有效时固定右腕。GeoCalib 提供世界向上方向，至少三个稳定的非接触帧才估计支撑高度，抓握时允许抬离桌面。
+2. **初始化与支撑。** 使用 Point2Pose 的米制网格和轨迹。用采样轮廓、可见性、深度顺序和间隔优化平移。右手有效时固定右腕。GeoCalib 提供世界向上方向，至少三个稳定的非接触帧才估计支撑高度，抓握时允许抬离桌面。
 3. **逐手分段。** 将掩码邻近度 `P` 与附近顶点置信度 `H` 合成 `(0.65 H + 0.35 P) P`，用五帧中值滤波。保留阈值为 0.38，区间须含至少三个达到 0.68 的帧，邻近度足够且连续有效时合并至多八帧的间隙。
 4. **多起点刚体优化。** 对概率大于 0.8 的顶点沿视线从 −85 到 85 mm 每 5 mm 扫描。利用连通片的射线交点次序、命中率和间隙，保留零偏移及四个多样化起点。没有候选顶点或未接触时仅保留零偏移。双手共有一个物体位姿，每帧最多联合求解 25 个组合。射线目标逐步过渡到最近表面和法向约束。优先选择满足几何阈值的候选，否则保留违反量最小者。二阶动态规划考虑相对手物运动和世界坐标系下的加速度，随后做时序精修。接近和释放时在相邻帧中点加做穿透采样，不能保证连续时间内完全无碰撞。
 5. **固定物体，精修手。** 保留深度差不超过 15 mm 且反向法向相似度大于 0.5 的交点。在局部稳定的抓握分段内，按每个 MANO 顶点在物体坐标系中用 DBSCAN 聚类，半径 5 mm，最少 3 个样本。主簇的中心样本作为固定表面目标。根据蒙皮区域补充对向支撑，逐连通片归一化。优化腕平移、腕旋转和 15 个指关节，Adam 学习率分别为 0.001、0.005 和 0.0055，残差上限分别为 60 mm、0.35 rad 和每关节 0.45 rad。松手时关闭接触吸引，保留双向穿透、桌面和运动约束。
@@ -57,7 +68,7 @@ VIDEO="$PWD/reconstruction/assets/tissue_box.mp4"
 
 ### 重定向与物理训练
 
-数据加载器在世界坐标中插值手部缺帧，保持接触标签不变。存在 `contacts.npz` 时，E2E 为浮动手和 Vega 选择 EMR 关键点模式。Vega 将左右手接触区间映射到重采样时间轴，再通过机器人正向运动学探针与物体表面距离复核。Isaac Lab 的 Vega 训练在手物关键点和力闭合奖励上增加接触跟踪、误接触、漏接触与机械功率项，权重是本仓库初值。FlashCHORD 保留原训练配方。
+Three.js 在状态栏显示追踪方式并隐藏无效物体。固定频率的重定向需要连续参考，数据加载器只在读取时对缺帧的手和物体做世界坐标插值，首尾空缺采用最近有效姿态。原始有效性与接触标签保持不变。长时间缺帧的插值可能失真，重定向前用 `inspect` 检查缺帧数。存在 `contacts.npz` 时，E2E 为浮动手和 Vega 选择 EMR 关键点模式。Vega 将左右手接触区间映射到重采样时间轴，再通过机器人正向运动学探针与物体表面距离复核。Isaac Lab 的 Vega 训练在手物关键点和力闭合奖励上增加接触跟踪、误接触、漏接触与机械功率项，权重是本仓库初值。FlashCHORD 保留原训练配方。
 
 ### 成功轨迹的同步视频
 
@@ -91,4 +102,11 @@ PYTHONPATH="$PWD/robotic_grounding:$PYTHONPATH" python -m pytest -q \
   robotic_grounding/groot_finetune/test_egomatrix_replay.py
 ```
 
-本实现沿用 ViDiHand2、Depth Pro 2-L、ViPE4D、GenIA、FoundationPose 和现有机器人。它没有实现双物体独立关联、SpatialTracker 候选生成或 SVOR 视频修补。源视角损失采用采样近似，穿透符号依赖网格法向，开放或自交网格会降低可信度。局部优化分窗运行，跨窗口保留前两帧的时间约束。回放使用 CPU 射线投射与方向光阴影，复杂照明和背景遮挡需要额外处理。真实视频、授权权重推理与 Isaac Lab 训练仍需在配置好的 GPU 机器上验收。
+运行实际权重测试时，先在上述隔离测试环境执行 `python -m v2d.egomatrix.lib.install_point2pose`，再指定权重目录。测试渲染带顶点色的旋转网格，检查未知尺度、全遮挡、重新定位以及输出变换。未安装运行模块时，涉及上游 PnP 的测试会跳过。未指定权重目录时，神经网络测试会跳过。
+
+```bash
+V2D_POINT2POSE_WEIGHTS="$PWD/reconstruction/data/weights/point2pose" \
+  python -m pytest -q reconstruction/modules/v2d_egomatrix/tests/test_point2pose.py
+```
+
+本实现使用 ViDiHand2、Depth Pro 2-L、ViPE4D、GenIA、Point2Pose 和现有机器人。它没有实现双物体独立关联、SpatialTracker 候选生成或 SVOR 视频修补。源视角损失采用采样近似，穿透符号依赖网格法向，开放或自交网格会降低可信度。局部优化分窗运行，跨窗口保留前两帧的时间约束。回放使用 CPU 射线投射与方向光阴影，复杂照明和背景遮挡需要额外处理。真实视频、授权权重推理与 Isaac Lab 训练仍需在配置好的 GPU 机器上验收。

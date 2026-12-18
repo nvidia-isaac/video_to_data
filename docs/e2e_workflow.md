@@ -112,8 +112,7 @@ uses its matching task profile, which supplies the object prompt `"a tissue box"
   --task-profile "$PWD/robotic_grounding/groot_finetune/task_profiles/tissue_box_lift_hold.json"
 ./run_e2e.sh setup \
   --mano-dir /absolute/path/to/mano \
-  --isaac-groot-dir /absolute/path/to/Isaac-GR00T \
-  --accept-nvidia-model-eula
+  --isaac-groot-dir /absolute/path/to/Isaac-GR00T
 ./run_e2e.sh doctor
 ./run_e2e.sh reconstruct \
   --video "$PWD/reconstruction/assets/tissue_box.mp4" \
@@ -122,12 +121,17 @@ uses its matching task profile, which supplies the object prompt `"a tissue box"
 ./run_e2e.sh inspect
 ```
 
-Pass `--accept-nvidia-model-eula` only after reviewing and accepting the NVIDIA Open Model
-License described in the [reconstruction README](../reconstruction/README.md#v2d_foundation_pose).
+Setup installs pinned Point2Pose and TAPNet modules inside the EgoMatrix worker and checks
+the SHA-256 of the online BootsTAPIR checkpoint. For an existing installation, rerun
+`setup --force` and `reconstruct --force` to refresh the worker and stage results.
 
 [EgoMatrix](../reconstruction/modules/v2d_egomatrix/README.md) is the default monocular solver.
 It uses visible ViDiHand2 MANO tracks and SAM 3.1 masks to calibrate Depth Pro 2-L before
-ViPE4D, GenIA and FoundationPose. It refines contact in object coordinates and exports
+ViPE4D, GenIA and Point2Pose. Point2Pose tracks canonical mesh points and uses PnP-RANSAC
+to estimate 6-DoF poses. The final manifest records per-frame visual support and short gaps
+filled using hand motion or a stationary world pose under `sources.object_tracking`.
+`inspect` reports the counts. Three.js shows the mode and hides the object on missing frames.
+EgoMatrix refines contact in object coordinates and exports
 `contacts.npz` alongside the gravity-aligned bundle. Review the yellow targets in Three.js.
 Provide `--haco-npz /path/to/predictions.npz` or `--haco-root /path/to/HACO_RELEASE` for learned
 contact scores. With neither option, the manifest records a geometric estimate.
