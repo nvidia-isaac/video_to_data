@@ -50,9 +50,6 @@ from robotic_grounding.planner.utils.validation import (
 )
 from robotic_grounding.planner.visualization import visualize
 from robotic_grounding.retarget.data_logger import ManoDex3Data
-from robotic_grounding.retarget.support_recon import (
-    reconstruct_support_for_sequence,
-)
 
 # -- Constants ------------------------------------------------------------------
 
@@ -379,10 +376,6 @@ def save_planner_parquet(
         **hand_fields,
     )
     # Layout: `<output_dir>/planner_processed/sequence_id=…/robot_name=…/*.parquet`
-    # with the support USD as a sibling at `<output_dir>/reconstructed_stage/`.
-    # SceneConfig._discover_support_surface walks
-    # `<sequence_id_dir>.parent.parent.parent / reconstructed_stage`, so the
-    # extra `planner_processed/` layer is what lets it find the support file.
     partition_root = Path(output_dir) / "planner_processed"
     partition_dir = save_motion_parquet(md, root_path=str(partition_root))
     print(f"  Saved {partition_dir} ({T_use} frames)")
@@ -631,9 +624,7 @@ def main() -> None:
         sequence_id = motion.sequence_id
 
     # `output_dir` is the dataset root; the planner writes parquet under
-    # `<output_dir>/planner_processed/…` and the support USD under
-    # `<output_dir>/reconstructed_stage/…`. SceneConfig discovers the support
-    # USD by walking up from the parquet's `sequence_id=…` dir.
+    # `<output_dir>/planner_processed/…`.
     output_dir = args.output or str(Path.cwd() / "planner_output")
     save_planner_parquet(
         output_dir,
@@ -643,23 +634,6 @@ def main() -> None:
         ref_raw,
         args.robot,
         sequence_id,
-        object_assets_root=object_assets_root,
-    )
-
-    # Step 8b: Reconstruct support surface USD for the transformed object
-    # positions. SceneConfig.from_motion_file walks parquet -> ../../../
-    # /reconstructed_stage/<seq>_support.usda, so we drop the USD next to
-    # the planner output rather than relying on the upstream retarget's
-    # un-transformed surface.
-    print("\nStep 8b: Reconstruct support surface")
-    support_dir = Path(output_dir) / "reconstructed_stage"
-    support_dir.mkdir(parents=True, exist_ok=True)
-    support_usda = support_dir / f"{sequence_id}_support.usda"
-    reconstruct_support_for_sequence(
-        input_dir=Path(output_dir) / "planner_processed",
-        sequence_id=sequence_id,
-        output_override=str(support_usda),
-        schema="motion_v1",
         object_assets_root=object_assets_root,
     )
 
@@ -680,9 +654,8 @@ def main() -> None:
             fix_root_components=args.fix_root,
         )
 
-        # Discover object mesh and support surface from V2D parquet
+        # Discover object mesh from V2D parquet
         object_mesh_path = None
-        support_usda_path = None
         resolved_mesh_paths: list[str] = []
         motion = ref_raw.get("_motion_data")
         if motion:
@@ -723,19 +696,12 @@ def main() -> None:
                 if os.path.exists(tex):
                     object_mesh_path = tex
 
-            if support_usda.exists():
-                support_usda_path = str(support_usda)
-
         if resolved_mesh_paths:
             print(f"  Object meshes ({len(resolved_mesh_paths)}):")
             for mp in resolved_mesh_paths:
                 print(f"    {mp}")
         elif object_mesh_path:
             print(f"  Object mesh: {object_mesh_path}")
-        if support_usda_path:
-            print(f"  Support: {support_usda_path}")
-
-        support_xform = None
 
         obj_pos_vis = ref_data.get("object_pos_all", ref_data.get("object_pos"))
         obj_quat_vis = ref_data.get("object_quat_all", ref_data.get("object_quat"))
@@ -771,8 +737,6 @@ def main() -> None:
             fps=FPS,
             ref_start=ref_start,
             object_mesh_paths=object_mesh_paths_list,
-            support_usda_path=support_usda_path,
-            support_transform=support_xform,
         )
 
 

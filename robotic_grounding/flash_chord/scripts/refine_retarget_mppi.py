@@ -74,7 +74,6 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     parser.add_argument("--motion_speed", type=float, default=0.5, help="Playback speed multiplier.")
     parser.add_argument("--motion_start_frame", type=int, default=0, help="Start frame index after resampling.")
     parser.add_argument("--motion_end_frame", type=int, default=-1, help="End frame index (-1 = full sequence).")
-    parser.add_argument("--include_support", action="store_true", default=False, help="Load support-surface USDA.")
     parser.add_argument("--no_decompose", action="store_true", default=False, help="Disable CoACD convex decomposition.")
     parser.add_argument("--augment_variants", type=int, default=0, help="Number of SPIDER-style physics augmentations.")
     parser.add_argument("--seed", type=int, default=0, help="Random seed.")
@@ -117,7 +116,6 @@ def _run_one(
         embodiment=embodiment,
         collision=collision,
         world_count=args.world_count,
-        include_support=args.include_support,
         decompose_objects=not args.no_decompose,
         object_scale_min=scale,
         object_scale_max=scale,

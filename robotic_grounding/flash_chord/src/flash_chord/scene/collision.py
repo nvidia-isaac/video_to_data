@@ -63,13 +63,12 @@ class SceneCollisionLayout:
 
     robot: ShapeSpan
     objects: ShapeSpan
-    support: ShapeSpan
     hands: tuple[HandCollisionShapes, ...]
 
     def __post_init__(self) -> None:
-        if self.robot.stop != self.objects.start or self.objects.stop != self.support.start:
+        if self.robot.stop != self.objects.start:
             raise ValueError(
-                "scene collision component spans must be contiguous and ordered robot -> objects -> support"
+                "scene collision component spans must be contiguous and ordered robot -> objects"
             )
         if len({hand.side for hand in self.hands}) != len(self.hands):
             raise ValueError("hand collision sides must be unique")
@@ -86,7 +85,7 @@ class SceneCollisionLayout:
 
     @property
     def shape_count(self) -> int:
-        return self.support.stop
+        return self.objects.stop
 
     @property
     def contact_shape_ids(self) -> tuple[int, ...]:
@@ -100,7 +99,6 @@ class CollisionPolicy:
     robot_scope: RobotShapeScope = "all"
     hand_self_collision: bool = True
     robot_object_collision: bool = True
-    robot_support_collision: bool = True
     ground: bool = True
 
     def __post_init__(self) -> None:
@@ -122,19 +120,18 @@ def capture_collision_layout(
     embodiment: EmbodimentLayout,
     robot: ShapeSpan,
     objects: ShapeSpan,
-    support: ShapeSpan,
 ) -> SceneCollisionLayout:
     """Bind append-time component spans to exact embodiment-owned hand shapes."""
     shape_count = len(builder.shape_body)
-    if support.stop != shape_count:
+    if objects.stop != shape_count:
         raise ValueError(
-            f"collision ownership covers {support.stop} shapes but the scene builder has {shape_count}"
+            f"collision ownership covers {objects.stop} shapes but the scene builder has {shape_count}"
         )
     hands = tuple(
         HandCollisionShapes(hand.side, hand.collision_shape_ids, hand.contact_shape_ids)
         for hand in embodiment.hands
     )
-    return SceneCollisionLayout(robot, objects, support, hands)
+    return SceneCollisionLayout(robot, objects, hands)
 
 
 def apply_collision_policy(
@@ -160,7 +157,6 @@ def apply_collision_policy(
 
     active_robot = _active_shapes(builder, layout.robot)
     active_objects = _active_shapes(builder, layout.objects)
-    active_support = _active_shapes(builder, layout.support)
     pairs: list[tuple[int, int]] = []
     if not policy.hand_self_collision:
         active_robot_set = set(active_robot)
@@ -168,8 +164,6 @@ def apply_collision_policy(
             pairs.extend(combinations((shape for shape in hand.shape_ids if shape in active_robot_set), 2))
     if not policy.robot_object_collision:
         pairs.extend((robot_shape, object_shape) for robot_shape in active_robot for object_shape in active_objects)
-    if not policy.robot_support_collision:
-        pairs.extend((robot_shape, support_shape) for robot_shape in active_robot for support_shape in active_support)
     added = _add_filter_pairs(builder, pairs)
     return CollisionPolicyResult(disabled_robot_shapes=disabled, added_filter_pairs=added)
 

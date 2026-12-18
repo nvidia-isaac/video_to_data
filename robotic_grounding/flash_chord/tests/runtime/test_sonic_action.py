@@ -242,11 +242,9 @@ def test_real_snack_sonic_action_runs_cuda_inference_and_applies_exact_targets()
     config = compose_config(
         "sonic_replay",
         [
-            "scene.support=false",
             "scene.decompose_objects=false",
             "collision.robot_scope=none",
             "collision.robot_object_collision=false",
-            "collision.robot_support_collision=false",
         ],
     )
     embodiment = instantiate_typed(config.embodiment, Embodiment)
@@ -262,7 +260,6 @@ def test_real_snack_sonic_action_runs_cuda_inference_and_applies_exact_targets()
             embodiment=embodiment,
             collision=collision,
             world_count=1,
-            include_support=False,
             decompose_objects=False,
             source_frame_playback=bool(config.task.source_frame_playback),
         )

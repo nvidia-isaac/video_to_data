@@ -9,7 +9,6 @@ and optional finger animation.
 from __future__ import annotations
 
 import os
-import re
 import time
 import xml.etree.ElementTree as ET
 
@@ -65,16 +64,12 @@ def add_axes(
 def _inject_scene_objects(
     xml_path: str,
     object_mesh_paths: list[str] | None = None,
-    support_usda_path: str | None = None,
-    support_transform: dict | None = None,
 ) -> str:
-    """Inject object meshes and support surface into MuJoCo XML.
+    """Inject object meshes into MuJoCo XML.
 
     Args:
         xml_path: Base robot XML path.
         object_mesh_paths: List of .obj mesh paths (one per object body), or None.
-        support_usda_path: Path to support surface .usda file, or None.
-        support_transform: Dict for transforming support positions.
 
     Returns:
         Modified XML string with injected bodies.
@@ -116,8 +111,7 @@ def _inject_scene_objects(
         for i, mesh_path in enumerate(object_mesh_paths):
             if os.path.exists(mesh_path):
                 mesh_name = f"object_mesh_{i}"
-                # Match support_recon.py: TACO `_cm.obj` meshes are in
-                # centimetres; ARCTIC meshes are already in metres.
+                # TACO `_cm.obj` meshes are in centimetres; ARCTIC meshes are already in metres.
                 scale_value = 0.01 if mesh_path.endswith("_cm.obj") else 1.0
                 scale = f"{scale_value} {scale_value} {scale_value}"
                 ET.SubElement(
@@ -147,43 +141,6 @@ def _inject_scene_objects(
                     rgba="0.8 0.6 0.4 0.8",
                 )
 
-    # Inject support surface from USDA (parse cylinder primitives)
-    if support_usda_path is not None and os.path.exists(support_usda_path):
-        with open(support_usda_path) as f:
-            usda_content = f.read()
-
-        # Parse cylinder definitions from USDA
-        cylinders = re.findall(
-            r'def Cylinder "(\w+)".*?height = ([\d.]+).*?radius = ([\d.]+).*?'
-            r"xformOp:translate = \(([-\d., ]+)\)",
-            usda_content,
-            re.DOTALL,
-        )
-
-        for name, height, radius, translate in cylinders:
-            pos = np.array([float(x.strip()) for x in translate.split(",")])
-
-            # Transform from V2D frame to G1 viewer frame
-            if support_transform is not None:
-                src_mid = support_transform["src_midpoint"]
-                r_yaw = Rotation.from_euler("z", support_transform["delta_yaw"])
-                pos = r_yaw.apply(pos - src_mid) + src_mid
-                pos += support_transform["offset"]
-
-            pos_str = f"{pos[0]} {pos[1]} {pos[2]}"
-            support_body = ET.SubElement(
-                worldbody, "body", name=f"support_{name}", pos=pos_str
-            )
-            ET.SubElement(
-                support_body,
-                "geom",
-                type="cylinder",
-                size=f"{radius} {float(height)/2}",
-                contype="0",
-                conaffinity="0",
-                rgba="0.7 0.6 0.5 0.6",
-            )
-
     return ET.tostring(root, encoding="unicode")
 
 
@@ -203,8 +160,6 @@ def visualize(
     fps: float = 30.0,
     ref_start: int = 0,
     object_mesh_paths: list[str] | None = None,
-    support_usda_path: str | None = None,
-    support_transform: dict | None = None,
 ) -> None:
     """Interactive playback of planned motion with target/achieved EE axes.
 
@@ -224,16 +179,12 @@ def visualize(
         fps: Playback frame rate.
         ref_start: Frame index where reference data begins.
         object_mesh_paths: List of per-body object .obj mesh paths for visual overlay.
-        support_usda_path: Path to support surface USDA file.
-        support_transform: Optional dict carrying yaw/offset to apply to the support primitive translates.
     """
     # Inject scene objects into XML if provided
-    if object_mesh_paths or support_usda_path:
+    if object_mesh_paths:
         xml_str = _inject_scene_objects(
             xml_path,
             object_mesh_paths,
-            support_usda_path,
-            support_transform=support_transform,
         )
         model = mujoco.MjModel.from_xml_string(xml_str)
     else:

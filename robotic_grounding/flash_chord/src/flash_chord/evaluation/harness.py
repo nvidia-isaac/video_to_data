@@ -407,7 +407,6 @@ def evaluate_checkpoint(
         embodiment=embodiment,
         collision=collision,
         world_count=cfg.scene.world_count,
-        include_support=cfg.scene.support,
         decompose_objects=cfg.scene.decompose_objects,
         object_scale_min=cfg.scene.get("object_scale_min", 1.0),
         object_scale_max=cfg.scene.get("object_scale_max", 1.0),

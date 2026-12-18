@@ -16,6 +16,7 @@ set -euo pipefail
 ROOT="${V2D_CLUSTER_ROOT:-/data/shared/human2sim}"
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 REPO_RECON="$(cd "$SCRIPT_DIR/.." && pwd)"
+REPO_ROOT="$(cd "$REPO_RECON/.." && pwd)"
 MODS="$REPO_RECON/modules"
 ENVS="$ROOT/envs"
 REPOS="$ROOT/repos"
@@ -472,6 +473,48 @@ EOF
   LD_LIBRARY_PATH="$LD_PATH" PYOPENGL_PLATFORM=egl "$PY" -c "import torch, kaolin, pytorch3d, nvdiffrast, tensorrt, common; print('v2d_foundation_pose OK, trt:', tensorrt.__version__)"
 }
 
+build_v2d_retarget_emr() {
+  echo ">>> [12/12] v2d_retarget_emr (Python 3.11: Beat-in-our-hearts/EMR + frax + ElastiQP)"
+  clone_retry https://github.com/Beat-in-our-hearts/EMR.git "$REPOS/EMR"
+  uv venv --python 3.11 --seed "$ENVS/v2d_retarget_emr" --allow-existing
+  local PY="$ENVS/v2d_retarget_emr/bin/python"
+  uv_install_pkgs "$PY" \
+    "numpy>=2.0,<3" \
+    "scipy>=1.11,<2" \
+    "torch>=2.7,<2.12" \
+    "trimesh>=4.0,<6" \
+    "smplx>=0.1.28,<0.2" \
+    "pyyaml>=6.0,<7" \
+    "pillow>=10,<14" \
+    "jax>=0.9.1,<0.13" \
+    "elastiqp[jax]>=0.2,<0.3" \
+    "frax @ git+https://github.com/StanfordASL/frax@f5e87ab59a0b82ba43095e882c1b88c9b0dacf07" \
+    coacd \
+    pyarrow \
+    py-soma-x==0.2.1 \
+    viser==1.0.15 \
+    tqdm \
+    pytest
+  uv pip install --python "$PY" --no-deps -e "$REPOS/EMR" -e "$REPO_ROOT/robotic_grounding/source/robotic_grounding"
+  if [ -f "$REPOS/EMR/scripts/setup/fetch_assets.py" ]; then
+    "$PY" "$REPOS/EMR/scripts/setup/fetch_assets.py" --groups sharpa_wave unitree_ros || true
+  fi
+  cat > "$ENVS/v2d_retarget_emr/v2d_env.json" <<EOF
+{
+  "JAX_PLATFORMS": "cpu",
+  "JAX_ENABLE_X64": "1",
+  "OPENBLAS_NUM_THREADS": "1",
+  "OMP_NUM_THREADS": "1",
+  "XLA_FLAGS": "--xla_cpu_multi_thread_eigen=false",
+  "EMR_ASSETS_DIR": "$REPOS/EMR/assets",
+  "EMR_CACHE_DIR": "$ROOT/emr_cache",
+  "PATH": "$BIN"
+}
+EOF
+  JAX_PLATFORMS=cpu JAX_ENABLE_X64=1 EMR_ASSETS_DIR="$REPOS/EMR/assets" \
+    "$PY" -c "import emr, frax, elastiqp; from robotic_grounding.retarget.emr_backend import SharpaMJCFFK; print('v2d_retarget_emr OK, emr:', emr.__file__)"
+}
+
 ALL_MODULES=(
   v2d_host
   v2d_anycalib
@@ -484,6 +527,7 @@ ALL_MODULES=(
   v2d_vipe4d
   v2d_genia
   v2d_foundation_pose
+  v2d_retarget_emr
 )
 
 if [ "$#" -gt 0 ]; then

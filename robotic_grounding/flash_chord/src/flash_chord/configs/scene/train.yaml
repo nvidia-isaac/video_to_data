@@ -1,5 +1,4 @@
 world_count: 4096
-support: true
 decompose_objects: true
 object_scale_min: 1.0
 object_scale_max: 1.0

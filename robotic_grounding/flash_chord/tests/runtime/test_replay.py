@@ -140,7 +140,6 @@ def test_vega_physical_replay_tracks_with_zero_residual_and_exports_contact_forc
             "embodiment=dexmate_sharpa",
             "action=residual_joint_position",
             "collision=manipulation",
-            "collision.robot_support_collision=true",
         ],
     )
     replay = instantiate_typed(composed.replay, ReplayConfig)
@@ -156,7 +155,6 @@ def test_vega_physical_replay_tracks_with_zero_residual_and_exports_contact_forc
             embodiment=embodiment,
             collision=collision,
             world_count=composed.scene.world_count,
-            include_support=composed.scene.support,
             decompose_objects=composed.scene.decompose_objects,
         )
         scene = setup.scene

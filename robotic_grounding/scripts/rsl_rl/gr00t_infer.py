@@ -16,7 +16,6 @@ parser.add_argument("--num_envs", type=int, default=1)
 parser.add_argument("--seed", type=int, default=0)
 parser.add_argument("--motion_file", default=None)
 parser.add_argument("--require_partitioned_motion", action="store_true")
-parser.add_argument("--require_support_surface", action="store_true")
 parser.add_argument("--expected_sequence_id", default="")
 parser.add_argument("--expected_robot_name", default="")
 parser.add_argument("--checkpoint_path", default="")
@@ -425,23 +424,10 @@ def main(env_cfg, agent_cfg) -> None:
                 f"expected={args_cli.expected_robot_name!r}, "
                 f"resolved={scene_cfg.robot_name!r}"
             )
-        support_surfaces = [
-            obj for obj in scene_cfg.fixed_objects if obj.name == "support_surface"
-        ]
-        if args_cli.require_support_surface and len(support_surfaces) != 1:
-            raise RuntimeError(
-                "Closed-loop evaluation requires exactly one discovered support surface; "
-                f"resolved={len(support_surfaces)}, motion={scene_cfg.motion_file}"
-            )
         scene_provenance = {
             "sequence_id": scene_cfg.sequence_id,
             "robot_name": scene_cfg.robot_name,
             "motion": _fingerprint_path(scene_cfg.motion_file),
-            "support_surface": (
-                _fingerprint_path(support_surfaces[0].usd_path)
-                if support_surfaces
-                else None
-            ),
         }
         print(
             f"[INFO] Resolved evaluation scene: {json.dumps(scene_provenance, sort_keys=True)}"

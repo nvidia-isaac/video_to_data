@@ -94,7 +94,6 @@ class CompatibilityTests(unittest.TestCase):
         self.assertIn("--seed 17", result.stdout)
         self.assertIn("HUMAN_MOTION_DATA_DIR", result.stdout)
         self.assertIn("--require_partitioned_motion", result.stdout)
-        self.assertIn("--require_support_surface", result.stdout)
         self.assertIn("--checkpoint_manifest_sha256", result.stdout)
         self.assertIn("--eval_episode_horizon\\ 519", result.stdout)
         self.assertIn("HEADLESS=1", result.stdout)

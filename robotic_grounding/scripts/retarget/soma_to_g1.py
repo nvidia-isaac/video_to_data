@@ -1,6 +1,6 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""Retarget SOMA-X body and object trajectories to G1 with Pink IK."""
+"""Retarget SOMA-X body and object trajectories to G1 with EMR."""
 
 from __future__ import annotations
 
@@ -9,11 +9,11 @@ import pickle
 import shutil
 import time
 from pathlib import Path
+from typing import Any
 
 import numpy as np
 import torch
 import trimesh
-import viser
 from robotic_grounding.motion_schema import MotionData, save_motion_parquet
 from robotic_grounding.retarget import G1_URDF_DIR, HUMAN_MOTION_DATA_DIR
 from robotic_grounding.retarget.ground_alignment import (
@@ -25,7 +25,6 @@ from robotic_grounding.retarget.ground_alignment import (
 from robotic_grounding.retarget.params import SOMA_JOINTS_ORDER
 from robotic_grounding.retarget.read_soma import SOMA
 from robotic_grounding.retarget.robot_config import load_robot_config
-from robotic_grounding.retarget.viser_playback import LiveFrameState, ViserPlayback
 from robotic_grounding.retarget.whole_body_kinematics import (
     WholeBodyKinematics,
 )
@@ -267,6 +266,21 @@ def parse_args() -> argparse.Namespace:
             "out of budget. Ignored without --diagnose-ik."
         ),
     )
+    parser.add_argument(
+        "--no-self-collision",
+        action="store_true",
+        help="Disable EMR capsule self-collision CBF constraints.",
+    )
+    parser.add_argument(
+        "--window-repair",
+        action="store_true",
+        help="Enable EMR temporal window repair on self-collision spikes.",
+    )
+    parser.add_argument(
+        "--smooth-output",
+        action="store_true",
+        help="Enable EMR post-retargeting Savitzky-Golay smoothing.",
+    )
     return parser.parse_args()
 
 
@@ -344,7 +358,12 @@ def main() -> None:
     print(f"  Object poses: {len(object_poses_world)} frames")
 
     config = load_robot_config(args.robot_name)
-    kin = WholeBodyKinematics(config=config)
+    kin = WholeBodyKinematics(
+        config=config,
+        self_collision=not args.no_self_collision,
+        window_repair=args.window_repair,
+        smooth_output=args.smooth_output,
+    )
     foot_frame_names = list(config.foot_frames)
     ankle_roll_offset = float(config.ankle_roll_offset)
     base_q_size = 7
@@ -625,8 +644,18 @@ def main() -> None:
             "source_root_wxyz": [],
         }
 
-    playback: ViserPlayback | None = None
+    playback: Any | None = None
+    LiveFrameState: Any | None = None
     if args.visualize:
+        import viser  # noqa: PLC0415
+        from robotic_grounding.retarget.viser_playback import (  # noqa: PLC0415
+            LiveFrameState as _LiveFrameState,
+        )
+        from robotic_grounding.retarget.viser_playback import (  # noqa: PLC0415
+            ViserPlayback,
+        )
+
+        LiveFrameState = _LiveFrameState
         server = viser.ViserServer(host="0.0.0.0", port=8080)
         playback = ViserPlayback.for_live_retarget(
             server=server,
@@ -636,8 +665,6 @@ def main() -> None:
             object_mesh_path=object_mesh_path,
             hand_sides=tuple(hand_sides) or ("left", "right"),
         )
-
-    q = kin.robot.q0.copy()
 
     foot_frame_idxs = [frame_name_to_idx[frame_name] for frame_name in foot_frame_names]
 
@@ -666,22 +693,40 @@ def main() -> None:
     # (frame, total error, dominant task/error, iterations, saturation count/sample)
     diag_offenders: list[tuple[int, float, str, float, int, int, str]] = []
 
+    soma_t_pose_orient: np.ndarray | None = None
+    if hasattr(soma, "layer") and hasattr(soma.layer, "t_pose_world"):
+        soma_t_pose_orient = (
+            soma.layer.t_pose_world[1:, :3, :3].detach().cpu().numpy().astype(np.float64)
+        )
+
+    print(f"[soma_to_g1] Running EMR LocomotionRetargeter on {n_iter_frames} frames...")
+    seq_result = kin.compute_sequence(
+        source_joints=joint_pos,
+        source_joints_wxyz=joint_rot_wxyz,
+        fps=float(args.fps),
+        source_to_robot_scale=args.scale,
+        foot_target_ground_z=0.0,
+        soma_t_pose_orient=soma_t_pose_orient,
+    )
+
     # frame_idx is local to the selected window.
-    for frame_idx in tqdm(range(n_iter_frames), desc="Retargeting"):
+    for frame_idx in tqdm(range(n_iter_frames), desc="Post-processing"):
         positions = joint_pos[frame_idx]
         rotations = joint_rot_wxyz[frame_idx]
 
-        result = kin.compute(
+        kin.set_frame_tasks_target(
             source_joints=positions,
             source_joints_wxyz=rotations,
             source_to_robot_scale=args.scale,
-            qpos=q,
-            foot_target_ground_z=0.0,
         )
-        q_ik = result["q"].copy()
+        target_ground_offset = kin.align_foot_task_targets_to_ground(0.0)
+
+        q_ik = seq_result["q"][frame_idx].copy()
 
         # Remove residual IK penetration by lifting only the robot free-flyer.
-        frame_pose = np.asarray(result["frame_pose"], dtype=np.float64).copy()
+        frame_pose = np.asarray(
+            seq_result["frame_pose"][frame_idx], dtype=np.float64
+        ).copy()
         solved_sole_z = np.asarray(
             [frame_pose[i, 2] - ankle_roll_offset for i in foot_frame_idxs],
             dtype=np.float64,
@@ -690,16 +735,13 @@ def main() -> None:
         if robot_penetration_lift > 0.0:
             q_ik[2] += robot_penetration_lift
             frame_pose[:, 2] += robot_penetration_lift
-        q = q_ik.copy()
 
         saved_sole_z = np.asarray(
             [frame_pose[i, 2] - ankle_roll_offset for i in foot_frame_idxs],
             dtype=np.float64,
         )
         saved_sole_z_per_frame.append(saved_sole_z.tolist())
-        foot_target_grounding_offsets.append(
-            float(result["foot_target_grounding_offset_z"])
-        )
+        foot_target_grounding_offsets.append(float(target_ground_offset))
         robot_penetration_lifts.append(robot_penetration_lift)
 
         # Record task errors after the root projection applied to saved q.
@@ -710,7 +752,12 @@ def main() -> None:
             frame_task_errors.append(
                 float(np.linalg.norm(frame_pose[task_frame_idx, :3] - target_position))
             )
-        result["frame_task_errors"] = frame_task_errors
+        result = {
+            "frame_task_errors": frame_task_errors,
+            "num_optimization_iterations": int(
+                seq_result["num_optimization_iterations"][frame_idx]
+            ),
+        }
 
         if diagnose_ik:
             # Diagnose the saved IK result and joints within 1e-3 of a limit.

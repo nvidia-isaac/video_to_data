@@ -19,11 +19,9 @@ It writes, under
                            empty (input to the retarget pipeline E2E test).
     synthbox_processed/  — same schema with robot_* filled by fabricated IK-like
                            values (input to the train E2E test).
-    reconstructed_stage/<seq>_support.usda — hand-written support disk.
     object_assets/{meshes,urdfs}/synthbox/box/…  — box meshes (the URDF is
                            hand-authored and committed separately).
-  meshes/synthbox/box/{bottom,top}.obj — mesh copy at the canonical asset path
-                           that support-surface reconstruction reads by default.
+  meshes/synthbox/box/{bottom,top}.obj — mesh copy at the canonical asset path.
 
 Re-run after a schema change:  python scripts/make_synthbox_fixtures.py
 """
@@ -46,7 +44,6 @@ SYNTHBOX_DIR = HMD / "synthbox"
 OBJECT_ASSETS = SYNTHBOX_DIR / "object_assets"
 LOADED_DIR = SYNTHBOX_DIR / "synthbox_loaded"
 PROCESSED_DIR = SYNTHBOX_DIR / "synthbox_processed"
-RECON_DIR = SYNTHBOX_DIR / "reconstructed_stage"
 
 SEQUENCE_ID = "synthbox_box_open_000"
 ROBOT_NAME = "sharpa_wave"
@@ -416,46 +413,11 @@ def _write_meshes() -> None:
             (base / f"{name}.obj").write_text(obj)
 
 
-def _write_support_usda() -> None:
-    """Write a single support disk under the base box, matching its footprint."""
-    hx, hy, _ = (BOTTOM_SIZE / 2.0).tolist()
-    cx, cy = float(BOTTOM_CENTER[0]), float(BOTTOM_CENTER[1])
-    surface_z = float(BOTTOM_CENTER[2] - BOTTOM_SIZE[2] / 2.0)  # base underside
-    radius = max(BOTTOM_SIZE[0], BOTTOM_SIZE[1]) / 2.0
-    height = 0.01
-    translate_z = surface_z - height / 2.0
-    RECON_DIR.mkdir(parents=True, exist_ok=True)
-    usda = f"""#usda 1.0
-(
-    defaultPrim = "support_surfaces"
-    metersPerUnit = 1
-    upAxis = "Z"
-)
-
-def Xform "support_surfaces"
-{{
-    def Cylinder "support_0" (
-        prepend apiSchemas = ["PhysicsCollisionAPI"]
-    )
-    {{
-        uniform token axis = "Z"
-        double height = {height}
-        color3f[] primvars:displayColor = [(0.55, 0.78, 0.85)]
-        double radius = {radius}
-        double3 xformOp:translate = ({cx}, {cy}, {translate_z})
-        uniform token[] xformOpOrder = ["xformOp:translate"]
-    }}
-}}
-"""
-    (RECON_DIR / f"{SEQUENCE_ID}_support.usda").write_text(usda)
-
-
 def main() -> None:
     """Generate all synthbox fixtures."""
     ManoSharpaData = _load_manosharpadata()
 
     _write_meshes()
-    _write_support_usda()
 
     empty_ts: dict = {}  # loaded stage leaves robot_* time-series empty
     robot_meta_empty: dict = {

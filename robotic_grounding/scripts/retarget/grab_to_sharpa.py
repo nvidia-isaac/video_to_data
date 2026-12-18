@@ -1,10 +1,10 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""Retarget GRAB loaded data (ManoSharpaData with MANO+object only) to Sharpa.
+"""Retarget GRAB loaded data (ManoSharpaData with MANO+object only) to Sharpa via EMR.
 
 Reads the grab_loaded Parquet (ManoSharpaData; produced upstream by
 reconstruction's v2d_task_library_loader load workflow),
-runs IK per frame to fill robot_* fields, and saves to grab_processed.
+runs EMR sequence retargeting to fill robot_* fields, and saves to grab_processed.
 
 Usage:
   1. (upstream) reconstruction load workflow writes grab_loaded Parquet
@@ -17,9 +17,7 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-import torch
 import trimesh
-import viser
 from robotic_grounding.retarget import HUMAN_MOTION_DATA_DIR
 from robotic_grounding.retarget.data_logger import (
     ManoSharpaData,
@@ -29,9 +27,8 @@ from robotic_grounding.retarget.data_logger import (
 )
 from robotic_grounding.retarget.retarget_utils import (
     DEFAULT_PARTITION_COLS,
-    run_frame_ik,
+    populate_sharpa_dict_with_emr,
     setup_sharpa_kinematics,
-    wrist_pose_from_mano_joint0,
 )
 from tqdm import tqdm
 
@@ -45,7 +42,7 @@ GRAB_LINK_TO_SITE_QUAT_XYZW = None
 
 
 def _load_object_viser_handles(
-    viser_server: viser.ViserServer,
+    viser_server: Any,
     object_mesh_paths: list[str],
     object_body_names: list[str],
 ) -> dict[str, Any]:
@@ -73,36 +70,41 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--input_dir", type=Path, default=DEFAULT_INPUT_DIR)
     parser.add_argument("--output_dir", type=Path, default=DEFAULT_OUTPUT_DIR)
-    parser.add_argument("--device", type=str, default="cuda:0")
+    parser.add_argument("--device", type=str, default="cpu")
     parser.add_argument("--visualize", action="store_true", default=False)
     parser.add_argument("--save", action="store_true", default=False)
     parser.add_argument("--mano_to_robot_scale", type=float, default=1.2)
+    parser.add_argument(
+        "--emr_mode",
+        type=str,
+        default="auto",
+        choices=["auto", "interaction_mesh", "interaction_mesh_fast", "keypoints"],
+    )
     add_sequence_filter_args(parser)
     return parser.parse_args()
 
 
 def main(args: argparse.Namespace) -> None:
-    """Read loaded GRAB Parquet, run IK per frame, save retargeted Parquet."""
-    device = torch.device(args.device)
+    """Read loaded GRAB Parquet, run EMR retargeting, save retargeted Parquet."""
+    _ = args.device, args.mano_to_robot_scale
 
     if args.visualize:
+        import viser  # noqa: PLC0415
+
         viser_server = viser.ViserServer()
+        right_sharpa_kinematics = setup_sharpa_kinematics(side="right")
+        left_sharpa_kinematics = setup_sharpa_kinematics(side="left")
+    else:
+        viser_server = None
+        right_sharpa_kinematics = None
+        left_sharpa_kinematics = None
 
     if args.save:
         args.output_dir.mkdir(parents=True, exist_ok=True)
 
-    right_sharpa_kinematics = setup_sharpa_kinematics(
-        side="right", frame_tasks_converged_threshold=1e-6
-    )
-    left_sharpa_kinematics = setup_sharpa_kinematics(
-        side="left", frame_tasks_converged_threshold=1e-6
-    )
-
     sequence_ids = list_sequence_ids(str(args.input_dir))
     sequence_ids = filter_sequence_ids(sequence_ids, args)
     print(f"Found {len(sequence_ids)} sequences in {args.input_dir}")
-
-    link_to_site_xyzw = GRAB_LINK_TO_SITE_QUAT_XYZW
 
     viser_object_handles: dict[str, Any] = {}
     for sequence_id in tqdm(sequence_ids):
@@ -117,80 +119,26 @@ def main(args: argparse.Namespace) -> None:
         )
         num_frames = len(data.mano_right_trans)
 
-        if args.visualize:
+        d, emr_out = populate_sharpa_dict_with_emr(
+            data,
+            vertex_scale=1.0,
+            emr_mode=args.emr_mode,
+        )
+        print(
+            f"[grab_to_sharpa] {sequence_id}: EMR ({emr_out['emr_method_used']}) "
+            f"retargeted {num_frames} frames."
+        )
+
+        if args.visualize and viser_server is not None:
             object_mesh_paths = getattr(data, "object_mesh_paths", None) or []
             viser_object_handles = _load_object_viser_handles(
                 viser_server,
                 object_mesh_paths,
                 data.object_body_names,
             )
-
-        robot_right_wrist_position = []
-        robot_right_wrist_wxyz = []
-        robot_right_finger_joints = []
-        robot_right_frames = []
-        robot_right_frame_task_errors = []
-        robot_right_num_optimization_iterations = []
-        robot_left_wrist_position = []
-        robot_left_wrist_wxyz = []
-        robot_left_finger_joints = []
-        robot_left_frames = []
-        robot_left_frame_task_errors = []
-        robot_left_num_optimization_iterations = []
-
-        right_qpos = None
-        left_qpos = None
-
-        for t in range(num_frames):
-            right_joints = torch.tensor(
-                data.mano_right_joints[t], dtype=torch.float32, device=device
-            )
-            right_joints_wxyz = torch.tensor(
-                data.mano_right_joints_wxyz[t], dtype=torch.float32, device=device
-            )
-            left_joints = torch.tensor(
-                data.mano_left_joints[t], dtype=torch.float32, device=device
-            )
-            left_joints_wxyz = torch.tensor(
-                data.mano_left_joints_wxyz[t], dtype=torch.float32, device=device
-            )
-
-            if right_qpos is None:
-                right_pos, right_quat_xyzw = wrist_pose_from_mano_joint0(
-                    right_joints[0].cpu().numpy(),
-                    right_joints_wxyz[0].cpu().numpy(),
-                    link_to_site_quat_xyzw=link_to_site_xyzw,
-                )
-            else:
-                right_pos = right_quat_xyzw = None
-            if left_qpos is None:
-                left_pos, left_quat_xyzw = wrist_pose_from_mano_joint0(
-                    left_joints[0].cpu().numpy(),
-                    left_joints_wxyz[0].cpu().numpy(),
-                    link_to_site_quat_xyzw=link_to_site_xyzw,
-                )
-            else:
-                left_pos = left_quat_xyzw = None
-
-            right_qpos, left_qpos, right_results, left_results = run_frame_ik(
-                right_sharpa_kinematics,
-                left_sharpa_kinematics,
-                right_joints,
-                right_joints_wxyz,
-                left_joints,
-                left_joints_wxyz,
-                args.mano_to_robot_scale,
-                right_qpos_prev=right_qpos,
-                left_qpos_prev=left_qpos,
-                right_wrist_position=right_pos,
-                right_wrist_quat_xyzw=right_quat_xyzw,
-                left_wrist_position=left_pos,
-                left_wrist_quat_xyzw=left_quat_xyzw,
-            )
-
-            if args.visualize:
-                right_sharpa_kinematics.visualize(viser_server, right_qpos)
-                left_sharpa_kinematics.visualize(viser_server, left_qpos)
+            for t in range(num_frames):
+                right_sharpa_kinematics.visualize(viser_server, emr_out["right_qpos"][t])
+                left_sharpa_kinematics.visualize(viser_server, emr_out["left_qpos"][t])
                 for obj_idx, obj_name in enumerate(data.object_body_names):
                     if obj_name in viser_object_handles:
                         viser_object_handles[obj_name].position = np.asarray(
@@ -200,61 +148,7 @@ def main(args: argparse.Namespace) -> None:
                             data.object_body_wxyz[t][obj_idx]
                         )
 
-            robot_right_wrist_position.append(right_results["q"][:3].tolist())
-            robot_right_wrist_wxyz.append(
-                right_results["q"][3:7][[3, 0, 1, 2]].tolist()
-            )
-            robot_right_finger_joints.append(right_results["q"][7:].tolist())
-            robot_right_frames.append(right_results["frame_pose"].tolist())
-            robot_right_frame_task_errors.append(right_results["frame_task_errors"])
-            robot_right_num_optimization_iterations.append(
-                right_results["num_optimization_iterations"]
-            )
-            robot_left_wrist_position.append(left_results["q"][:3].tolist())
-            robot_left_wrist_wxyz.append(left_results["q"][3:7][[3, 0, 1, 2]].tolist())
-            robot_left_finger_joints.append(left_results["q"][7:].tolist())
-            robot_left_frames.append(left_results["frame_pose"].tolist())
-            robot_left_frame_task_errors.append(left_results["frame_task_errors"])
-            robot_left_num_optimization_iterations.append(
-                left_results["num_optimization_iterations"]
-            )
-
         if args.save:
-            d = data.to_dict()
-            d["right_robot_finger_joint_names"] = list(
-                right_sharpa_kinematics.robot_finger_joint_names.values()
-            )
-            d["right_robot_frame_names"] = list(
-                right_sharpa_kinematics.robot_frame_names.values()
-            )
-            d["right_robot_frame_task_names"] = list(
-                right_sharpa_kinematics.frame_tasks.keys()
-            )
-            d["left_robot_finger_joint_names"] = list(
-                left_sharpa_kinematics.robot_finger_joint_names.values()
-            )
-            d["left_robot_frame_names"] = list(
-                left_sharpa_kinematics.robot_frame_names.values()
-            )
-            d["left_robot_frame_task_names"] = list(
-                left_sharpa_kinematics.frame_tasks.keys()
-            )
-            d["robot_right_wrist_position"] = robot_right_wrist_position
-            d["robot_right_wrist_wxyz"] = robot_right_wrist_wxyz
-            d["robot_right_finger_joints"] = robot_right_finger_joints
-            d["robot_right_frames"] = robot_right_frames
-            d["robot_right_frame_task_errors"] = robot_right_frame_task_errors
-            d["robot_right_num_optimization_iterations"] = (
-                robot_right_num_optimization_iterations
-            )
-            d["robot_left_wrist_position"] = robot_left_wrist_position
-            d["robot_left_wrist_wxyz"] = robot_left_wrist_wxyz
-            d["robot_left_finger_joints"] = robot_left_finger_joints
-            d["robot_left_frames"] = robot_left_frames
-            d["robot_left_frame_task_errors"] = robot_left_frame_task_errors
-            d["robot_left_num_optimization_iterations"] = (
-                robot_left_num_optimization_iterations
-            )
             retargeted = ManoSharpaData(**d)
             retargeted.save_to_parquet(
                 root_path=str(args.output_dir),

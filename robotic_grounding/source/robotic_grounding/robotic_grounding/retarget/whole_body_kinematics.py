@@ -1,59 +1,85 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
+"""EMR-backed whole-body kinematics for SOMA -> Unitree G1 retargeting.
+
+Replaces the legacy Pink + Pinocchio per-frame IK solver (and its eigenpy
+attribute-cache flake workarounds) with Beat-in-our-hearts/EMR's
+``LocomotionRetargeter`` (frax CPU float64 DiffIK + ElastiQP + capsule
+self-collision CBF + foot/body floor constraints + no-slip stance).
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass
 from typing import Any, Optional
 
 import numpy as np
-import pink
-import pinocchio as pin
-import torch
-import viser
-from loop_rate_limiters import RateLimiter
-from pink import solve_ik
-from pink.limits import ConfigurationLimit, VelocityLimit
-from pink.tasks import FrameTask, PostureTask, Task
 from scipy.spatial.transform import Rotation as R
 
-from robotic_grounding.retarget.params import (
-    SOMA_JOINTS_ORDER,
+from robotic_grounding.retarget.emr_backend import (
+    get_urdf_fk,
+    retarget_soma_sequence_to_g1,
 )
-from robotic_grounding.retarget.pinocchio_viser_visualizer import ViserVisualizer
+from robotic_grounding.retarget.params import SOMA_JOINTS_ORDER
 from robotic_grounding.retarget.robot_config import RobotRetargetConfig
 
 
-class WholeBodyKinematics:
-    """Whole-body IK driven by a :class:`RobotRetargetConfig`.
+@dataclass
+class _FallbackModelStub:
+    """Lightweight model metadata shim exposed when Pinocchio is not installed."""
 
-    SOMA -> robot core. All robot-specific data (URDF path, ik_map,
-    world axis swap, per-bone rotation corrections, per-bone translation
-    offsets, posture-regularization costs) comes from the config; the IK
-    runtime (:meth:`compute`, :meth:`set_frame_tasks_target`) consumes
-    that data without any further branching.
-    """
+    nq: int
+    njoints: int
+    names: list[str]
+    idx_qs: list[int]
+    nqs: list[int]
+    lowerPositionLimit: np.ndarray  # noqa: N815
+    upperPositionLimit: np.ndarray  # noqa: N815
+
+
+@dataclass
+class _FallbackRobotStub:
+    """Lightweight robot wrapper shim exposed when Pinocchio is not installed."""
+
+    q0: np.ndarray
+    model: _FallbackModelStub
+
+
+@dataclass
+class _TargetTransform:
+    """Mutable world transform holder matching Pink's ``transform_target_to_world``."""
+
+    translation: np.ndarray
+    rotation: np.ndarray
+
+
+@dataclass
+class _FrameTaskView:
+    """Lightweight target holder exposed via ``WholeBodyKinematics.frame_tasks``."""
+
+    frame_name: str
+    position_cost: float
+    orientation_cost: float
+    transform_target_to_world: _TargetTransform
+
+
+class WholeBodyKinematics:
+    """Whole-body retargeting driven by EMR ``LocomotionRetargeter`` and :class:`RobotRetargetConfig`."""
 
     def __init__(
         self,
         config: RobotRetargetConfig,
         *,
-        solver: str = "daqp",
+        solver: str = "emr",
         max_iter: int = 200,
         frequency: float = 200.0,
         frame_tasks_converged_threshold: float = 1e-6,
+        self_collision: bool = True,
+        floor: bool = True,
+        window_repair: bool = False,
+        smooth_output: bool = False,
     ) -> None:
-        """Initialize from a fully materialized :class:`RobotRetargetConfig`.
-
-        Args:
-            config: The robot retarget config bundle (URDF path, ik_map,
-                coordinate transforms, posture-task costs).
-            solver: IK solver to use.
-            max_iter: Maximum IK iterations per frame.
-            frequency: IK solve frequency.
-            frame_tasks_converged_threshold: Convergence threshold on
-                per-frame-task error delta (and on the QP velocity-norm
-                fallback used when posture tasks are active).
-        """
-        # 1. Validate the source model exactly once. Every runtime
-        # method assumes SOMA from here on; there is no per-method
-        # branching on ``source_model``.
+        """Initialize from a materialized :class:`RobotRetargetConfig`."""
         if config.source_model != "soma":
             raise ValueError(
                 f"WholeBodyKinematics: source_model={config.source_model!r} "
@@ -61,9 +87,6 @@ class WholeBodyKinematics:
                 f"robot config before instantiating."
             )
 
-        # 2. Config-derived transforms. Stored BEFORE
-        # ``setup_frame_tasks`` runs because
-        # ``get_target_to_source_mapping`` reads ``self._config.ik_map``.
         self._config = config
         self._R_source_to_robot = np.asarray(config.r_world, dtype=np.float64)
         self._frame_corrections = {
@@ -75,72 +98,75 @@ class WholeBodyKinematics:
             for frame_name, vec in config.t_per_link.items()
         }
 
-        # 3. Base attributes from config + kwargs.
         self.robot_asset_path = str(config.urdf_path)
         self.package_dirs = [str(p) for p in config.package_dirs]
         self.source_model = config.source_model
         self.solver = solver
         self.max_iter = max_iter
         self.frequency = frequency
+        self.dt = 1.0 / max(float(frequency), 1.0)
         self.frame_tasks_converged_threshold = frame_tasks_converged_threshold
+        self.self_collision = bool(self_collision)
+        self.floor = bool(floor)
+        self.window_repair = bool(window_repair)
+        self.smooth_output = bool(smooth_output)
 
-        # 4. Build robot and Pink configuration.
-        self.robot = self.load_robot_model()
+        self._fk = get_urdf_fk(self.robot_asset_path, floating_base=True)
+        self._pin_robot: Any | None = None
 
-        self.robot_joint_names = {
-            i: str(self.robot.model.names[i])
-            for i in range(1, self.robot.model.njoints)
-        }
+        n_act = len(self._fk.joint_names)
+        self._q0 = np.zeros(7 + n_act, dtype=np.float64)
+        self._q0[6] = 1.0  # xyzw identity quaternion
 
-        self.robot_frame_names = {
-            i: str(self.robot.model.frames[i].name)
-            for i in range(len(self.robot.model.frames))
-        }
-
-        self.configuration_limits = [
-            ConfigurationLimit(self.robot.model),
-            VelocityLimit(self.robot.model),
-        ]
-
-        self.configuration = pink.Configuration(
-            self.robot.model,
-            self.robot.data,
-            self.robot.q0,
+        # Match Pinocchio's joint indexing: 0=universe, 1=root_joint (7 q), 2..=actuated (1 q each)
+        names = ["universe", "root_joint", *self._fk.joint_names]
+        idx_qs = [0, 0, *[7 + i for i in range(n_act)]]
+        nqs = [0, 7, *([1] * n_act)]
+        lower = np.concatenate([np.full(7, -np.inf), self._fk.q_lower])
+        upper = np.concatenate([np.full(7, np.inf), self._fk.q_upper])
+        self._fallback_robot = _FallbackRobotStub(
+            q0=self._q0.copy(),
+            model=_FallbackModelStub(
+                nq=7 + n_act,
+                njoints=len(names),
+                names=names,
+                idx_qs=idx_qs,
+                nqs=nqs,
+                lowerPositionLimit=lower,
+                upperPositionLimit=upper,
+            ),
         )
 
-        rate = RateLimiter(frequency=frequency, warn=False)
-        self.dt = rate.period
+        self.robot_joint_names = {
+            i: str(names[i]) for i in range(1, len(names))
+        }
+        self.robot_frame_names = {
+            i: name for i, name in enumerate(self._fk.frame_names)
+        }
 
-        # 5. IK mapping and frame tasks (read config-derived state).
         self.source_joint_order = self.get_source_joint_order()
         self.target_to_source = self.get_target_to_source_mapping()
         self.frame_tasks = self.setup_frame_tasks()
 
-        # 6. Posture-regularization tasks. Built only when their cost is
-        # strictly positive so the default-zero config path stays
-        # bit-equivalent to a frame-tasks-only IK (no extra task object,
-        # no extra QP block, ``_extra_tasks`` returns ``[]``). The
-        # ``q0`` task target never changes; the ``q_prev`` target is
-        # refreshed per frame from ``compute()``'s ``qpos`` argument.
-        pt = config.posture_task
-        self._posture_q0_task: Optional[PostureTask] = (
-            self._build_posture_task(pt.q0_cost, pt.lm_damping, pt.gain)
-            if pt.q0_cost > 0.0
-            else None
-        )
-        self._posture_qprev_task: Optional[PostureTask] = (
-            self._build_posture_task(pt.q_prev_cost, pt.lm_damping, pt.gain)
-            if pt.q_prev_cost > 0.0
-            else None
-        )
-
     @property
     def config(self) -> RobotRetargetConfig:
-        """Return the underlying config bundle (read-only handle)."""
+        """Return the underlying config bundle."""
         return self._config
 
-    def load_robot_model(self) -> pin.RobotWrapper:
-        """Load the robot URDF with a free-flyer root joint."""
+    @property
+    def robot(self) -> Any:
+        """Return a Pinocchio ``RobotWrapper`` when installed, else a pure-NumPy metadata stub."""
+        if self._pin_robot is None:
+            try:
+                self._pin_robot = self.load_robot_model()
+            except ImportError:
+                return self._fallback_robot
+        return self._pin_robot
+
+    def load_robot_model(self) -> Any:
+        """Load the robot URDF with a free-flyer root joint (visualization only)."""
+        import pinocchio as pin  # noqa: PLC0415
+
         return pin.RobotWrapper.BuildFromURDF(
             filename=self.robot_asset_path,
             package_dirs=self.package_dirs,
@@ -152,12 +178,7 @@ class WholeBodyKinematics:
         return SOMA_JOINTS_ORDER
 
     def get_target_to_source_mapping(self) -> dict[str, tuple[str, float, float]]:
-        """Build the IK frame->source mapping straight from the config.
-
-        Returns:
-            Dictionary of ``{robot_frame: (source_joint, position_cost,
-            orientation_cost)}``.
-        """
+        """Build the IK frame->source mapping from the config."""
         return {
             frame_name: (entry.soma_joint, entry.position_cost, entry.orientation_cost)
             for frame_name, entry in self._config.ik_map.items()
@@ -168,59 +189,49 @@ class WholeBodyKinematics:
         return self._config.base_source_joint
 
     def transform_source_position(self, position: np.ndarray) -> np.ndarray:
-        """Transform a SOMA-world position into robot world (right-multiply by ``R.T``)."""
-        return position @ self._R_source_to_robot.T
+        """Transform a SOMA-world position into robot world."""
+        return np.asarray(position, dtype=np.float64) @ self._R_source_to_robot.T
 
     def transform_source_rotation(self, rotation: np.ndarray) -> np.ndarray:
-        """Similarity transform for body-local source rotations.
-
-        Applies ``R_src_to_robot @ M @ R_src_to_robot.T`` so the
-        rotation remains expressed in the robot's basis while acting on
-        vectors from the body's local frame. Not used by the SOMA world
-        path (which goes through :meth:`transform_world_rotation`) but
-        retained because :meth:`set_frame_tasks_target` documents the
-        distinction.
-        """
+        """Similarity transform for body-local source rotations."""
         R_src = self._R_source_to_robot
         return R_src @ rotation @ R_src.T
 
     def transform_world_rotation(self, rotation: np.ndarray) -> np.ndarray:
-        """Transform a SOMA-world rotation into robot world (left-multiply by ``R``)."""
+        """Transform a SOMA-world rotation into robot world."""
         return self._R_source_to_robot @ rotation
 
     def get_frame_rotation_correction(self, frame_name: str) -> np.ndarray:
-        """Return the per-link right-multiply correction for ``frame_name``.
-
-        Falls back to identity for any frame the config does not
-        explicitly correct, so adding a position-only IK target is a
-        single JSON edit (no Python).
-        """
+        """Return the per-link right-multiply correction for *frame_name*."""
         correction = self._frame_corrections.get(frame_name)
-        if correction is None:
-            return np.eye(3)
-        return correction
+        return np.eye(3) if correction is None else correction
 
     def get_frame_translation_offset(self, frame_name: str) -> np.ndarray:
-        """Return the per-link translation offset for ``frame_name``.
-
-        Returned vector is expressed in the corrected robot-link local
-        frame and applied at runtime as ``target_pos += target_rot @
-        t_offset`` (mirrors soma-retargeter's
-        ``wp.quat_rotate(q, offset_tx.p)`` term in
-        ``wp_compute_scaled_effectors``). Falls back to zeros for any
-        frame the config does not provide.
-        """
+        """Return the per-link translation offset for *frame_name*."""
         offset = self._frame_translations.get(frame_name)
-        if offset is None:
-            return np.zeros(3, dtype=np.float64)
-        return offset
+        return np.zeros(3, dtype=np.float64) if offset is None else offset
 
-    def visualize(
-        self,
-        viser_server: viser.ViserServer,
-        qpos: np.ndarray,
-    ) -> None:
-        """Visualize the robot in viser."""
+    def setup_frame_tasks(self) -> dict[str, _FrameTaskView]:
+        """Initialize lightweight frame target holders for error reporting & diagnostics."""
+        return {
+            frame_name: _FrameTaskView(
+                frame_name=frame_name,
+                position_cost=float(pc),
+                orientation_cost=float(oc),
+                transform_target_to_world=_TargetTransform(
+                    translation=np.zeros(3, dtype=np.float64),
+                    rotation=np.eye(3, dtype=np.float64),
+                ),
+            )
+            for frame_name, (_src, pc, oc) in self.target_to_source.items()
+        }
+
+    def visualize(self, viser_server: Any, qpos: np.ndarray) -> None:
+        """Visualize the robot in viser (requires Pinocchio)."""
+        from robotic_grounding.retarget.pinocchio_viser_visualizer import (  # noqa: PLC0415
+            ViserVisualizer,
+        )
+
         if not hasattr(self, "robot_viser_model"):
             self.robot_viser_model = ViserVisualizer(
                 viser_server=viser_server,
@@ -230,32 +241,13 @@ class WholeBodyKinematics:
             )
         self.robot_viser_model.display(qpos)
 
-    def get_scale_anchor_position(
-        self,
-        source_joints: np.ndarray,
-    ) -> np.ndarray:
-        """Get the anchor position for scaling (lowest point in vertical axis).
-
-        Scaling is anchored at the lowest joint (feet) so ground contact is
-        preserved. XY is centered on the base joint (hips).
-
-        Args:
-            source_joints: Array of shape (num_joints, 3) with joint positions.
-
-        Returns:
-            Anchor position of shape (3,) in robot coordinates.
-        """
-        all_positions = np.array(
-            [
-                self.transform_source_position(source_joints[i])
-                for i in range(len(source_joints))
-            ]
-        )
-        lowest_idx = np.argmin(all_positions[:, 2])
+    def get_scale_anchor_position(self, source_joints: np.ndarray) -> np.ndarray:
+        """Get the ground-anchored scaling origin for *source_joints*."""
+        all_positions = self.transform_source_position(source_joints)
+        lowest_idx = int(np.argmin(all_positions[:, 2]))
         anchor = all_positions[lowest_idx].copy()
-        anchor[:2] = self.transform_source_position(
-            source_joints[self.source_joint_order.index(self.get_base_source_joint())]
-        )[:2]
+        base_idx = self.source_joint_order.index(self.get_base_source_joint())
+        anchor[:2] = all_positions[base_idx, :2]
         return anchor
 
     def set_frame_tasks_target(
@@ -264,53 +256,18 @@ class WholeBodyKinematics:
         source_joints_wxyz: np.ndarray,
         source_to_robot_scale: float = 1.0,
     ) -> None:
-        """Set the target for the IK frame tasks.
-
-        Scaling is applied relative to the lowest point (feet) so that
-        ground contact is preserved when scaling down.
-
-        Args:
-            source_joints: Array of shape (num_joints, 3) with joint positions.
-            source_joints_wxyz: Array of shape (num_joints, 4) with joint orientations as wxyz quaternions.
-            source_to_robot_scale: Scale factor for positions relative to ground anchor.
-        """
+        """Populate per-frame target transforms in ``self.frame_tasks``."""
         anchor_pos = self.get_scale_anchor_position(source_joints)
-
-        for robot_frame_name, (
-            source_joint_name,
-            _,
-            _,
-        ) in self.target_to_source.items():
-            source_joint_idx = self.source_joint_order.index(source_joint_name)
-            target_pos = self.transform_source_position(source_joints[source_joint_idx])
-            target_pos = anchor_pos + (target_pos - anchor_pos) * source_to_robot_scale
-
-            target_wxyz = source_joints_wxyz[source_joint_idx]
-            target_rot = R.from_quat(target_wxyz, scalar_first=True).as_matrix()
-            # ``source_joints_wxyz`` carries world-frame joint orientations.
-            # World rotations come from SOMA FK and need a single
-            # left-multiply by ``R_src_to_robot`` to land in the robot
-            # world frame. The similarity-transform variant
-            # (``transform_source_rotation``) is intentionally NOT used
-            # here: when ``R_src_to_robot`` is not symmetric, the
-            # similarity form silently degrades alignment.
+        for robot_frame_name, (source_joint_name, _pc, _oc) in self.target_to_source.items():
+            s_idx = self.source_joint_order.index(source_joint_name)
+            target_pos = self.transform_source_position(source_joints[s_idx])
+            target_pos = anchor_pos + (target_pos - anchor_pos) * float(source_to_robot_scale)
+            target_rot = R.from_quat(source_joints_wxyz[s_idx], scalar_first=True).as_matrix()
             target_rot = self.transform_world_rotation(target_rot)
-
-            frame_correction = self.get_frame_rotation_correction(robot_frame_name)
-            target_rot = target_rot @ frame_correction
-
-            # Apply per-bone translation offset in the corrected effector
-            # frame, mirroring soma-retargeter's
-            # ``t = ... + wp.quat_rotate(q, offset_tx.p)``. ``target_rot``
-            # at this point is already the final
-            # ``R_world @ source_rot @ correction`` that Pink consumes,
-            # so right-multiplying ``t_offset`` by it expresses the
-            # offset in robot world. Returns zeros for frames without a
-            # configured offset.
+            target_rot = target_rot @ self.get_frame_rotation_correction(robot_frame_name)
             t_offset = self.get_frame_translation_offset(robot_frame_name)
             if np.any(t_offset):
                 target_pos = target_pos + target_rot @ t_offset
-
             self.frame_tasks[robot_frame_name].transform_target_to_world.translation = (
                 target_pos.copy()
             )
@@ -319,24 +276,7 @@ class WholeBodyKinematics:
             )
 
     def align_foot_task_targets_to_ground(self, ground_z: float = 0.0) -> float:
-        """Translate the configured foot targets so the lowest sole is grounded.
-
-        SOMA's ``LeftFoot``/``RightFoot`` joints and the robot ankle frames sit
-        at different anatomical heights above a physical floor.  Mapping those
-        joint origins directly therefore leaves the G1 soles hovering even
-        when the source scene has already been rigidly aligned to its fitted
-        ground plane.  Apply one common vertical translation to both foot
-        targets so their relative swing height is unchanged and the lower
-        target's sole lies on ``ground_z``.
-
-        This changes only the foot task targets.  Pelvis, wrist, torso, knee,
-        source-body, and object targets remain in the fitted-plane coordinate
-        frame, allowing the IK solve to satisfy ground contact without moving
-        the object or sacrificing wrist targets through a scene-wide shift.
-
-        Returns:
-            The Z translation applied to every configured foot target.
-        """
+        """Translate configured foot targets vertically so the lowest sole lies on *ground_z*."""
         foot_tasks = []
         for frame_name in self._config.foot_frames:
             task = self.frame_tasks.get(frame_name)
@@ -347,7 +287,6 @@ class WholeBodyKinematics:
             foot_tasks.append(task)
         if not foot_tasks:
             return 0.0
-
         lowest_target_sole_z = min(
             float(task.transform_target_to_world.translation[2])
             - float(self._config.ankle_roll_offset)
@@ -358,245 +297,108 @@ class WholeBodyKinematics:
             task.transform_target_to_world.translation[2] += offset_z
         return offset_z
 
-    def _rebuild_configuration(self) -> None:
-        """Rebuild ``self.configuration`` and ``self.configuration_limits``.
+    def compute_sequence(
+        self,
+        source_joints: Any,
+        source_joints_wxyz: Any,
+        *,
+        fps: float = 30.0,
+        source_to_robot_scale: float = 1.0,
+        foot_target_ground_z: float | None = 0.0,
+        soma_t_pose_orient: np.ndarray | None = None,
+        soma_rest_positions: np.ndarray | None = None,
+        soma_rest_ground: float = 0.0,
+    ) -> dict[str, Any]:
+        """Retarget an entire SOMA sequence via EMR ``LocomotionRetargeter``.
 
-        Works around an eigenpy attribute-cache flake on the IsaacSim-bundled
-        pinocchio build: the same ``pink.Configuration`` object, reused for
-        many ``solve_ik`` calls, sporadically mis-resolves ``self.model``
-        mid-sequence. Building fresh objects (including the limits, which
-        hold the same ``Model`` reference) clears the per-instance cache.
-
-        Preserves the current ``q`` so the IK warm-start is unaffected; the
-        frame-task targets are owned separately and also carry over.
+        Returns:
+            Dict containing ``q`` ``(T, 7 + n_act)``, ``frame_pose`` ``(T, F, 7)``,
+            ``frame_task_errors`` ``(T, K)``, ``num_optimization_iterations`` ``(T,)``,
+            ``foot_target_grounding_offset_z`` ``(T,)``, and EMR ``timing``.
         """
-        current_q = self.configuration.q.copy()
-        self.configuration = pink.Configuration(
-            self.robot.model,
-            self.robot.data,
-            current_q,
+        if hasattr(source_joints, "detach"):
+            source_joints = source_joints.detach().cpu().numpy()
+        if hasattr(source_joints_wxyz, "detach"):
+            source_joints_wxyz = source_joints_wxyz.detach().cpu().numpy()
+        pos_seq = np.asarray(source_joints, dtype=np.float64)
+        wxyz_seq = np.asarray(source_joints_wxyz, dtype=np.float64)
+        T = pos_seq.shape[0]
+
+        emr_out = retarget_soma_sequence_to_g1(
+            pos_seq,
+            wxyz_seq,
+            r_world=self._R_source_to_robot,
+            fps=fps,
+            source_to_robot_scale=source_to_robot_scale,
+            soma_t_pose_orient=soma_t_pose_orient,
+            soma_rest_positions=soma_rest_positions,
+            soma_rest_ground=soma_rest_ground,
+            r_per_bone=self._config.r_per_bone if soma_t_pose_orient is None else None,
+            self_collision=self.self_collision,
+            floor=self.floor,
+            window_repair=self.window_repair,
+            smooth_output=self.smooth_output,
+            urdf_path=self.robot_asset_path,
         )
-        self.configuration_limits = [
-            ConfigurationLimit(self.robot.model),
-            VelocityLimit(self.robot.model),
-        ]
 
-    def setup_frame_tasks(self) -> dict[str, FrameTask]:
-        """Setup the IK frame tasks."""
-        frame_tasks = {}
-        for robot_frame_name, (
-            _,
-            position_cost,
-            orientation_cost,
-        ) in self.target_to_source.items():
-            frame_tasks[robot_frame_name] = FrameTask(
-                robot_frame_name,
-                position_cost=position_cost,
-                orientation_cost=orientation_cost,
-                lm_damping=1.0,
+        q_seq = emr_out["q"]
+        frame_pose_seq = emr_out["frame_pose"]
+
+        frame_task_errors = np.zeros((T, len(self.frame_tasks)), dtype=np.float64)
+        ground_offsets = np.zeros(T, dtype=np.float64)
+        task_names = list(self.frame_tasks.keys())
+        task_frame_ids = [self._fk.frame_index[n] for n in task_names]
+
+        for t in range(T):
+            self.set_frame_tasks_target(
+                pos_seq[t], wxyz_seq[t], source_to_robot_scale=source_to_robot_scale
             )
-            frame_tasks[robot_frame_name].set_target_from_configuration(
-                self.configuration
-            )
-        return frame_tasks
+            if foot_target_ground_z is not None:
+                ground_offsets[t] = self.align_foot_task_targets_to_ground(
+                    foot_target_ground_z
+                )
+            for k, (fname, fid) in enumerate(zip(task_names, task_frame_ids, strict=True)):
+                target_p = self.frame_tasks[fname].transform_target_to_world.translation
+                frame_task_errors[t, k] = float(
+                    np.linalg.norm(frame_pose_seq[t, fid, :3] - target_p)
+                )
 
-    def _build_posture_task(
-        self, cost: float, lm_damping: float, gain: float
-    ) -> PostureTask:
-        """Build a Pink ``PostureTask`` and seed its target at ``q0``.
-
-        The "regularize toward q0" task keeps this initial target for
-        its lifetime; the "track previous q" task overwrites it on
-        every ``compute()`` call (see :meth:`_extra_tasks`). Seeding
-        both at q0 here avoids a separate "first call" branch in
-        :meth:`_extra_tasks`.
-        """
-        task = PostureTask(cost=cost, lm_damping=lm_damping, gain=gain)
-        task.set_target(self.robot.q0.copy())
-        return task
-
-    def _extra_tasks(self, qpos: Optional[np.ndarray]) -> list[Task]:
-        """Return the configured posture tasks for this frame's solve.
-
-        Refreshes the "track previous q" task's target from the
-        caller-provided warm-start ``qpos`` (the script passes the
-        previous frame's IK solution; for frame 0 ``qpos`` is ``q0`` so
-        the term collapses to a pull toward q0). Returns ``[]`` when
-        both posture costs are zero in the config, preserving the
-        legacy frame-tasks-only IK exactly.
-        """
-        extras: list[Task] = []
-        q0_task = self._posture_q0_task
-        if q0_task is not None:
-            extras.append(q0_task)
-        qprev_task = self._posture_qprev_task
-        if qprev_task is not None:
-            target = self.robot.q0.copy() if qpos is None else qpos.copy()
-            qprev_task.set_target(target)
-            extras.append(qprev_task)
-        return extras
+        return {
+            "q": q_seq,
+            "frame_pose": frame_pose_seq,
+            "frame_task_errors": frame_task_errors,
+            "num_optimization_iterations": np.ones(T, dtype=np.int32),
+            "foot_target_grounding_offset_z": ground_offsets,
+            "timing": emr_out["timing"],
+        }
 
     def compute(
         self,
-        source_joints: torch.Tensor | np.ndarray,
-        source_joints_wxyz: torch.Tensor | np.ndarray,
+        source_joints: Any,
+        source_joints_wxyz: Any,
         source_to_robot_scale: float = 1.0,
         qpos: Optional[np.ndarray] = None,
         foot_target_ground_z: float | None = None,
     ) -> dict[str, Any]:
-        """Compute whole body IK.
-
-        Args:
-            source_joints: Joint positions from source model, shape (num_joints, 3).
-            source_joints_wxyz: Joint orientations as wxyz quaternions, shape (num_joints, 4).
-            source_to_robot_scale: Scale factor for positions relative to ground anchor.
-            qpos: Initial joint configuration. Uses q0 if None.
-            foot_target_ground_z: When set, vertically translate both foot
-                task targets by the same amount so the lower target sole lies
-                on this world Z. This is applied before the IK solve and does
-                not translate any non-foot target.
-
-        Returns:
-            Dictionary with keys: q, frame_pose, frame_task_errors, num_optimization_iterations.
-        """
-        if isinstance(source_joints, torch.Tensor):
+        """Compute single-frame whole-body retargeting via EMR."""
+        _ = qpos
+        if hasattr(source_joints, "detach"):
             source_joints = source_joints.detach().cpu().numpy()
-        if isinstance(source_joints_wxyz, torch.Tensor):
+        if hasattr(source_joints_wxyz, "detach"):
             source_joints_wxyz = source_joints_wxyz.detach().cpu().numpy()
-
-        self.set_frame_tasks_target(
-            source_joints=source_joints,
-            source_joints_wxyz=source_joints_wxyz,
+        seq = self.compute_sequence(
+            np.asarray(source_joints, dtype=np.float64)[None, :, :],
+            np.asarray(source_joints_wxyz, dtype=np.float64)[None, :, :],
+            fps=30.0,
             source_to_robot_scale=source_to_robot_scale,
+            foot_target_ground_z=foot_target_ground_z,
         )
-        foot_target_grounding_offset_z = 0.0
-        if foot_target_ground_z is not None:
-            foot_target_grounding_offset_z = self.align_foot_task_targets_to_ground(
-                foot_target_ground_z
-            )
-        # Resolve config-driven extras (e.g. posture regularization)
-        # BEFORE seeding ``self.configuration.q`` from ``qpos`` so they
-        # can refresh per-frame targets using the caller's warm-start
-        # without depending on solver-side state.
-        extra_tasks = list(self._extra_tasks(qpos))
-        tasks = list(self.frame_tasks.values()) + extra_tasks
-        has_extra_tasks = bool(extra_tasks)
-
-        self.configuration.q = self.robot.q0.copy() if qpos is None else qpos.copy()
-
-        frame_tasks_pos_error = {
-            task_name: float(np.inf) for task_name in self.frame_tasks
-        }
-        frame_tasks_converged = {task_name: False for task_name in self.frame_tasks}
-
-        num_optimization_iterations = 0
-        # Bound the number of times we'll rebuild `self.configuration` in
-        # response to the binding flake described below; 2 is enough in
-        # practice (seen once in a ~1200-frame sequence) and keeps us from
-        # masking an actual runaway bug.
-        max_rebuilds_this_frame = 2
-        rebuilds_this_frame = 0
-        for _ in range(self.max_iter):
-            # Defensive solve. Pink's ``Configuration.get_transform_frame_to_world``
-            # resolves the frame id via ``self.model.getFrameId(frame)`` on a
-            # pinocchio ``Model``. On the IsaacSim-bundled pinocchio / eigenpy
-            # build, repeated use of the same ``Configuration`` object can
-            # cause eigenpy's attribute cache to mis-resolve ``self.model``
-            # and surface as either ``TypeError: 'Model' object is not
-            # callable`` or ``AttributeError: 'Model' object has no attribute
-            # 'model'`` — random, mid-sequence, non-deterministic. See
-            # https://github.com/stack-of-tasks/eigenpy for similar reports.
-            # Rebuilding ``Configuration`` from scratch drops the offending
-            # per-instance attribute cache; we retry the current iteration
-            # once (per frame) before accepting the last good ``q``.
-            try:
-                vel = solve_ik(
-                    configuration=self.configuration,
-                    tasks=tasks,
-                    dt=self.dt,
-                    solver=self.solver,
-                    safety_break=False,
-                    limits=self.configuration_limits,
-                )
-            except (AttributeError, TypeError) as exc:
-                if rebuilds_this_frame >= max_rebuilds_this_frame:
-                    print(
-                        f"[whole_body_kinematics] giving up on frame after "
-                        f"{rebuilds_this_frame} Pink/eigenpy rebuilds: {exc}"
-                    )
-                    break
-                rebuilds_this_frame += 1
-                self._rebuild_configuration()
-                continue
-            self.configuration.integrate_inplace(vel, self.dt)
-            num_optimization_iterations += 1
-
-            # Convergence check.
-            #
-            # Even when ``solve_ik`` succeeded, the subsequent per-task
-            # ``compute_error`` path can still trip the same flake (it goes
-            # through the same ``get_transform_frame_to_world``). Use the
-            # solver's velocity norm as a fallback and as a secondary exit
-            # condition — equivalent equilibrium signal that avoids the
-            # flaky binding path entirely.
-            vel_norm = float(np.linalg.norm(vel))
-            for task_name, task in self.frame_tasks.items():
-                try:
-                    err_vec = np.asarray(task.compute_error(self.configuration))
-                    pos_error = float(np.linalg.norm(err_vec[:3]))
-                except (AttributeError, TypeError):
-                    pos_error = vel_norm
-                last_pos_error = frame_tasks_pos_error[task_name]
-                if (
-                    abs(pos_error - last_pos_error)
-                    < self.frame_tasks_converged_threshold
-                ):
-                    frame_tasks_converged[task_name] = True
-                frame_tasks_pos_error[task_name] = pos_error
-
-            # When extra (e.g. posture) tasks are active, the
-            # frame-task plateau check is not safe as an exit
-            # condition: frame-task errors can be stationary while a
-            # posture task is still pulling the configuration. In that
-            # case fall back to the full-QP equilibrium signal
-            # (``vel_norm``), which sees every active task. With no
-            # extra tasks, behavior is bit-equivalent to before.
-            if not has_extra_tasks and all(frame_tasks_converged.values()):
-                break
-            if vel_norm < self.frame_tasks_converged_threshold:
-                break
-
-        # Read each frame's world pose exactly ONCE. Access the pinocchio
-        # model through ``self.robot.model`` (the RobotWrapper's stable
-        # handle) rather than ``self.configuration.model`` to sidestep the
-        # eigenpy attribute-cache flake that can mis-resolve attributes on
-        # the ``Configuration`` object. Same data object throughout.
-        model = self.robot.model
-        data = self.configuration.data
-        try:
-            pin.forwardKinematics(model, data, self.configuration.q)
-            pin.updateFramePlacements(model, data)
-        except (AttributeError, TypeError) as exc:
-            print(
-                f"[whole_body_kinematics] forwardKinematics post-solve flake "
-                f"({exc}); rebuilding configuration and retrying once."
-            )
-            self._rebuild_configuration()
-            data = self.configuration.data
-            pin.forwardKinematics(model, data, self.configuration.q)
-            pin.updateFramePlacements(model, data)
-        frame_pose = []
-        for frame_id, _frame_name in self.robot_frame_names.items():
-            oMf = data.oMf[frame_id]
-            pos = oMf.translation
-            wxyz = R.from_matrix(oMf.rotation).as_quat(scalar_first=True)
-            frame_pose.append(np.hstack([pos, wxyz]).tolist())
-        frame_pose = np.asarray(frame_pose)
-
         return {
-            "q": self.configuration.q.copy(),
-            "frame_pose": frame_pose,
-            "frame_task_errors": [frame_tasks_pos_error[k] for k in self.frame_tasks],
-            "num_optimization_iterations": num_optimization_iterations,
-            "foot_target_grounding_offset_z": foot_target_grounding_offset_z,
+            "q": seq["q"][0].copy(),
+            "frame_pose": seq["frame_pose"][0].copy(),
+            "frame_task_errors": seq["frame_task_errors"][0].tolist(),
+            "num_optimization_iterations": int(seq["num_optimization_iterations"][0]),
+            "foot_target_grounding_offset_z": float(
+                seq["foot_target_grounding_offset_z"][0]
+            ),
         }

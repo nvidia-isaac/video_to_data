@@ -18,12 +18,6 @@ import trimesh
 import viser
 from scipy.spatial.transform import Rotation
 
-try:
-    from pxr import Usd, UsdGeom
-
-    _USD_AVAILABLE = True
-except ImportError:
-    _USD_AVAILABLE = False
 from robotic_grounding.retarget import HUMAN_MOTION_DATA_DIR, MESHES_DIR
 from robotic_grounding.retarget.data_logger import (
     ManoDex3Data,
@@ -147,53 +141,6 @@ def load_object_meshes_from_paths(
     return handles
 
 
-def load_support_surfaces_from_usd(
-    viser_server: viser.ViserServer,
-    usd_path: Path,
-) -> dict[str, Any]:
-    """Load support-surface disks from a .usda file and add them to the viser scene.
-
-    Each ``UsdGeom.Cylinder`` prim is converted to a trimesh cylinder and rendered
-    with the ``displayColor`` stored in the USD (falls back to light-blue if absent).
-
-    Args:
-        viser_server: The running viser server.
-        usd_path: Path to the ``.usda`` file produced by ``reconstruct_support_surfaces.py``.
-
-    Returns:
-        Dict mapping prim path to the viser mesh handle.
-    """
-    stage = Usd.Stage.Open(str(usd_path))
-    handles: dict[str, Any] = {}
-    for prim in stage.Traverse():
-        if not prim.IsA(UsdGeom.Cylinder):
-            continue
-        cyl = UsdGeom.Cylinder(prim)
-        radius = cyl.GetRadiusAttr().Get()
-        height = cyl.GetHeightAttr().Get()
-        xf = UsdGeom.Xformable(prim)
-        ops = xf.GetOrderedXformOps()
-        translate = ops[0].Get() if ops else (0.0, 0.0, 0.0)
-
-        display_color = cyl.GetDisplayColorAttr().Get()
-        if display_color and len(display_color) > 0:
-            c = display_color[0]
-            rgba = [int(c[0] * 255), int(c[1] * 255), int(c[2] * 255), 180]
-        else:
-            rgba = [150, 200, 255, 160]
-
-        mesh = trimesh.creation.cylinder(radius=radius, height=height, sections=64)
-        mesh.apply_translation(translate)
-        mesh.visual.face_colors = rgba
-
-        prim_path = str(prim.GetPath())
-        handles[prim_path] = viser_server.scene.add_mesh_trimesh(
-            name=prim_path,
-            mesh=mesh,
-        )
-    return handles
-
-
 def _dataset_processed_dir(name: str) -> str:
     """Resolve ``{name}/{name}_processed`` using the dataset registry."""
     cfg = get_dataset_config(name)
@@ -263,12 +210,6 @@ def parse_args() -> argparse.Namespace:
         default=False,
     )
     parser.add_argument(
-        "--support_usd",
-        type=Path,
-        default=None,
-        help="Explicit path to a support-surface .usda file (overrides auto-discovery).",
-    )
-    parser.add_argument(
         "--save_html",
         action="store_true",
         default=False,
@@ -317,17 +258,6 @@ def parse_args() -> argparse.Namespace:
         help="Viser HTTP port (default 8080). Use another to run two viewers at once.",
     )
     return parser.parse_args()
-
-
-def find_support_usd(input_dir: Path, sequence_id: str) -> Path | None:
-    """Try to find a support-surface .usda file for the given sequence.
-
-    Looks in ``<input_dir_parent>/reconstructed_stage/<sequence_id>_support.usda``.
-    """
-    candidate = input_dir.parent / "reconstructed_stage" / f"{sequence_id}_support.usda"
-    if candidate.exists():
-        return candidate
-    return None
 
 
 def _run_frame_slider(
@@ -430,7 +360,6 @@ def visualize_one_trajectory(
     robot_name: str = "sharpa_wave",
     visualize_contacts: bool = False,
     visualize_fingertip_distances: bool = False,
-    support_usd: Path | None = None,
     serializer: Any = None,
     mp4_out_path: Path | None = None,
     interactive: bool = False,
@@ -440,18 +369,6 @@ def visualize_one_trajectory(
     for _, handle in viser_object_handles.items():
         handle.remove()
     viser_object_handles.clear()
-
-    # Auto-discover or use explicit support-surface USD
-    usd_path = support_usd or find_support_usd(input_dir, sequence_id)
-    if usd_path is not None:
-        if not _USD_AVAILABLE:
-            print(
-                "WARNING: pxr (USD) is not available on this platform; skipping support surfaces."
-            )
-        else:
-            print(f"  Loading support surfaces from {usd_path}")
-            support_handles = load_support_surfaces_from_usd(viser_server, usd_path)
-            viser_object_handles.update(support_handles)
 
     contact_points_handles: list[Any] = []
 
@@ -803,10 +720,6 @@ def main(args: argparse.Namespace) -> None:
         )
         sequence_ids = sequence_ids[:1]
 
-    support_usd = args.support_usd
-    if support_usd is not None and not support_usd.exists():
-        raise FileNotFoundError(f"Support USD not found: {support_usd}")
-
     setup_kinematics = ROBOT_KINEMATICS_SETUP[args.robot]
     data_class = ROBOT_DATA_CLASSES[args.robot]
     right_kinematics = setup_kinematics(
@@ -834,7 +747,6 @@ def main(args: argparse.Namespace) -> None:
             robot_name=args.robot,
             visualize_contacts=args.visualize_contacts,
             visualize_fingertip_distances=args.visualize_fingertip_distances,
-            support_usd=support_usd,
             serializer=serializer,
             mp4_out_path=mp4_out_path,
             interactive=interactive,

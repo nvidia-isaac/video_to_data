@@ -45,7 +45,6 @@ class ViewerConfig:
     exposure: float | None = None
     spotlight_enabled: bool | None = None
     draw_shadows: bool | None = None
-    support_color: tuple[float, float, float] | None = None
     ground_color: tuple[float, float, float] | None = None
 
     def __post_init__(self) -> None:
@@ -65,7 +64,6 @@ class ViewerConfig:
             "background_color",
             "ambient_sky",
             "ambient_ground",
-            "support_color",
             "ground_color",
         )
         for name in vector_fields:
@@ -249,22 +247,16 @@ def configure_render_style(viewer, config: ViewerConfig, scene=None) -> None:
         if config.draw_shadows is not None:
             renderer.draw_shadows = config.draw_shadows
 
-    if config.support_color is None and config.ground_color is None:
+    if config.ground_color is None:
         return
     if scene is None:
-        raise ValueError("support/ground render colors require an app exposing its semantic scene")
+        raise ValueError("ground render color requires an app exposing its semantic scene")
     if scene.model.shape_color is None:
-        raise ValueError("support/ground render colors require model-owned shape colors")
+        raise ValueError("ground render color requires model-owned shape colors")
 
     import warp as wp
 
-    if config.support_color is not None and scene.support is not None:
-        shapes_per_world = scene.collision_layout.shape_count
-        for world in range(scene.world_count):
-            start = world * shapes_per_world + scene.support.shapes.start
-            stop = world * shapes_per_world + scene.support.shapes.stop
-            scene.model.shape_color[start:stop].fill_(wp.vec3(*config.support_color))
-    if config.ground_color is not None and scene.collision_policy.ground:
+    if scene.collision_policy.ground:
         ground_shape = scene.world_count * scene.collision_layout.shape_count
         scene.model.shape_color[ground_shape : ground_shape + 1].fill_(wp.vec3(*config.ground_color))
 

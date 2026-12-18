@@ -61,9 +61,6 @@ objective:
     enabled: false
     weight: 0.0
 
-collision:
-  robot_support_collision: true
-
 sim:
   fps: 20
   substeps: 10

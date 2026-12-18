@@ -3,29 +3,26 @@
 # ----------------------------------------------------------------------
 # End-to-end driver for a single SOMA reconstruction sequence.
 #
-# Manual mode (default): run all 5 stages, pause for user confirmation
+# Manual mode (default): run all 4 stages, pause for user confirmation
 # between stages so each tool's GUI / viser server can be inspected.
 # At each prompt: y=run (default), n=skip just this stage,
 #                 s=skip every remaining stage, q=quit.
 # Auto mode (--auto): non-interactively run only stage 2 (retarget +
-# save) and stage 5 (Isaac Lab replay), plus stage 3 if --with-recon
-# is passed.
+# save) and stage 4 (Isaac Lab replay).
 #
 # Stages
 # ------
 #   1. soma_loader_probe.py    --visualize           (manual only)
 #   2. soma_to_g1.py            --visualize --save   (auto: --save only)
-#   3. reconstruct_support_surfaces.py               (auto: only with --with-recon)
-#   4. view_scene.py            (Isaac Lab static)   (manual only)
-#   5. replay_motion.py         (Isaac Lab playback)
+#   3. view_scene.py            (Isaac Lab static)   (manual only)
+#   4. replay_motion.py         (Isaac Lab playback)
 #
 # Usage
 # -----
 #   scripts/retarget/process_soma_sequence.sh <sequence_id> [options]
 #
 #   Options:
-#     --auto                  Non-interactive mode (runs 2, optionally 3, 5).
-#     --with-recon            In auto mode, also run stage 3.
+#     --auto                  Non-interactive mode (runs 2, 4).
 #     --reconstructed-root P  Override raw SOMA reconstructions root
 #                             (default: reconstructed_data/).
 #     --motion-root P         Override saved motion-data root
@@ -46,11 +43,6 @@
 #   # Hands-off retarget + replay:
 #   scripts/retarget/process_soma_sequence.sh \
 #       2026-03-06_10-24-18_snack_box_pick_and_place_01 --auto
-#
-#   # Same, but also rebuild support surfaces:
-#   scripts/retarget/process_soma_sequence.sh \
-#       2026-03-06_10-24-18_snack_box_pick_and_place_01 \
-#       --auto --with-recon
 # ----------------------------------------------------------------------
 
 set -euo pipefail
@@ -61,7 +53,6 @@ REPO_ROOT="$(cd "${SCRIPT_DIR}/../.." && pwd)"
 
 # ---- defaults ---------------------------------------------------------
 AUTO=0
-WITH_RECON=0
 ROBOT_NAME="g1"
 SOMA_SUBDIR="soma"
 RECON_ROOT="${REPO_ROOT}/reconstructed_data"
@@ -88,10 +79,6 @@ while [[ $# -gt 0 ]]; do
             ;;
         --auto)
             AUTO=1
-            shift
-            ;;
-        --with-recon)
-            WITH_RECON=1
             shift
             ;;
         --reconstructed-root)
@@ -223,9 +210,6 @@ run_cmd() {
 banner "SOMA pipeline driver"
 info  "sequence_id        : ${SEQUENCE_ID}"
 info  "mode               : $([[ "${AUTO}" -eq 1 ]] && echo 'auto' || echo 'manual')"
-if [[ "${AUTO}" -eq 1 ]]; then
-    info  "stage 3 (recon)    : $([[ "${WITH_RECON}" -eq 1 ]] && echo 'enabled' || echo 'skipped')"
-fi
 info  "robot_name         : ${ROBOT_NAME}"
 info  "reconstructed root : ${RECON_ROOT}"
 info  "motion root        : ${MOTION_ROOT}"
@@ -296,10 +280,10 @@ setup_pinocchio_ld_path
 
 # ---- stage runners ----------------------------------------------------
 # Each stage is wrapped so it can be skipped (manual mode) or auto-skipped
-# (auto mode for stages 1, 4, and conditionally 3).
+# (auto mode for stages 1 and 3).
 
 stage1_probe() {
-    banner "Stage 1 / 5 — Probe SOMA loader (visualize raw body+object)"
+    banner "Stage 1 / 4 — Probe SOMA loader (visualize raw body+object)"
     info "Tip: open http://localhost:8080 once viser is up; Ctrl-C to continue."
     run_cmd python scripts/retarget/soma_loader_probe.py \
         "${RECON_DIR}" \
@@ -326,7 +310,7 @@ stage2_retarget() {
         "--soma-subdir" "${SOMA_SUBDIR}"
     )
 
-    banner "Stage 2 / 5 — Retarget SOMA -> ${ROBOT_NAME} (save parquet)"
+    banner "Stage 2 / 4 — Retarget SOMA -> ${ROBOT_NAME} (save parquet)"
     if [[ "${AUTO}" -eq 0 ]]; then
         info "Tip: open http://localhost:8080 once viser is up; Ctrl-C to continue."
     fi
@@ -352,38 +336,27 @@ stage2_retarget() {
     ok "Stage 2 done. Parquet at: ${MOTION_PARTITION}"
 }
 
-stage3_recon() {
-    banner "Stage 3 / 5 — Reconstruct support surfaces"
-    run_cmd python scripts/reconstruct_support_surfaces.py \
-        --input_dir "${SOMA_PARQUET_ROOT}" \
-        --sequence_id "${SEQUENCE_ID}"
+stage3_view() {
+    banner "Stage 3 / 4 — Static Isaac Lab scene viewer"
+    info "Tip: this opens the Isaac Lab GUI. Close the window to continue."
+    run_cmd python scripts/view_scene.py \
+        --motion_file "${MOTION_PARTITION}"
     ok "Stage 3 done."
 }
 
-stage4_view() {
-    banner "Stage 4 / 5 — Static Isaac Lab scene viewer"
-    info "Tip: this opens the Isaac Lab GUI. Close the window to continue."
-    run_cmd python scripts/view_scene.py \
+stage4_replay() {
+    banner "Stage 4 / 4 — Isaac Lab motion replay"
+    info "Tip: this opens the Isaac Lab GUI. Close the window to finish."
+    run_cmd python scripts/replay_motion.py \
         --motion_file "${MOTION_PARTITION}"
     ok "Stage 4 done."
 }
 
-stage5_replay() {
-    banner "Stage 5 / 5 — Isaac Lab motion replay"
-    info "Tip: this opens the Isaac Lab GUI. Close the window to finish."
-    run_cmd python scripts/replay_motion.py \
-        --motion_file "${MOTION_PARTITION}"
-    ok "Stage 5 done."
-}
-
 # ---- mode dispatch ----------------------------------------------------
 if [[ "${AUTO}" -eq 1 ]]; then
-    # Auto mode: 2 -> (3 if --with-recon) -> 5. No prompts, no GUI on stage 2.
+    # Auto mode: 2 -> 4. No prompts, no GUI on stage 2.
     stage2_retarget
-    if [[ "${WITH_RECON}" -eq 1 ]]; then
-        stage3_recon
-    fi
-    stage5_replay
+    stage4_replay
     banner "Auto pipeline complete."
     exit 0
 fi
@@ -418,8 +391,7 @@ manual_stage() {
 manual_stage 1 "Run stage 1 (probe + visualize raw SOMA)?" stage1_probe
 manual_stage 2 "Run stage 2 (retarget + visualize + save parquet)?" stage2_retarget \
     'if [[ ! -d "${MOTION_PARTITION}" ]]; then warn "No parquet at ${MOTION_PARTITION}; later stages will fail."; fi'
-manual_stage 3 "Run stage 3 (reconstruct support surfaces)?" stage3_recon
-manual_stage 4 "Run stage 4 (static Isaac Lab scene view)?" stage4_view
-manual_stage 5 "Run stage 5 (Isaac Lab motion replay)?" stage5_replay
+manual_stage 3 "Run stage 3 (static Isaac Lab scene view)?" stage3_view
+manual_stage 4 "Run stage 4 (Isaac Lab motion replay)?" stage4_replay
 
 banner "Manual pipeline complete."

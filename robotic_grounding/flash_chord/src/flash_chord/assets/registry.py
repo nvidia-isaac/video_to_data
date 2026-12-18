@@ -1,7 +1,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 
-"""Asset path resolution for objects + support surfaces.
+"""Asset path resolution for scene objects.
 
 Parquet-stored mesh/URDF paths are absolute paths from the data-generation environment. At load time
 they are re-rooted onto the repo's vendored assets by anchoring on a known asset-root boundary, so
@@ -103,61 +103,6 @@ def _v2d_articulated_urdf(
     elif Path(mesh_paths[0]).is_absolute():
         candidates.append(Path("/") / relative)
     return next((candidate for candidate in candidates if candidate.is_file()), None)
-
-
-def support_usda_path(dataset: str, sequence_id: str) -> Path:
-    """Support-surface USDA for a sequence:
-    ``<assets>/human_motion_data/<dataset>/reconstructed_stage/<sequence_id>_support.usda``."""
-    return HUMAN_MOTION_DATA_DIR / dataset / "reconstructed_stage" / f"{sequence_id}_support.usda"
-
-
-def support_usda_for_parquet(parquet_path: str, *, robot_name: str | None = None) -> Path | None:
-    """Resolve the support USDA from a parquet path
-    (``.../human_motion_data/<dataset>/<stage>/sequence_id=<seq>/robot_name=...``), or None."""
-    path = Path(parquet_path).expanduser().resolve()
-    parents = (path, *path.parents)
-    sequence_dir = next((parent for parent in parents if parent.name.startswith("sequence_id=")), None)
-    path_robot_name = next(
-        (parent.name.split("=", 1)[1] for parent in parents if parent.name.startswith("robot_name=")),
-        None,
-    )
-    if sequence_dir is not None:
-        sequence_id = sequence_dir.name.split("=", 1)[1]
-        stage_dir = sequence_dir.parent.parent / "reconstructed_stage"
-        resolved_robot_name = robot_name or path_robot_name
-        candidates = []
-        if resolved_robot_name:
-            candidates.append(stage_dir / f"{sequence_id}_{resolved_robot_name}_support.usda")
-        candidates.append(stage_dir / f"{sequence_id}_support.usda")
-        match = next((candidate for candidate in candidates if candidate.is_file()), None)
-        if match is not None:
-            return match
-
-    parts = path.parts
-    if "human_motion_data" not in parts:
-        return None
-    dataset = parts[parts.index("human_motion_data") + 1]
-    seq = next((p[len("sequence_id=") :] for p in parts if p.startswith("sequence_id=")), None)
-    if seq is None:
-        return None
-    path = support_usda_path(dataset, seq)
-    return path if path.exists() else None
-
-
-def support_usda_for_reference(reference: Reference) -> Path | None:
-    """Resolve colocated support, with source-dataset metadata as a fallback."""
-    metadata = reference.metadata
-    path = support_usda_for_parquet(metadata.source_path, robot_name=metadata.robot_name)
-    if path is not None:
-        return path
-    if metadata.source_dataset is not None and metadata.sequence_id is not None:
-        stage_dir = HUMAN_MOTION_DATA_DIR / metadata.source_dataset / "reconstructed_stage"
-        candidates = []
-        if metadata.robot_name:
-            candidates.append(stage_dir / f"{metadata.sequence_id}_{metadata.robot_name}_support.usda")
-        candidates.append(stage_dir / f"{metadata.sequence_id}_support.usda")
-        return next((candidate for candidate in candidates if candidate.is_file()), None)
-    return None
 
 
 def resolve_object_asset_specs(

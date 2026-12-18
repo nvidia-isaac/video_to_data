@@ -53,20 +53,13 @@ RUN ${ISAACLAB_PATH}/isaaclab.sh -p -m pip install --no-cache-dir \
 RUN ${ISAACLAB_PATH}/isaaclab.sh -p -m pip install --no-cache-dir \
     py-soma-x==0.2.1
 
-# Install Retargeting dependencies.
-# Pin the FULL pinocchio native closure to the last known-good versions.
-# pinocchio (`pin`) bundles its native libs via cmeel; leaving them unpinned
-# lets a rebuild drift cmeel soversions pinocchio wasn't built against, failing
-# at runtime with e.g. "ImportError: liburdfdom_sensor.so.4.0 / libtinyxml2.so.10:
-# cannot open shared object file". Pin pin's actual closure (pin -> coal, eigenpy,
-# cmeel-*; cmeel-urdfdom -> cmeel-console-bridge, cmeel-tinyxml2). NOTE: include
-# `coal` (not `hpp-fcl`) — pinocchio 3.7 depends on coal, and adding hpp-fcl 2.4.4
-# makes the resolve impossible (it wants cmeel-boost~=1.83 vs eigenpy's ~=1.87).
+# Optional Pinocchio visualization dependencies (vis_retargeted.py / _offline_video.py).
+# Retargeting itself now runs via Beat-in-our-hearts/EMR in /opt/emr-venv below
+# (Pinocchio and pink are no longer required for retargeting).
 RUN ${ISAACLAB_PATH}/isaaclab.sh -p -m pip install --no-cache-dir \
     mujoco \
     judo-rai>=0.0.5 \
     pin==3.7.0 \
-    pin-pink==4.2.0 \
     coal==3.0.1 \
     eigenpy==3.10.3 \
     cmeel==0.57.3 \
@@ -82,10 +75,28 @@ RUN ${ISAACLAB_PATH}/isaaclab.sh -p -m pip install --no-cache-dir \
     usd-core \
     deprecation
 
-# Install QPSolvers
-RUN ${ISAACLAB_PATH}/isaaclab.sh -p -m pip install --no-cache-dir --upgrade \
-    osqp \
-    qpsolvers[clarabel,daqp,proxqp,scs,osqp]==4.9.0
+# Install EMR retargeting backend in an isolated Python 3.11 venv (/opt/emr-venv)
+# because EMR requires jax>=0.9.1 (numpy>=2) whereas Isaac Lab pins numpy<2.0.0.
+RUN curl -LsSf https://astral.sh/uv/install.sh | sh && \
+    /root/.local/bin/uv venv --python 3.11 --seed /opt/emr-venv && \
+    /root/.local/bin/uv pip install --python /opt/emr-venv/bin/python \
+        "numpy>=2.0,<3" \
+        "scipy>=1.11,<2" \
+        "torch>=2.7,<2.12" \
+        "trimesh>=4.0,<6" \
+        "smplx>=0.1.28,<0.2" \
+        "pyyaml>=6.0,<7" \
+        "pillow>=10,<14" \
+        "jax>=0.9.1,<0.13" \
+        "elastiqp[jax]>=0.2,<0.3" \
+        "frax @ git+https://github.com/StanfordASL/frax@f5e87ab59a0b82ba43095e882c1b88c9b0dacf07" \
+        "emr @ git+https://github.com/Beat-in-our-hearts/EMR.git" \
+        coacd \
+        pyarrow \
+        py-soma-x==0.2.1 \
+        viser==1.0.15 \
+        tqdm \
+        pytest
 
 # Install Robotic Grounding dependencies
 RUN ${ISAACLAB_PATH}/isaaclab.sh -p -m pip install --no-cache-dir \
@@ -118,14 +129,18 @@ COPY scripts/ ./scripts/
 # committed under source/ and thus already present from ``COPY source/``. Its
 # object is articulated, so there is no rigid-URDF generation step to run.
 
-# Install the project in editable mode
+# Install the project in editable mode (both Isaac Lab env and EMR retarget env)
 RUN ${ISAACLAB_PATH}/isaaclab.sh -p -m pip install --no-cache-dir --no-build-isolation \
+    -e ./source/robotic_grounding && \
+    /root/.local/bin/uv pip install --python /opt/emr-venv/bin/python --no-deps \
     -e ./source/robotic_grounding
 
-# Create wrapper script for python (for convenience in container shell)
+# Create wrapper scripts for python (Isaac Lab) and emr-python (EMR retargeting)
 RUN echo '#!/bin/bash' > /usr/local/bin/python && \
     echo "exec ${ISAACLAB_PATH}/isaaclab.sh -p \"\$@\"" >> /usr/local/bin/python && \
     chmod +x /usr/local/bin/python && \
+    printf '#!/bin/bash\nexport JAX_PLATFORMS=cpu\nexport JAX_ENABLE_X64=1\nexport OPENBLAS_NUM_THREADS=1\nexport XLA_FLAGS="--xla_cpu_multi_thread_eigen=false"\nexec /opt/emr-venv/bin/python "$@"\n' > /usr/local/bin/emr-python && \
+    chmod +x /usr/local/bin/emr-python && \
     echo "alias python='${ISAACLAB_PATH}/isaaclab.sh -p'" >> /etc/skel/.bashrc && \
     echo "alias python='${ISAACLAB_PATH}/isaaclab.sh -p'" >> /root/.bashrc
 

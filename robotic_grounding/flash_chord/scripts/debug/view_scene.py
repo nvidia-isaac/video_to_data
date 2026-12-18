@@ -27,7 +27,6 @@ class ViewScene(ViewerApp):
             embodiment=embodiment,
             collision=CollisionPolicy(),
             world_count=1,
-            include_support=not args.no_support,
             decompose_objects=True,
         )
         reference = setup.reference
@@ -41,7 +40,6 @@ class ViewScene(ViewerApp):
     def add_arguments(parser):
         parser.add_argument("--embodiment", default="sharpa_hands")
         parser.add_argument("--parquet", required=True, help="reference parquet dir/file")
-        parser.add_argument("--no-support", action="store_true", help="skip the support surface")
         parser.add_argument("--frame", type=int, default=0, help="reference frame to pose the scene to")
 
 

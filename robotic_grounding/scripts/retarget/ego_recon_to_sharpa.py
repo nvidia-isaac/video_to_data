@@ -1,10 +1,10 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
-"""Retarget ego reconstruction loaded data (ManoSharpaData) to Sharpa Wave.
+"""Retarget ego reconstruction loaded data (ManoSharpaData) to Sharpa Wave via EMR.
 
 Reads the loaded Parquet (ManoSharpaData with MANO + object only;
 produced upstream by reconstruction's v2d_task_library_loader ego_recon loader),
-runs IK per frame to fill robot_* fields, and saves to processed.
+runs EMR sequence retargeting to fill robot_* fields, and saves to processed.
 
 Object meshes are loaded generically from the Parquet's ``object_mesh_paths``
 (a single metric mesh per body), so no dataset-specific mesh handling is needed.
@@ -21,7 +21,6 @@ from pathlib import Path
 from typing import Any
 
 import numpy as np
-import torch
 import trimesh
 import viser
 from robotic_grounding.retarget import HUMAN_MOTION_DATA_DIR
@@ -35,9 +34,8 @@ from robotic_grounding.retarget.dataset_registry import get_dataset_config
 from robotic_grounding.retarget.object_collision import make_object_projector
 from robotic_grounding.retarget.retarget_utils import (
     DEFAULT_PARTITION_COLS,
-    run_frame_ik,
+    populate_sharpa_dict_with_emr,
     setup_sharpa_kinematics,
-    wrist_pose_from_mano_joint0,
 )
 from robotic_grounding.retarget.warmup import prepend_mano_sharpa_warmup
 from tqdm import tqdm
@@ -88,10 +86,18 @@ def parse_args() -> argparse.Namespace:
     )
     parser.add_argument("--input_dir", type=Path, default=DEFAULT_INPUT_DIR)
     parser.add_argument("--output_dir", type=Path, default=DEFAULT_OUTPUT_DIR)
-    parser.add_argument("--device", type=str, default="cuda:0")
+    parser.add_argument("--device", type=str, default="cpu")
     parser.add_argument("--visualize", action="store_true", default=False)
     parser.add_argument("--save", action="store_true", default=False)
     parser.add_argument("--mano_to_robot_scale", type=float, default=1.2)
+    parser.add_argument(
+        "--emr_mode",
+        type=str,
+        default="auto",
+        choices=["auto", "interaction_mesh", "interaction_mesh_fast", "keypoints"],
+        help="EMR retargeting mode ('auto' uses InteractionMeshRetargeter when object "
+        "meshes are present, else DexterousTeleopRetargeter).",
+    )
     parser.add_argument(
         "--hand_object_offset",
         type=float,
@@ -312,27 +318,25 @@ def _adaptive_outward_offsets(
 
 
 def main(args: argparse.Namespace) -> None:
-    """Read loaded ego_recon Parquet, run IK per frame, save retargeted Parquet."""
-    device = torch.device(args.device)
+    """Read loaded ego_recon Parquet, run EMR retargeting, save retargeted Parquet."""
+    _ = args.device, args.mano_to_robot_scale
 
     if args.visualize:
         viser_server = viser.ViserServer()
+        right_sharpa_kinematics = setup_sharpa_kinematics(side="right")
+        left_sharpa_kinematics = setup_sharpa_kinematics(side="left")
+    else:
+        right_sharpa_kinematics = None
+        left_sharpa_kinematics = None
 
     if args.save:
         args.output_dir.mkdir(parents=True, exist_ok=True)
-
-    right_sharpa_kinematics = setup_sharpa_kinematics(
-        side="right", frame_tasks_converged_threshold=1e-6
-    )
-    left_sharpa_kinematics = setup_sharpa_kinematics(
-        side="left", frame_tasks_converged_threshold=1e-6
-    )
 
     sequence_ids = list_sequence_ids(str(args.input_dir))
     sequence_ids = filter_sequence_ids(sequence_ids, args)
     print(f"Found {len(sequence_ids)} sequences in {args.input_dir}")
 
-    link_to_site_xyzw = EGO_WILOR_LINK_TO_SITE_QUAT_XYZW
+    vertex_scale = get_dataset_config("ego_recon").mesh_vertex_scale
 
     viser_object_handles: dict[str, Any] = {}
     for sequence_id in tqdm(sequence_ids):
@@ -347,7 +351,7 @@ def main(args: argparse.Namespace) -> None:
         )
         num_frames = len(data.mano_right_trans)
 
-        # Temporal smoothing FIRST: offsets, projection depths and IK must all see
+        # Temporal smoothing FIRST: offsets, projection depths and EMR must all see
         # the same (smoothed) reference, and the smoothed mano persists to output.
         if args.smooth_reference:
             _smooth_mano_reference(
@@ -359,14 +363,13 @@ def main(args: argparse.Namespace) -> None:
         # The projector is also needed by --adaptive_offset and --warmup_frames.
         projector = None
         if args.surface_project or args.adaptive_offset or args.warmup_frames > 0:
-            vertex_scale = get_dataset_config("ego_recon").mesh_vertex_scale
             projector = make_object_projector(
                 list(data.object_mesh_paths),
                 vertex_scale=vertex_scale,
                 method=args.surface_method,
             )
 
-        # Optional collision-free pre-grasp warm-up prepend before offsets/IK so
+        # Optional collision-free pre-grasp warm-up prepend before offsets/EMR so
         # initial penetration or snap-on contact does not eject the object in sim.
         if args.warmup_frames > 0:
             prepend_mano_sharpa_warmup(
@@ -379,31 +382,21 @@ def main(args: argparse.Namespace) -> None:
             )
             num_frames = len(data.mano_right_trans)
 
-        # Constant per-hand outward (sideways) offset to pull the hands off the
-        # object collider — the source MANO grasps penetrate the box, so without
-        # this the contact solver ejects the hands in sim.
-        right_offset_t = torch.tensor(
-            _outward_offset(
-                data.mano_right_joints,
-                data.object_root_position,
-                args.hand_object_offset,
-            ),
-            dtype=torch.float32,
-            device=device,
-        )
-        left_offset_t = torch.tensor(
-            _outward_offset(
-                data.mano_left_joints,
-                data.object_root_position,
-                args.hand_object_offset,
-            ),
-            dtype=torch.float32,
-            device=device,
-        )
+        # Constant per-hand outward (sideways) offset.
+        right_offset_np = _outward_offset(
+            data.mano_right_joints,
+            data.object_root_position,
+            args.hand_object_offset,
+        ).astype(np.float64)
+        left_offset_np = _outward_offset(
+            data.mano_left_joints,
+            data.object_root_position,
+            args.hand_object_offset,
+        ).astype(np.float64)
 
         # Penetration-aware per-frame offsets (see _adaptive_outward_offsets).
-        right_offsets_seq = None
-        left_offsets_seq = None
+        right_offsets_seq: np.ndarray | None = None
+        left_offsets_seq: np.ndarray | None = None
         if args.adaptive_offset:
             if args.hand_object_offset:
                 raise SystemExit(
@@ -434,12 +427,8 @@ def main(args: argparse.Namespace) -> None:
                     f"mean={mags.mean():.4f} max={mags.max():.4f} m "
                     f"({(mags > 1e-6).mean():.0%} frames nonzero)"
                 )
-            right_offsets_seq = torch.tensor(
-                offsets["right"], dtype=torch.float32, device=device
-            )
-            left_offsets_seq = torch.tensor(
-                offsets["left"], dtype=torch.float32, device=device
-            )
+            right_offsets_seq = offsets["right"].astype(np.float64)
+            left_offsets_seq = offsets["left"].astype(np.float64)
 
         if args.visualize:
             object_mesh_paths = getattr(data, "object_mesh_paths", None) or []
@@ -449,192 +438,59 @@ def main(args: argparse.Namespace) -> None:
                 data.object_body_names,
             )
 
-        # Collect IK results per frame
-        robot_right_wrist_position = []
-        robot_right_wrist_wxyz = []
-        robot_right_finger_joints = []
-        robot_right_frames = []
-        robot_right_frame_task_errors = []
-        robot_right_num_optimization_iterations = []
-        robot_left_wrist_position = []
-        robot_left_wrist_wxyz = []
-        robot_left_finger_joints = []
-        robot_left_frames = []
-        robot_left_frame_task_errors = []
-        robot_left_num_optimization_iterations = []
+        right_joints_seq = np.asarray(data.mano_right_joints, dtype=np.float64).copy()
+        left_joints_seq = np.asarray(data.mano_left_joints, dtype=np.float64).copy()
+        if right_offsets_seq is not None and left_offsets_seq is not None:
+            right_joints_seq += right_offsets_seq[:, None, :]
+            left_joints_seq += left_offsets_seq[:, None, :]
+        else:
+            right_joints_seq += right_offset_np[None, None, :]
+            left_joints_seq += left_offset_np[None, None, :]
 
-        right_qpos = None
-        left_qpos = None
-
-        # Per-frame robot configs captured for the interactive viser scrubber
-        # (only populated when --visualize; see the frame-slider block below).
-        right_qpos_frames: list[np.ndarray] = []
-        left_qpos_frames: list[np.ndarray] = []
-
-        for t in range(num_frames):
-            # Per-frame offset: adaptive sequence when enabled, else the constant.
-            right_off = (
-                right_offsets_seq[t]
-                if right_offsets_seq is not None
-                else right_offset_t
-            )
-            left_off = (
-                left_offsets_seq[t] if left_offsets_seq is not None else left_offset_t
-            )
-            if args.surface_project:
-                if projector is None:
-                    raise RuntimeError(
-                        "--surface_project needs an object projector, which requires "
-                        "object meshes in the loaded parquet."
-                    )
-                # Per-frame surface projection (multi-body safe). Optionally apply the
-                # outward offset first, then guarantee non-penetration.
+        if args.surface_project:
+            if projector is None:
+                raise RuntimeError(
+                    "--surface_project needs an object projector, which requires "
+                    "object meshes in the loaded parquet."
+                )
+            for t in range(num_frames):
                 obj_pos = np.asarray(data.object_body_position[t], dtype=np.float64)
                 obj_wxyz = np.asarray(data.object_body_wxyz[t], dtype=np.float64)
-                rj_np = np.asarray(data.mano_right_joints[t], dtype=np.float64)
-                lj_np = np.asarray(data.mano_left_joints[t], dtype=np.float64)
-                rj_np = rj_np + right_off.cpu().numpy()
-                lj_np = lj_np + left_off.cpu().numpy()
-                rj_np = projector.project_out(
-                    rj_np,
+                right_joints_seq[t] = projector.project_out(
+                    right_joints_seq[t],
                     obj_pos,
                     obj_wxyz,
                     args.surface_margin,
                     args.surface_granularity,
                 )
-                lj_np = projector.project_out(
-                    lj_np,
+                left_joints_seq[t] = projector.project_out(
+                    left_joints_seq[t],
                     obj_pos,
                     obj_wxyz,
                     args.surface_margin,
                     args.surface_granularity,
                 )
-                right_joints = torch.tensor(rj_np, dtype=torch.float32, device=device)
-                left_joints = torch.tensor(lj_np, dtype=torch.float32, device=device)
-            else:
-                right_joints = (
-                    torch.tensor(
-                        data.mano_right_joints[t], dtype=torch.float32, device=device
-                    )
-                    + right_off
-                )
-                left_joints = (
-                    torch.tensor(
-                        data.mano_left_joints[t], dtype=torch.float32, device=device
-                    )
-                    + left_off
-                )
-            right_joints_wxyz = torch.tensor(
-                data.mano_right_joints_wxyz[t], dtype=torch.float32, device=device
-            )
-            left_joints_wxyz = torch.tensor(
-                data.mano_left_joints_wxyz[t], dtype=torch.float32, device=device
-            )
 
-            if right_qpos is None:
-                right_pos, right_quat_xyzw = wrist_pose_from_mano_joint0(
-                    right_joints[0].cpu().numpy(),
-                    right_joints_wxyz[0].cpu().numpy(),
-                    link_to_site_quat_xyzw=link_to_site_xyzw,
-                )
-            else:
-                right_pos = right_quat_xyzw = None
-            if left_qpos is None:
-                left_pos, left_quat_xyzw = wrist_pose_from_mano_joint0(
-                    left_joints[0].cpu().numpy(),
-                    left_joints_wxyz[0].cpu().numpy(),
-                    link_to_site_quat_xyzw=link_to_site_xyzw,
-                )
-            else:
-                left_pos = left_quat_xyzw = None
+        d, emr_out = populate_sharpa_dict_with_emr(
+            data,
+            right_mano_joints=right_joints_seq,
+            left_mano_joints=left_joints_seq,
+            vertex_scale=vertex_scale,
+            emr_mode=args.emr_mode,
+        )
+        print(
+            f"[ego_recon_to_sharpa] {sequence_id}: EMR ({emr_out['emr_method_used']}) "
+            f"retargeted {num_frames} frames."
+        )
 
-            right_qpos, left_qpos, right_results, left_results = run_frame_ik(
-                right_sharpa_kinematics,
-                left_sharpa_kinematics,
-                right_joints,
-                right_joints_wxyz,
-                left_joints,
-                left_joints_wxyz,
-                args.mano_to_robot_scale,
-                right_qpos_prev=right_qpos,
-                left_qpos_prev=left_qpos,
-                right_wrist_position=right_pos,
-                right_wrist_quat_xyzw=right_quat_xyzw,
-                left_wrist_position=left_pos,
-                left_wrist_quat_xyzw=left_quat_xyzw,
-            )
-
-            if args.visualize:
-                right_sharpa_kinematics.visualize(viser_server, right_qpos)
-                left_sharpa_kinematics.visualize(viser_server, left_qpos)
-                for obj_idx, obj_name in enumerate(data.object_body_names):
-                    if obj_name in viser_object_handles:
-                        viser_object_handles[obj_name].position = np.asarray(
-                            data.object_body_position[t][obj_idx]
-                        )
-                        viser_object_handles[obj_name].wxyz = np.asarray(
-                            data.object_body_wxyz[t][obj_idx]
-                        )
-                # Snapshot the solved configs so the post-solve slider can
-                # re-pose the robot at any frame without recomputing IK.
-                right_qpos_frames.append(np.asarray(right_qpos).copy())
-                left_qpos_frames.append(np.asarray(left_qpos).copy())
-
-            robot_right_wrist_position.append(right_results["q"][:3].tolist())
-            robot_right_wrist_wxyz.append(
-                right_results["q"][3:7][[3, 0, 1, 2]].tolist()
-            )
-            robot_right_finger_joints.append(right_results["q"][7:].tolist())
-            robot_right_frames.append(right_results["frame_pose"].tolist())
-            robot_right_frame_task_errors.append(right_results["frame_task_errors"])
-            robot_right_num_optimization_iterations.append(
-                right_results["num_optimization_iterations"]
-            )
-            robot_left_wrist_position.append(left_results["q"][:3].tolist())
-            robot_left_wrist_wxyz.append(left_results["q"][3:7][[3, 0, 1, 2]].tolist())
-            robot_left_finger_joints.append(left_results["q"][7:].tolist())
-            robot_left_frames.append(left_results["frame_pose"].tolist())
-            robot_left_frame_task_errors.append(left_results["frame_task_errors"])
-            robot_left_num_optimization_iterations.append(
-                left_results["num_optimization_iterations"]
-            )
+        right_qpos_frames = [
+            emr_out["right_qpos"][t].copy() for t in range(num_frames)
+        ]
+        left_qpos_frames = [
+            emr_out["left_qpos"][t].copy() for t in range(num_frames)
+        ]
 
         if args.save:
-            d = data.to_dict()
-            d["right_robot_finger_joint_names"] = list(
-                right_sharpa_kinematics.robot_finger_joint_names.values()
-            )
-            d["right_robot_frame_names"] = list(
-                right_sharpa_kinematics.robot_frame_names.values()
-            )
-            d["right_robot_frame_task_names"] = list(
-                right_sharpa_kinematics.frame_tasks.keys()
-            )
-            d["left_robot_finger_joint_names"] = list(
-                left_sharpa_kinematics.robot_finger_joint_names.values()
-            )
-            d["left_robot_frame_names"] = list(
-                left_sharpa_kinematics.robot_frame_names.values()
-            )
-            d["left_robot_frame_task_names"] = list(
-                left_sharpa_kinematics.frame_tasks.keys()
-            )
-            d["robot_right_wrist_position"] = robot_right_wrist_position
-            d["robot_right_wrist_wxyz"] = robot_right_wrist_wxyz
-            d["robot_right_finger_joints"] = robot_right_finger_joints
-            d["robot_right_frames"] = robot_right_frames
-            d["robot_right_frame_task_errors"] = robot_right_frame_task_errors
-            d["robot_right_num_optimization_iterations"] = (
-                robot_right_num_optimization_iterations
-            )
-            d["robot_left_wrist_position"] = robot_left_wrist_position
-            d["robot_left_wrist_wxyz"] = robot_left_wrist_wxyz
-            d["robot_left_finger_joints"] = robot_left_finger_joints
-            d["robot_left_frames"] = robot_left_frames
-            d["robot_left_frame_task_errors"] = robot_left_frame_task_errors
-            d["robot_left_num_optimization_iterations"] = (
-                robot_left_num_optimization_iterations
-            )
             retargeted = ManoSharpaData(**d)
             retargeted.save_to_parquet(
                 root_path=str(args.output_dir),

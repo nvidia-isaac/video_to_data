@@ -3,7 +3,7 @@
 """Batch taco data-gen test: run every taco checkpoint's policy, export LeRobot, report completion.
 
 Runs INSIDE the container (has boto3/pyarrow/h5py). For each taco checkpoint sequence:
-  1. ensure CSS data is local (processed parquet + reconstructed_stage support usda),
+  1. ensure CSS data is local (processed parquet),
   2. run scripts/rsl_rl/record_dataset.py (NUM_ENVS envs, NUM_EPISODES eps) -> LeRobot dir,
   3. read the per-episode `full_completion` / `completion_ratio` from the LeRobot episodes
      parquet, and accumulate.
@@ -71,7 +71,6 @@ DOMAIN_RANDOMIZATION = bool(int(os.environ.get("DOMAIN_RANDOMIZATION", "0")))
 
 BUCKET = "datasets"
 PROC_PREFIX = "v2d/human_motion_data/taco/taco_processed"
-STAGE_PREFIX = "v2d/human_motion_data/taco/reconstructed_stage"
 
 
 def log(msg: str) -> None:
@@ -97,7 +96,7 @@ def _s3():
 
 
 def ensure_data(seq: str) -> tuple[bool, str]:
-    """Make the processed parquet + support usda for `seq` present locally (pull if missing)."""
+    """Make the processed parquet for `seq` present locally (pull if missing)."""
     pdir = f"{ASSETS}/taco_processed/sequence_id={seq}/robot_name=sharpa_wave"
     if not glob.glob(f"{pdir}/*.parquet"):
         os.makedirs(pdir, exist_ok=True)
@@ -113,18 +112,6 @@ def ensure_data(seq: str) -> tuple[bool, str]:
         obj = _s3().get_object(Bucket=BUCKET, Key=keys[0])
         with open(f"{pdir}/{os.path.basename(keys[0])}", "wb") as fh:
             fh.write(obj["Body"].read())
-    sdir = f"{ASSETS}/reconstructed_stage"
-    os.makedirs(sdir, exist_ok=True)
-    spath = f"{sdir}/{seq}_support.usda"
-    if not os.path.exists(spath):
-        try:
-            obj = _s3().get_object(
-                Bucket=BUCKET, Key=f"{STAGE_PREFIX}/{seq}_support.usda"
-            )
-            with open(spath, "wb") as fh:
-                fh.write(obj["Body"].read())
-        except Exception as e:  # noqa: BLE001
-            return False, f"no support usda ({type(e).__name__})"
     return True, "ok"
 
 

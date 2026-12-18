@@ -62,7 +62,6 @@ def _build_env(*extra_overrides):
         embodiment=embodiment,
         collision=collision,
         world_count=config.scene.world_count,
-        include_support=config.scene.support,
         decompose_objects=config.scene.decompose_objects,
     )
     env = RLEnv(setup.scene, setup.reference, config=environment_config)

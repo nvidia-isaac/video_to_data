@@ -3,7 +3,7 @@
 """Tests for asset path resolution."""
 
 from flash_chord.assets import ASSETS_DIR
-from flash_chord.assets.registry import resolve_asset_path, resolve_object_asset_specs, support_usda_for_parquet
+from flash_chord.assets.registry import resolve_asset_path, resolve_object_asset_specs
 
 
 def test_resolve_reroots_on_assets_boundary():
@@ -46,20 +46,6 @@ def test_resolve_prefers_materialized_reference_asset_tree(tmp_path):
     )
 
     assert resolved == str(actual)
-
-
-def test_support_resolution_prefers_materialized_robot_specific_surface(tmp_path):
-    dataset = tmp_path / "assets/human_motion_data/ego_recon"
-    reference = dataset / "processed/sequence_id=clip/robot_name=vega_sharpa/data.parquet"
-    stage = dataset / "reconstructed_stage"
-    stage.mkdir(parents=True)
-    generic = stage / "clip_support.usda"
-    specific = stage / "clip_vega_sharpa_support.usda"
-    generic.write_text("#usda 1.0")
-    specific.write_text("#usda 1.0")
-
-    assert support_usda_for_parquet(str(reference)) == specific
-    assert support_usda_for_parquet(str(reference), robot_name="sharpa_wave") == generic
 
 
 def test_resolve_v2d_articulated_object_layout_beside_reference(tmp_path):

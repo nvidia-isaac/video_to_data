@@ -60,7 +60,6 @@ def _build_vega_rl_env(*extra_overrides, config_name="train"):
         embodiment=embodiment,
         collision=collision,
         world_count=config.scene.world_count,
-        include_support=config.scene.support,
         decompose_objects=config.scene.decompose_objects,
     )
     return setup, RLEnv(setup.scene, setup.reference, config=environment_config)
@@ -127,14 +126,12 @@ def test_vega_rl_eager_capture_and_zero_copy_jax_parity():
     with wp.ScopedDevice("cuda:0"):
         setup, eager_env = _build_vega_rl_env(
             "collision=kinematic",
-            "scene.support=false",
             "observation.object_body_velocity.enabled=true",
             "env.critic_context.object_body_velocity=false",
             config_name="train_flash_sac",
         )
         reference = setup.reference
         assert reference.fps == 20.0
-        assert setup.support_usda is None
         assert eager_env.observation_dim == 778
         velocity_block = eager_env.observation_strategy.block_names.index("object_body_velocity_w_mps_radps")
         assert eager_env.observation_strategy.block_ranges[velocity_block] == (170, 182)

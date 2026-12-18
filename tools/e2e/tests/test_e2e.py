@@ -926,42 +926,27 @@ class StageTests(Fixture):
         self.assertIn("PYTHONUNBUFFERED=1", vega_command)
         self.assertIn("PYTHONFAULTHANDLER=1", vega_command)
 
-    def test_vega_retarget_publishes_canonical_partition_and_support_surface(
+    def test_vega_retarget_publishes_canonical_partition(
         self,
     ) -> None:
         config = self.make_ready_config()
         stage = retarget_stages(config, "vega")[1]
-        self.assertEqual(len(stage.commands), 2)
+        self.assertEqual(len(stage.commands), 1)
         self.assertIn(
             config.processed_path()
             / "sequence_id=tissue_box_simple/robot_name=vega_sharpa",
             stage.outputs,
         )
-        support = stage.commands[1].argv
-        self.assertEqual(support[support.index("--robot_name") + 1], "vega_sharpa")
-        self.assertEqual(
-            Path(support[support.index("--input_dir") + 1]),
-            config.processed_path(container=True),
-        )
-        self.assertEqual(
-            Path(support[support.index("--output") + 1]),
-            config.container_path("human_motion_data")
-            / "ego_recon/reconstructed_stage/tissue_box_simple_vega_sharpa_support.usda",
-        )
 
     def test_floating_retarget_publishes_verification_video(self) -> None:
         config = self.make_ready_config()
         stage = retarget_stages(config, "floating")[1]
-        self.assertEqual(len(stage.commands), 4)
+        self.assertEqual(len(stage.commands), 3)
 
-        support_path = (
-            config.container_path("human_motion_data")
-            / "ego_recon/reconstructed_stage/tissue_box_simple_sharpa_wave_support.usda"
-        )
-        video = stage.commands[3].argv
+        video = stage.commands[2].argv
         self.assertIn("scripts/retarget/vis_retargeted.py", video)
         self.assertEqual(video[video.index("--robot") + 1], "sharpa_wave")
-        self.assertEqual(Path(video[video.index("--support_usd") + 1]), support_path)
+        self.assertNotIn("--support_usd", video)
         self.assertIn("--save_mp4", video)
         self.assertEqual(
             Path(video[video.index("--mp4_dir") + 1]),

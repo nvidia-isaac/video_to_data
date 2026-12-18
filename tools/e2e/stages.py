@@ -88,13 +88,6 @@ def _motion_partition_host(config: E2EConfig, robot_name: str) -> Path:
     )
 
 
-def _support_surface_relative(workflow: Mapping[str, Any], robot_name: str) -> Path:
-    sequence = str(workflow["sequence_id"])
-    return (
-        Path("ego_recon/reconstructed_stage") / f"{sequence}_{robot_name}_support.usda"
-    )
-
-
 def setup_stages(
     config: E2EConfig,
     *,
@@ -358,9 +351,6 @@ def retarget_stages(config: E2EConfig, embodiment: str) -> list[Stage]:
     loaded_container = config.container_path("loaded")
     processed_host = config.processed_path()
     processed_container = config.processed_path(container=True)
-    stage_container = (
-        config.container_path("human_motion_data") / "ego_recon/reconstructed_stage"
-    )
     commands: list[Stage] = []
 
     if "floating" in selected or "vega" in selected:
@@ -409,9 +399,6 @@ def retarget_stages(config: E2EConfig, embodiment: str) -> list[Stage]:
         commands.append(prepare)
     if "floating" in selected:
         inner = _container_env(config)
-        floating_support_container = (
-            stage_container / f"{sequence}_sharpa_wave_support.usda"
-        )
         floating_video_dir_container = (
             config.container_path("run_root") / "floating_retarget_qa"
         )
@@ -450,25 +437,6 @@ def retarget_stages(config: E2EConfig, embodiment: str) -> list[Stage]:
                     (
                         *inner,
                         "python",
-                        "scripts/reconstruct_support_surfaces.py",
-                        "--dataset",
-                        "ego_recon",
-                        "--input_dir",
-                        processed_container,
-                        "--sequence_id",
-                        sequence,
-                        "--robot_name",
-                        "sharpa_wave",
-                        "--output",
-                        floating_support_container,
-                    ),
-                    label="reconstruct support surfaces",
-                ),
-                _container_command(
-                    config,
-                    (
-                        *inner,
-                        "python",
                         "scripts/retarget/vis_retargeted.py",
                         "--input_dir",
                         processed_container,
@@ -476,8 +444,6 @@ def retarget_stages(config: E2EConfig, embodiment: str) -> list[Stage]:
                         "sharpa_wave",
                         "--sequence_id",
                         sequence,
-                        "--support_usd",
-                        floating_support_container,
                         "--save_mp4",
                         "--mp4_dir",
                         floating_video_dir_container,
@@ -488,8 +454,6 @@ def retarget_stages(config: E2EConfig, embodiment: str) -> list[Stage]:
             inputs=(loaded_host,),
             outputs=(
                 _motion_partition_host(config, "sharpa_wave"),
-                config.host_path("human_motion_data")
-                / _support_surface_relative(workflow, "sharpa_wave"),
                 config.run_root / "floating_retarget_qa" / f"{sequence}.mp4",
             ),
             description=(
@@ -527,31 +491,10 @@ def retarget_stages(config: E2EConfig, embodiment: str) -> list[Stage]:
                     _container_command(
                         config, vega_args, label="retarget to Vega/Dexmate Sharpa"
                     ),
-                    _container_command(
-                        config,
-                        (
-                            *_container_env(config),
-                            "python",
-                            "scripts/reconstruct_support_surfaces.py",
-                            "--dataset",
-                            "ego_recon",
-                            "--input_dir",
-                            processed_container,
-                            "--sequence_id",
-                            sequence,
-                            "--robot_name",
-                            "vega_sharpa",
-                            "--output",
-                            stage_container / f"{sequence}_vega_sharpa_support.usda",
-                        ),
-                        label="reconstruct the Vega-specific support surface",
-                    ),
                 ),
                 inputs=(bundle_host, loaded_host),
                 outputs=(
                     _motion_partition_host(config, "vega_sharpa"),
-                    config.host_path("human_motion_data")
-                    / _support_surface_relative(workflow, "vega_sharpa"),
                     config.run_root / "vega_retarget_qa",
                 ),
                 description="retarget the reconstruction to the Vega whole-body embodiment",
@@ -1210,9 +1153,6 @@ def evaluate_stages(
         raise ValueError(f"unsupported evaluation motion source: {motion_source}")
     motion_rel = _motion_partition_relative(workflow, "vega_sharpa")
     motion_host = human_motion_host / motion_rel
-    support_host = human_motion_host / _support_surface_relative(
-        workflow, "vega_sharpa"
-    )
     output_host = config.host_path("closed_loop") / f"evaluation_{episodes}.json"
     output_container = (
         config.container_path("closed_loop") / f"evaluation_{episodes}.json"
@@ -1291,7 +1231,7 @@ def evaluate_stages(
         Stage(
             f"evaluate.closed-loop-{episodes}",
             (evaluate,),
-            inputs=(checkpoint, motion_host, support_host),
+            inputs=(checkpoint, motion_host),
             outputs=(output_host,),
             description=f"run {episodes} task-level closed-loop episode(s)",
         ),

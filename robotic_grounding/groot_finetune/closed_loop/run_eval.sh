@@ -321,7 +321,6 @@ client_cmd+=(
     --task_profile "$task_profile"
     --motion_file "$motion_file"
     --require_partitioned_motion
-    --require_support_surface
     --expected_sequence_id "$expected_sequence_id"
     --expected_robot_name "$expected_robot_name"
     --checkpoint_path "$model"

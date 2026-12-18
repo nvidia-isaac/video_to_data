@@ -8,7 +8,6 @@ from __future__ import annotations
 from dataclasses import dataclass
 from pathlib import Path
 
-from flash_chord.assets.registry import support_usda_for_reference
 from flash_chord.data import frame_window, load_reference
 from flash_chord.data.reference import Reference
 from flash_chord.embodiments.base import Embodiment
@@ -18,11 +17,10 @@ from flash_chord.scene.collision import CollisionPolicy
 
 @dataclass(frozen=True)
 class SceneSetup:
-    """Resolved source, reference, support, and built scene for one task."""
+    """Resolved source, reference, and built scene for one task."""
 
     parquet_path: Path
     reference: Reference
-    support_usda: Path | None
     scene: Scene
 
 
@@ -34,7 +32,6 @@ def setup_scene(
     embodiment: Embodiment,
     collision: CollisionPolicy,
     world_count: int,
-    include_support: bool,
     decompose_objects: bool,
     object_scale_min: float = 1.0,
     object_scale_max: float = 1.0,
@@ -45,7 +42,7 @@ def setup_scene(
     motion_start_frame: int = 0,
     motion_end_frame: int = -1,
 ) -> SceneSetup:
-    """Load one reference, resolve its optional support, and build its scene once.
+    """Load one reference and build its scene once.
 
     This function owns only task-scene composition. Device scopes, Hydra config,
     environments, algorithms, replay, and visualization remain caller concerns.
@@ -58,16 +55,9 @@ def setup_scene(
     )
     reference = frame_window(reference, motion_start_frame, motion_end_frame)
     parquet_path = Path(reference.metadata.source_path)
-    support_usda = support_usda_for_reference(reference) if include_support else None
-    if include_support and support_usda is None:
-        raise FileNotFoundError(
-            "scene support is enabled, but no support asset could be resolved from the reference metadata: "
-            f"{parquet_path}"
-        )
 
     scene_kwargs = {
         "world_count": world_count,
-        "support_usda": support_usda,
         "collision": collision,
         "decompose_objects": decompose_objects,
     }
@@ -86,6 +76,5 @@ def setup_scene(
     return SceneSetup(
         parquet_path=parquet_path,
         reference=reference,
-        support_usda=support_usda,
         scene=scene,
     )

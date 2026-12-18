@@ -39,7 +39,7 @@
         │  产出: result[_slam][_gravity_aligned]/ {result.npz, mesh.obj, ...}
         ▼
 [Stage 2: 资产转换与机器人 Retargeting (v2d_task_library_loader + robotic_grounding/)]
-  MANO FK 加载 (支持镜像 MANO_RIGHT fallback) ─► 目标物体 URDF 生成 ─► 机械手 IK Retargeting
+  MANO FK 加载 (支持镜像 MANO_RIGHT fallback) ─► 目标物体 URDF 生成 ─► EMR 运动重定向 (InteractionMesh / DexterousTeleop / Locomotion + frax/ElastiQP CPU float64)
   └─ 支撑面生成 (support_recon.py): 仅按物体静止帧反推简单圆盘/薄片 USD
         │  产出: processed parquet + object URDF + *_support.usda
         ▼
@@ -70,11 +70,11 @@
 | **物体 6-DoF 追踪** | **FoundationPose** + EKF | NVIDIA TAO `deployable_v1.0` ONNX/TensorRT 11.5（FP32） | `reconstruction/modules/v2d_foundation_pose/` | Docker / `uv` | 仅追踪单一刚体目标，依赖深度质量与初始掩码 |
 | **手/物/相机联合精修** | **gsplat 1.4.0**（2DGS） | `gsplat==1.4.0` + VGG16 感知损失 (`refine_simple.py`) | `reconstruction/modules/v2d_gsplat_refinement/` | Docker / `uv` | 背景高斯由 MoGe 深度反投影初始化，仅辅助前景位姿优化，无法导出为仿真场景 |
 | **完整场景重建** | **缺失**（仅简易支撑面） | 物体静止帧反推 1cm 厚圆盘 USD | `robotic_grounding/.../retarget/support_recon.py` | — | 无完整背景视觉/碰撞几何、无多物体关系与铰接结构 |
-| **Retargeting** | `v2d_task_library_loader` + `robotic_grounding` | MANO FK（支持 `MANO_RIGHT` 镜像）+ IK Retargeting | `reconstruction/modules/v2d_task_library_loader/`、`robotic_grounding/scripts/retarget/` | Docker / 本地脚本 | 支持 Sharpa Wave、Vega Sharpa、Dex3、G1 |
+| **Retargeting** | **EMR** (`Beat-in-our-hearts/EMR`) + `v2d_task_library_loader` | `emr==0.2.6` + `frax==0.2.0` + `elastiqp[jax]`（CPU float64，无 Pink / Pinocchio 重定向依赖） | `robotic_grounding/.../retarget/emr_backend.py`、`robotic_grounding/scripts/retarget/` | Docker (`/opt/emr-venv`) / `uv` (`v2d_retarget_emr`) | 物体交互网格感知双手 Sharpa Wave (`InteractionMeshRetargeter` / `DexterousTeleopRetargeter`)、SOMA→G1 全身 (`LocomotionRetargeter`)、Vega Sharpa（EMR hand-first + `frax` 双臂 IK）及 Dex3 (`frax` DiffIK) |
 | **仿真与 RL（Isaac Lab）** | **Isaac Lab 2.3.2** + RSL-RL | `nvcr.io/nvidia/isaac-lab:2.3.2`（USD / PhysX） | `robotic_grounding/` | Docker | 支持 PPO 训练、相机渲染与 GR00T 采数 |
 | **仿真与 RL（FlashCHORD）** | **Newton 1.2.0 + MuJoCo-Warp 3.8.1** | JAX `0.10.2`, `warp-lang 1.14.0`, `coacd 1.0.11`, `usd-core 26.5`, `viser 1.0.30` | `robotic_grounding/flash_chord/` | Docker / `uv` | 高速并行 PPO / FlashSAC 物理训练；当前无照片级场景闭环渲染 |
 | **策略微调与闭环评估** | **Isaac-GR00T N1.7** + LeRobot | 外部 `Isaac-GR00T` checkout (`uv run python`) | `robotic_grounding/groot_finetune/` | 独立 Python 3.10 | 目前仅配置 `vega_sharpa_joint` 与 `lift_hold` 任务评估 |
-| **基础设施 / 运行时** | Docker + `uv` 双后端 | PyTorch `2.7.0+cu128`（GenIA 独立 `2.8.0+cu128`，Pi4 独立 `2.12.1`），CUDA 12.8 / 13.0 | `reconstruction/modules/v2d_docker/container.py`、`reconstruction/scripts/setup_cluster_uv.sh` | `V2D_RUNTIME=auto\|uv\|docker` | 支持单机 Docker 与无 Docker/sudo GPU 集群（11 个隔离 `uv` 环境 + HF/ModelScope 双源） |
+| **基础设施 / 运行时** | Docker + `uv` 双后端 | PyTorch `2.7.0+cu128`（GenIA 独立 `2.8.0+cu128`，Pi4 独立 `2.12.1`），CUDA 12.8 / 13.0 | `reconstruction/modules/v2d_docker/container.py`、`reconstruction/scripts/setup_cluster_uv.sh` | `V2D_RUNTIME=auto\|uv\|docker` | 支持单机 Docker 与无 Docker/sudo GPU 集群（12 个隔离 `uv` 环境含 `v2d_retarget_emr` + HF/ModelScope 双源） |
 
 ---
 

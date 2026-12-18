@@ -2,17 +2,24 @@
 # SPDX-License-Identifier: Apache-2.0
 """Shared utilities for converting hand-object datasets to ManoSharpaData schema.
 
-Use this module from dataset-specific conversion scripts (e.g. ARCTIC, TACO)
-to avoid duplicating IK setup, per-frame IK, and saving logic.
+Uses Beat-in-our-hearts/EMR for Sharpa Wave retargeting (both sequence-level
+object-aware ``InteractionMeshRetargeter`` and object-free ``DexterousTeleopRetargeter``)
+and ``frax`` + ``ElastiQP`` for Dex3 retargeting.
 """
 
+from __future__ import annotations
+
+from pathlib import Path
 from typing import Any, Literal, Optional
 
 import numpy as np
-import torch
 from scipy.spatial.transform import Rotation as R
 
 from robotic_grounding.retarget import G1_URDF_DIR, MESHES_DIR, SHARPA_WAVE_XMLS_DIR
+from robotic_grounding.retarget.emr_backend import (
+    EMRMode,
+    retarget_mano_sequence_to_sharpa,
+)
 from robotic_grounding.retarget.hand_kinematics import (
     Dex3HandKinematics,
     HandKinematics,
@@ -29,17 +36,7 @@ def setup_sharpa_kinematics(
     max_iter: int = 100,
     frame_tasks_converged_threshold: float = 1e-6,
 ) -> HandKinematics:
-    """Create HandKinematics for the Sharpa hand.
-
-    Args:
-        side: "right" or "left".
-        frequency: Solver frequency (Hz).
-        max_iter: Maximum number of IK iterations.
-        frame_tasks_converged_threshold: Convergence threshold for IK.
-
-    Returns:
-        HandKinematics instance for the given side.
-    """
+    """Create EMR-backed :class:`SharpaHandKinematics` for the Sharpa Wave hand."""
     robot_asset_path = str(SHARPA_WAVE_XMLS_DIR / f"{side}_sharpawave.xml")
     return SharpaHandKinematics(
         side=side,
@@ -58,17 +55,7 @@ def setup_dex3_kinematics(
     max_iter: int = 100,
     frame_tasks_converged_threshold: float = 1e-6,
 ) -> HandKinematics:
-    """Create HandKinematics for the Dex3 hand with MANO source.
-
-    Args:
-        side: "right" or "left".
-        frequency: Solver frequency (Hz).
-        max_iter: Maximum number of IK iterations.
-        frame_tasks_converged_threshold: Convergence threshold for IK.
-
-    Returns:
-        HandKinematics instance for the given side.
-    """
+    """Create frax-backed :class:`Dex3HandKinematics` for the Dex3 hand."""
     robot_asset_path = str(G1_URDF_DIR / f"dex3_{side}.urdf")
     package_dirs = [str(MESHES_DIR)]
     return Dex3HandKinematics(
@@ -83,13 +70,93 @@ def setup_dex3_kinematics(
     )
 
 
-def run_frame_ik(
+def populate_sharpa_dict_with_emr(
+    data: Any,
+    *,
+    right_mano_joints: np.ndarray | None = None,
+    left_mano_joints: np.ndarray | None = None,
+    object_mesh_paths: list[str | Path] | None = None,
+    vertex_scale: float = 1.0,
+    emr_mode: EMRMode = "auto",
+    bimanual_separate_mm: float = 0.5,
+) -> tuple[dict[str, Any], dict[str, Any]]:
+    """Run EMR sequence retargeting on a loaded ``ManoSharpaData`` record.
+
+    Returns:
+        ``(populated_data_dict, emr_output)`` where ``populated_data_dict`` is
+        ready for ``ManoSharpaData(**populated_data_dict)`` and ``emr_output``
+        additionally exposes ``right_qpos`` / ``left_qpos`` ``(T, 29)`` arrays
+        for visualization and ``emr_method_used``.
+    """
+    kp_r = (
+        np.asarray(data.mano_right_joints, dtype=np.float64)
+        if right_mano_joints is None
+        else np.asarray(right_mano_joints, dtype=np.float64)
+    )
+    kp_l = (
+        np.asarray(data.mano_left_joints, dtype=np.float64)
+        if left_mano_joints is None
+        else np.asarray(left_mano_joints, dtype=np.float64)
+    )
+    mesh_paths = (
+        object_mesh_paths
+        if object_mesh_paths is not None
+        else list(getattr(data, "object_mesh_paths", None) or [])
+    )
+    body_names = list(getattr(data, "object_body_names", None) or [])
+    body_pos = getattr(data, "object_body_position", None)
+    body_wxyz = getattr(data, "object_body_wxyz", None)
+    fps = float(getattr(data, "fps", 30.0) or 30.0)
+
+    emr_out = retarget_mano_sequence_to_sharpa(
+        kp_r,
+        kp_l,
+        fps=fps,
+        object_mesh_paths=mesh_paths,
+        object_body_names=body_names,
+        object_body_position=(
+            np.asarray(body_pos, dtype=np.float64) if body_pos else None
+        ),
+        object_body_wxyz=(
+            np.asarray(body_wxyz, dtype=np.float64) if body_wxyz else None
+        ),
+        vertex_scale=vertex_scale,
+        emr_mode=emr_mode,
+        bimanual_separate_mm=bimanual_separate_mm,
+    )
+
+    d = data.to_dict()
+    for key in (
+        "right_robot_finger_joint_names",
+        "right_robot_frame_names",
+        "right_robot_frame_task_names",
+        "left_robot_finger_joint_names",
+        "left_robot_frame_names",
+        "left_robot_frame_task_names",
+        "robot_right_wrist_position",
+        "robot_right_wrist_wxyz",
+        "robot_right_finger_joints",
+        "robot_right_frames",
+        "robot_right_frame_task_errors",
+        "robot_right_num_optimization_iterations",
+        "robot_left_wrist_position",
+        "robot_left_wrist_wxyz",
+        "robot_left_finger_joints",
+        "robot_left_frames",
+        "robot_left_frame_task_errors",
+        "robot_left_num_optimization_iterations",
+    ):
+        d[key] = emr_out[key]
+    return d, emr_out
+
+
+def run_frame_ik(  # noqa: PLR0917
     right_kinematics: HandKinematics,
     left_kinematics: HandKinematics,
-    right_mano_joints: torch.Tensor,
-    right_mano_joints_wxyz: torch.Tensor,
-    left_mano_joints: torch.Tensor,
-    left_mano_joints_wxyz: torch.Tensor,
+    right_mano_joints: Any,
+    right_mano_joints_wxyz: Any,
+    left_mano_joints: Any,
+    left_mano_joints_wxyz: Any,
     mano_to_robot_scale: float,
     right_qpos_prev: Optional[np.ndarray] = None,
     left_qpos_prev: Optional[np.ndarray] = None,
@@ -98,50 +165,32 @@ def run_frame_ik(
     left_wrist_position: Optional[np.ndarray] = None,
     left_wrist_quat_xyzw: Optional[np.ndarray] = None,
 ) -> tuple[np.ndarray, np.ndarray, dict[str, Any], dict[str, Any]]:
-    """Run IK for one frame for both hands.
-
-    When right_qpos_prev (or left_qpos_prev) is None, it is initialized from
-    right_wrist_position and right_wrist_quat_xyzw (and left equivalents).
-    Quat must be in Pinocchio/qpos order (xyzw). After the first frame, pass
-    the returned right_qpos/left_qpos as right_qpos_prev/left_qpos_prev.
-
-    Args:
-        right_kinematics: Right-hand kinematics.
-        left_kinematics: Left-hand kinematics.
-        right_mano_joints: Right MANO joints (21, 3).
-        right_mano_joints_wxyz: Right MANO joint quats wxyz (21, 4).
-        left_mano_joints: Left MANO joints (21, 3).
-        left_mano_joints_wxyz: Left MANO joint quats wxyz (21, 4).
-        mano_to_robot_scale: Scale from MANO to robot.
-        right_qpos_prev: Previous right qpos (None to initialize from wrist).
-        left_qpos_prev: Previous left qpos (None to initialize from wrist).
-        right_wrist_position: Used when right_qpos_prev is None (3,).
-        right_wrist_quat_xyzw: Used when right_qpos_prev is None (4,) xyzw.
-        left_wrist_position: Used when left_qpos_prev is None (3,).
-        left_wrist_quat_xyzw: Used when left_qpos_prev is None (4,) xyzw.
-
-    Returns:
-        (right_qpos, left_qpos, right_kinematics_results, left_kinematics_results).
-    """
+    """Run single-frame hand retargeting for both hands."""
     if right_qpos_prev is None:
         right_qpos = right_kinematics.robot.q0.copy()
-        right_qpos[:3] = right_wrist_position
-        right_qpos[3:7] = right_wrist_quat_xyzw
+        if right_wrist_position is not None:
+            right_qpos[:3] = right_wrist_position
+        if right_wrist_quat_xyzw is not None:
+            right_qpos[3:7] = right_wrist_quat_xyzw
+        right_arg = None if isinstance(right_kinematics, SharpaHandKinematics) else right_qpos
     else:
-        right_qpos = right_qpos_prev.copy()
+        right_arg = right_qpos_prev.copy()
 
     if left_qpos_prev is None:
         left_qpos = left_kinematics.robot.q0.copy()
-        left_qpos[:3] = left_wrist_position
-        left_qpos[3:7] = left_wrist_quat_xyzw
+        if left_wrist_position is not None:
+            left_qpos[:3] = left_wrist_position
+        if left_wrist_quat_xyzw is not None:
+            left_qpos[3:7] = left_wrist_quat_xyzw
+        left_arg = None if isinstance(left_kinematics, SharpaHandKinematics) else left_qpos
     else:
-        left_qpos = left_qpos_prev.copy()
+        left_arg = left_qpos_prev.copy()
 
     right_results = right_kinematics.compute(
         right_mano_joints,
         right_mano_joints_wxyz,
         source_to_robot_scale=mano_to_robot_scale,
-        qpos=right_qpos,
+        qpos=right_arg,
     )
     right_qpos = right_results["q"]
 
@@ -149,7 +198,7 @@ def run_frame_ik(
         left_mano_joints,
         left_mano_joints_wxyz,
         source_to_robot_scale=mano_to_robot_scale,
-        qpos=left_qpos,
+        qpos=left_arg,
     )
     left_qpos = left_results["q"]
 
@@ -161,21 +210,7 @@ def wrist_pose_from_mano_joint0(
     joint0_wxyz: np.ndarray,
     link_to_site_quat_xyzw: Optional[np.ndarray] = None,
 ) -> tuple[np.ndarray, np.ndarray]:
-    """Compute robot wrist position and quat (xyzw) from MANO wrist (joint 0).
-
-    Optionally applies a rotation offset (e.g. from link frame to site).
-    Default offset used in ARCTIC conversion: [0.5, -0.5, 0.5, 0.5] in wxyz.
-
-    Args:
-        joint0_position: MANO wrist position (3,).
-        joint0_wxyz: MANO wrist quaternion wxyz (4,).
-        link_to_site_quat_xyzw: If given, rotation offset in xyzw applied
-            to the right (e.g. link to site). Default None = no offset.
-
-    Returns:
-        (position, quat_xyzw) for use as wrist_position and wrist_quat_xyzw
-        in run_frame_ik().
-    """
+    """Compute robot wrist position and quat (xyzw) from MANO wrist (joint 0)."""
     pos = np.asarray(joint0_position, dtype=np.float64)
     q_mano = R.from_quat(
         np.asarray(joint0_wxyz, dtype=np.float64).reshape(4),
@@ -189,3 +224,14 @@ def wrist_pose_from_mano_joint0(
         q_mano = q_mano * q_offset.inv()
     quat_xyzw = q_mano.as_quat(scalar_first=False)
     return pos, quat_xyzw
+
+
+__all__ = [
+    "DEFAULT_PARTITION_COLS",
+    "populate_sharpa_dict_with_emr",
+    "retarget_mano_sequence_to_sharpa",
+    "run_frame_ik",
+    "setup_dex3_kinematics",
+    "setup_sharpa_kinematics",
+    "wrist_pose_from_mano_joint0",
+]

@@ -265,7 +265,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--motion-source",
         choices=("run", "repository"),
         help=(
-            "motion/support artifacts to evaluate: the active run or the repository asset partition (default: run)"
+            "motion artifacts to evaluate: the active run or the repository asset partition (default: run)"
         ),
     )
     evaluate.add_argument(

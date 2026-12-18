@@ -51,7 +51,6 @@ def main(cfg: DictConfig) -> None:
             embodiment=embodiment,
             collision=collision,
             world_count=cfg.scene.world_count,
-            include_support=cfg.scene.support,
             decompose_objects=cfg.scene.decompose_objects,
             object_scale_min=cfg.scene.object_scale_min,
             object_scale_max=cfg.scene.object_scale_max,

@@ -165,7 +165,6 @@ def test_recon_body_flash_sac_composition_runs_eager_and_captured():
             embodiment=embodiment,
             collision=collision,
             world_count=1,
-            include_support=config.scene.support,
             decompose_objects=config.scene.decompose_objects,
             contact_friction=config.scene.contact_friction,
             object_free_joint_damping=config.scene.object_free_joint_damping,

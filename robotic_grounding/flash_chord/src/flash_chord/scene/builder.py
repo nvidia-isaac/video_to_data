@@ -21,7 +21,6 @@ from flash_chord.scene.collision import (
     capture_collision_layout,
 )
 from flash_chord.scene.objects import ObjectBinding, spawn_objects
-from flash_chord.scene.support import SupportBinding, add_support_surfaces
 from flash_chord.utils.quat import quat_rotate_xyzw, wxyz_to_xyzw
 
 
@@ -33,7 +32,6 @@ class Scene:
     collision_layout: SceneCollisionLayout  # per-copy shape ownership before replication
     collision_policy: CollisionPolicy
     objects: list[ObjectBinding]  # resolved per-world object bindings
-    support: SupportBinding | None  # resolved per-world support component, when configured
     object_scales: np.ndarray  # fixed isotropic scale per world and logical object [W, O]
     object_root_position_offsets_w: np.ndarray  # bottom-height-preserving root offsets [W, O, 3]
     world_count: int
@@ -85,9 +83,7 @@ class Scene:
         dof_per_world = self.model.joint_dof_count // self.world_count
         _validate_component_bindings(
             self.objects,
-            self.support,
             self.collision_layout.objects,
-            self.collision_layout.support,
             bodies_per_world=bodies_per_world,
             q_per_world=q_per_world,
             dof_per_world=dof_per_world,
@@ -100,17 +96,10 @@ class Scene:
         if invalid_frames:
             raise ValueError(f"semantic frame body IDs must be below {bodies_per_world}, got {invalid_frames}")
 
-    @property
-    def support_shape_count(self) -> int:
-        """Number of support shapes in one unreplicated scene copy."""
-        return 0 if self.support is None else len(self.support.shapes)
-
 
 def _validate_component_bindings(
     objects: list[ObjectBinding],
-    support: SupportBinding | None,
     object_shapes: ShapeSpan,
-    support_shapes: ShapeSpan,
     *,
     bodies_per_world: int,
     q_per_world: int,
@@ -172,45 +161,17 @@ def _validate_component_bindings(
         raise ValueError(
             f"scene reference object articulation IDs must be contiguous from zero, got {reference_articulation_ids}"
         )
-    if support is None:
-        if len(support_shapes):
-            raise ValueError("scene collision layout owns support shapes without a support binding")
-    else:
-        if support.body_id >= bodies_per_world or support.body_id in simulation_body_ids:
-            raise ValueError(f"support body ID {support.body_id} is invalid or overlaps an object body")
-        support_q_ids = set(support.free_q_ids)
-        support_dof_ids = set(support.free_dof_ids)
-        invalid_support_q = tuple(q_id for q_id in support.free_q_ids if not robot_q_count <= q_id < q_per_world)
-        invalid_support_dof = tuple(
-            dof_id for dof_id in support.free_dof_ids if not robot_dof_count <= dof_id < dof_per_world
-        )
-        if invalid_support_q or object_q_ids.intersection(support_q_ids):
-            raise ValueError(
-                f"support has invalid or overlapping q IDs: invalid={invalid_support_q}, "
-                f"overlap={tuple(sorted(object_q_ids.intersection(support_q_ids)))}"
-            )
-        if invalid_support_dof or object_dof_ids.intersection(support_dof_ids):
-            raise ValueError(
-                f"support has invalid or overlapping DOF IDs: invalid={invalid_support_dof}, "
-                f"overlap={tuple(sorted(object_dof_ids.intersection(support_dof_ids)))}"
-            )
-        if support.shapes != support_shapes:
-            raise ValueError(
-                f"support binding shapes {support.shapes} do not match collision ownership {support_shapes}"
-            )
-        object_q_ids.update(support_q_ids)
-        object_dof_ids.update(support_dof_ids)
     expected_q_ids = set(range(robot_q_count, q_per_world))
     if object_q_ids != expected_q_ids:
         raise ValueError(
-            "scene object/support bindings must cover every post-robot q coordinate exactly; "
+            "scene object bindings must cover every post-robot q coordinate exactly; "
             f"missing={tuple(sorted(expected_q_ids - object_q_ids))}, "
             f"extra={tuple(sorted(object_q_ids - expected_q_ids))}"
         )
     expected_dof_ids = set(range(robot_dof_count, dof_per_world))
     if object_dof_ids != expected_dof_ids:
         raise ValueError(
-            "scene object/support bindings must cover every post-robot DOF exactly; "
+            "scene object bindings must cover every post-robot DOF exactly; "
             f"missing={tuple(sorted(expected_dof_ids - object_dof_ids))}, "
             f"extra={tuple(sorted(object_dof_ids - expected_dof_ids))}"
         )
@@ -422,7 +383,6 @@ def build_scene(
     embodiment: Embodiment,
     reference: Reference,
     world_count: int = 1,
-    support_usda=None,
     collision: CollisionPolicy | None = None,
     object_contact_solimp=None,
     object_contact_priority: int = 0,
@@ -435,7 +395,7 @@ def build_scene(
     contact_friction: float = 1.0,
     object_free_joint_damping: float = 0.0,
 ) -> Scene:
-    """Build one copy (embodiment + objects + support), replicate to ``world_count``, and finalize.
+    """Build one copy (embodiment + objects), replicate to ``world_count``, and finalize.
 
     The robot is at its default pose; objects are at reference frame 0 (the robot is posed
     to the reference at reset). ``layout``/``objects`` ids are per-copy (pre-replication).
@@ -444,8 +404,6 @@ def build_scene(
     convex hulls so concave objects contact correctly; ``decompose_params`` overrides CoACD parameters.
     """
     collision = collision or CollisionPolicy()
-    if not collision.ground and support_usda is None:
-        raise ValueError("ground-free scenes require an explicit support surface")
     copy = newton.ModelBuilder()
     robot_shape_start = len(copy.shape_body)
     layout = embodiment.build(copy)  # registers custom attrs + adds the robot + control config
@@ -457,17 +415,11 @@ def build_scene(
         copy, reference, decompose_collision=decompose_objects, decompose_params=decompose_params
     )
     object_shapes = ShapeSpan(object_shape_start, len(copy.shape_body))
-    support_shape_start = len(copy.shape_body)
-    support = add_support_surfaces(copy, support_usda) if support_usda is not None else None
-    support_shapes = ShapeSpan(support_shape_start, len(copy.shape_body))
-    if support is not None and support.shapes != support_shapes:
-        raise ValueError(f"support loader bound {support.shapes} but appended scene span {support_shapes}")
     collision_layout = capture_collision_layout(
         copy,
         layout,
         robot_shapes,
         object_shapes,
-        support_shapes,
     )
     apply_collision_policy(copy, collision_layout, collision)
     _apply_scene_physics_parity(
@@ -501,7 +453,7 @@ def build_scene(
         objects,
         reference,
         object_scales,
-        preserve_bottom_height=support is not None or collision.ground,
+        preserve_bottom_height=collision.ground,
     )
     if collision.ground:
         builder.add_ground_plane(cfg=replace(builder.default_shape_cfg, mu=float(contact_friction)))
@@ -513,7 +465,6 @@ def build_scene(
         collision_layout=collision_layout,
         collision_policy=collision,
         objects=objects,
-        support=support,
         object_scales=object_scales,
         object_root_position_offsets_w=object_root_offsets,
         world_count=world_count,

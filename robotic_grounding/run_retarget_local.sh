@@ -7,10 +7,9 @@
 #   1.6  segment_to_atomic        (HOT3D only — long seqs -> atomic clips)
 #   1.5  generate_rigid_urdfs     (object STL + rigid URDF, one-shot)
 #   2    run_retarget (IK)        {dataset}_loaded -> {dataset}_processed
-#   3    reconstruct_support_surfaces -> reconstructed_stage/
-#   4    vis_retargeted           -> {dataset}_html/   (opt-in: WITH_VIS=1)
-#   5    dummy_agent (Isaac play) -> {dataset}_videos/ (opt-in: WITH_DUMMY=1)
-#   6    data_assessor            -> {dataset}_quality.csv + {dataset}_processed_invalid/
+#   3    vis_retargeted           -> {dataset}_html/   (opt-in: WITH_VIS=1)
+#   4    dummy_agent (Isaac play) -> {dataset}_videos/ (opt-in: WITH_DUMMY=1)
+#   5    data_assessor            -> {dataset}_quality.csv + {dataset}_processed_invalid/
 #
 # Run inside the robotic-grounding Docker container (./workflow/run.sh start).
 #
@@ -20,12 +19,11 @@
 #   SEQUENCE_PATTERN='.*screw.*' MAX_SEQUENCES=5 WITH_VIS=1 WITH_DUMMY=1 bash run_retarget_local.sh taco
 #
 # Tunables (env): HMD (data root), ROBOT (sharpa_wave), WITH_VIS, WITH_DUMMY,
-#   WITH_SUPPORT (default 1), SEQUENCE_PATTERN, MAX_SEQUENCES, JOBS, TIMEOUT, GPUS.
+#   SEQUENCE_PATTERN, MAX_SEQUENCES, JOBS, TIMEOUT, GPUS.
 set -uo pipefail
 
 DATASET=${1:?usage: bash run_retarget_local.sh <taco|hot3d|arctic|oakink2|h2o|grab|dexycb>}
 ROBOT=${ROBOT:-sharpa_wave}
-WITH_SUPPORT=${WITH_SUPPORT:-1}
 WITH_VIS=${WITH_VIS:-0}        # viser .viser + MP4 (heavy for full datasets)
 WITH_DUMMY=${WITH_DUMMY:-0}    # Isaac dummy_agent playback (very heavy)
 JOBS=${JOBS:-4}                # dummy_agent concurrency (RAM-bound, ~10GB/proc)
@@ -57,7 +55,7 @@ IFS=',' read -ra GPU_ARR <<< "${GPUS}"; NGPU=${#GPU_ARR[@]}
 echo "============================================================"
 echo "retarget-local: ${DATASET}  (robot=${ROBOT})"
 echo "  loaded : ${LOADED}"
-echo "  vis=${WITH_VIS} dummy=${WITH_DUMMY} support=${WITH_SUPPORT}  filter='${SEQUENCE_PATTERN:-} ${MAX_SEQUENCES:-}'"
+echo "  vis=${WITH_VIS} dummy=${WITH_DUMMY}  filter='${SEQUENCE_PATTERN:-} ${MAX_SEQUENCES:-}'"
 echo "============================================================"
 [ -d "${LOADED}" ] || { echo "ERROR: ${LOADED} not found — run the LOAD stage first (run_load_local.sh ${DATASET})." >&2; exit 1; }
 
@@ -81,16 +79,9 @@ python scripts/retarget/run_retarget.py \
     --input_dir "${RETARGET_INPUT}" --output_dir "${PROCESSED}" \
     --device cuda:0 --save "${FILTER[@]}"
 
-# --- Stage 3: support surfaces ----------------------------------------------
-if [ "${WITH_SUPPORT}" = "1" ]; then
-    echo "=== [3] Reconstruct support surfaces ==="
-    python scripts/reconstruct_support_surfaces.py \
-        --input_dir "${RETARGET_INPUT}" --dataset "${DATASET}" "${FILTER[@]}" || true
-fi
-
-# --- Stage 4: viser HTML + MP4 (opt-in) -------------------------------------
+# --- Stage 3: viser HTML + MP4 (opt-in) -------------------------------------
 if [ "${WITH_VIS}" = "1" ]; then
-    echo "=== [4] Render viser HTML + MP4 -> ${HTML_DIR} ==="
+    echo "=== [3] Render viser HTML + MP4 -> ${HTML_DIR} ==="
     MP4_ARG=(--save_mp4)
     [ "${DATASET}" = "oakink2" ] && MP4_ARG=()  # long seqs OOM pyrender
     python scripts/retarget/vis_retargeted.py \
@@ -98,9 +89,9 @@ if [ "${WITH_VIS}" = "1" ]; then
         --html_dir "${HTML_DIR}" "${FILTER[@]}" || true
 fi
 
-# --- Stage 5: Isaac dummy_agent playback (opt-in, sharded) ------------------
+# --- Stage 4: Isaac dummy_agent playback (opt-in, sharded) ------------------
 if [ "${WITH_DUMMY}" = "1" ]; then
-    echo "=== [5] dummy_agent playback (JOBS=${JOBS}, GPUs=${GPUS}) ==="
+    echo "=== [4] dummy_agent playback (JOBS=${JOBS}, GPUs=${GPUS}) ==="
     mkdir -p "${LOG_DIR}" "${VIDEO_DIR}"
     mapfile -t SEQ_DIRS < <(ls -d "${PROCESSED}"/sequence_id=*/robot_name=* 2>/dev/null)
     running=0; idx=0
@@ -128,8 +119,8 @@ if [ "${WITH_DUMMY}" = "1" ]; then
     wait
 fi
 
-# --- Stage 6: data-quality filter -------------------------------------------
-echo "=== [6] Data quality filter ==="
+# --- Stage 5: data-quality filter -------------------------------------------
+echo "=== [5] Data quality filter ==="
 CHECKS_ARG=()
 [ "${WITH_DUMMY}" != "1" ] && CHECKS_ARG=(--disable dummy_agent_success)
 python scripts/data_assessor.py \

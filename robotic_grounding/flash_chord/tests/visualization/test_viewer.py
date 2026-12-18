@@ -187,7 +187,6 @@ def test_render_style_uses_semantic_support_and_ground_shape_ranges():
     shape_colors = _ShapeColors()
     scene = SimpleNamespace(
         world_count=2,
-        support=SimpleNamespace(shapes=SimpleNamespace(start=7, stop=9)),
         collision_layout=SimpleNamespace(shape_count=10),
         collision_policy=SimpleNamespace(ground=True),
         model=SimpleNamespace(shape_color=shape_colors),
@@ -201,7 +200,6 @@ def test_render_style_uses_semantic_support_and_ground_shape_ranges():
         exposure=1.8,
         spotlight_enabled=False,
         draw_shadows=True,
-        support_color=(0.78, 0.78, 0.78),
         ground_color=(0.92, 0.92, 0.92),
     )
 
@@ -213,7 +211,5 @@ def test_render_style_uses_semantic_support_and_ground_shape_ranges():
     assert (renderer.diffuse_scale, renderer.specular_scale, renderer.exposure) == (1.15, 0.8, 1.8)
     assert (renderer.spotlight_enabled, renderer.draw_shadows) == (False, True)
     assert shape_colors.fills == [
-        (slice(7, 9), pytest.approx((0.78, 0.78, 0.78))),
-        (slice(17, 19), pytest.approx((0.78, 0.78, 0.78))),
         (slice(20, 21), pytest.approx((0.92, 0.92, 0.92))),
     ]

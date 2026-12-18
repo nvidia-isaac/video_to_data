@@ -79,7 +79,6 @@ def test_dexmate_recipe_retains_derived_controller_without_a_versioned_public_co
     assert config.objective.action_rate_l2.weight == -0.05
     assert config.objective.contact_wrench_support.weight == 20.0
     assert config.objective.contact_force_l2.mode == "per_hand_log"
-    assert config.collision.robot_support_collision is True
     assert config.env.arm_position_integral.gain_s_inv2 == 0.02
     assert config.env.arm_position_integral.max_effort_fraction == 0.15
     assert training.replay.capacity == 10_000_000

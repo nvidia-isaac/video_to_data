@@ -45,8 +45,6 @@ class DatasetConfig:
             (e.g. Arctic drawers/scissors). Affects URDF generation.
         has_contact_data: Whether processed parquets include per-link
             contact positions/normals.
-        has_support_surfaces: Whether support surface reconstruction is
-            expected to produce output.
         link_to_site_quat_wxyz: Quaternion (w, x, y, z) for the MANO
             link-to-site transform used during IK retargeting. None if
             no transform is needed.
@@ -88,7 +86,6 @@ class DatasetConfig:
     # Capabilities
     has_articulated_objects: bool = False
     has_contact_data: bool = True
-    has_support_surfaces: bool = True
 
     # IK retargeting
     link_to_site_quat_wxyz: tuple[float, ...] | None = None
@@ -125,7 +122,7 @@ class DatasetConfig:
         """Local directory holding this dataset's loaded Parquet.
 
         The single source of truth for where the loaded stage writes and the
-        retarget / support-surface stages read.
+        retarget stage reads.
         """
         root = (
             INTERMEDIATE_DATA_DIR
@@ -133,16 +130,6 @@ class DatasetConfig:
             else HUMAN_MOTION_DATA_DIR
         )
         return root / self.name / self.loaded_dirname
-
-    @property
-    def reconstructed_stage_dir(self) -> Path:
-        """Directory holding reconstructed support-surface USDAs.
-
-        Support surfaces are a committed artifact discovered by SceneConfig
-        relative to the *processed* motion path, so they always live in the
-        asset tree even when the loaded input does not.
-        """
-        return HUMAN_MOTION_DATA_DIR / self.name / "reconstructed_stage"
 
 
 # ---------------------------------------------------------------------------

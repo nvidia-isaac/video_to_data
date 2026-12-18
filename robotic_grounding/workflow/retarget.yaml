@@ -84,7 +84,7 @@ workflow:
     # reconstruction load workflow's url-based output. (Previously a versioned
     # OSMO `dataset:`, but the isaac dataset bucket is read-only; swift writes
     # via the team AUTH path still work.) The stage scripts write
-    # {{dataset}}_processed / {{dataset}}_urdfs / reconstructed_stage / … under
+    # {{dataset}}_processed / {{dataset}}_urdfs / … under
     # {{output}}, which land beside the loaded data at output_url. For
     # experiments, override output_url to a scratch prefix so you don't
     # overwrite the canonical {{dataset}}_processed.
@@ -115,7 +115,6 @@ workflow:
 
         LOADED_DIR=${HUMAN_MOTION_DATA_DIR}/{{dataset}}/{{dataset}}_loaded
         PROCESSED_DIR=${HUMAN_MOTION_DATA_DIR}/{{dataset}}/{{dataset}}_processed
-        RECONSTRUCTED_DIR=${HUMAN_MOTION_DATA_DIR}/{{dataset}}/reconstructed_stage
 
         # Wait on all background shard PIDs; tag any failure by shard index
         # (not PID) so the log is easy to grep for "[ERROR] shard N", and
@@ -213,33 +212,6 @@ workflow:
           wait_shards "${PIDS[@]}"
           echo "=== Copying processed data to output ==="
           cp -r ${PROCESSED_DIR} ${OUTPUT}/{{dataset}}_processed
-        fi
-
-        # Stage 3: Reconstruct support surfaces -> USD (sharded)
-        if [ "${STAGES}" = "all" ] || [ "${STAGES}" = "reconstruct" ]; then
-          echo "=== Stage 3: Reconstructing support surfaces for {{dataset}} (${SHARDS} shards) ==="
-          PIDS=()
-          for i in $(seq 0 $((SHARDS-1))); do
-            (
-              export CUDA_VISIBLE_DEVICES=$i
-              eval python scripts/reconstruct_support_surfaces.py \
-                --input_dir ${LOADED_DIR} \
-                --dataset {{dataset}} \
-                ${FILTER_ARGS} \
-                --shard_id $i --num_shards ${SHARDS}
-            ) &
-            PIDS+=($!)
-          done
-          wait_shards "${PIDS[@]}"
-          # Datasets where every object is held/grounded (e.g. h2o) never
-          # produce a reconstructed_stage dir — skip the copy instead of
-          # failing the whole workflow under `set -e`.
-          if [ -d "${RECONSTRUCTED_DIR}" ]; then
-            echo "=== Copying reconstructed data to output ==="
-            cp -r ${RECONSTRUCTED_DIR} ${OUTPUT}/reconstructed_stage
-          else
-            echo "=== No reconstructed stage to copy (no support surfaces for {{dataset}}) ==="
-          fi
         fi
 
         # Stage 4: Viser + pyrender MP4s (sharded).

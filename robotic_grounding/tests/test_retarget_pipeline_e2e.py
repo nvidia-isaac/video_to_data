@@ -11,7 +11,6 @@ the loaded parquet.
 Stages exercised (in ``workflow/retarget.yaml`` order):
   1.5 URDFs      -> ``scripts/generate_rigid_urdfs.py``
   2   process    -> ``scripts/retarget/run_retarget.py``
-  3   reconstruct-> ``scripts/reconstruct_support_surfaces.py``
   4   visualize  -> ``scripts/retarget/vis_retargeted.py``
   5   video      -> ``scripts/rsl_rl/dummy_agent.py``
 
@@ -374,46 +373,6 @@ class TestRetargetPipelineE2E(unittest.TestCase):
             )
         return parquet_files[0]
 
-    def _stage_reconstruct(
-        self,
-        dataset: str,
-        sequence_id: str,
-        loaded_dir: Path,
-    ) -> None:
-        """Stage 3: build support-surface USDs; assert USD is parseable with ≥1 mesh."""
-        self._run(
-            [
-                str(self.scripts_dir / "reconstruct_support_surfaces.py"),
-                "--dataset",
-                dataset,
-                "--input_dir",
-                str(loaded_dir),
-                "--sequence_id",
-                sequence_id,
-            ],
-            stage="3 reconstruct",
-            timeout=180,
-        )
-        # reconstruct_support_surfaces.py writes to
-        # ``input_dir.parent / 'reconstructed_stage' / f'{seq}_support.usda'``
-        recon_dir = loaded_dir.parent / "reconstructed_stage"
-        usd_path = recon_dir / f"{sequence_id}_support.usda"
-        self.assertTrue(
-            usd_path.exists(),
-            f"Support-surface USD not found at {usd_path}",
-        )
-        from pxr import Usd  # noqa: PLC0415 — pxr is Docker-only, must be deferred
-
-        stage = Usd.Stage.Open(str(usd_path))
-        self.assertIsNotNone(stage, f"Usd.Stage.Open returned None for {usd_path}")
-        # Support surfaces are written as ``UsdGeom.Cylinder`` disks
-        # (see ``scripts/reconstruct_support_surfaces.py::create_disk``).
-        cylinder_prims = [p for p in stage.Traverse() if p.GetTypeName() == "Cylinder"]
-        self.assertTrue(
-            cylinder_prims,
-            f"No Cylinder (support-surface) prims in {usd_path}",
-        )
-
     def _stage_visualize(
         self,
         sequence_id: str,
@@ -512,12 +471,8 @@ class TestRetargetPipelineE2E(unittest.TestCase):
         """Drive all stages for one dataset inside a tmp scratch workspace.
 
         We copy the committed ``{dataset}_loaded/`` fixture into a tmpdir so
-        that reconstruct's default output location
-        (``input_dir.parent/reconstructed_stage``) lands in the tmpdir
-        instead of mutating the committed source tree. SceneConfig's
-        ``_discover_support_surface`` walks up from the processed parquet to
-        find ``reconstructed_stage`` alongside it, so the whole chain stays
-        hermetic to the tmpdir.
+        the whole chain stays hermetic to the tmpdir instead of mutating the
+        committed source tree.
         """
         committed_loaded = self.assets_dir / dataset / f"{dataset}_loaded"
         self.assertTrue(
@@ -547,7 +502,6 @@ class TestRetargetPipelineE2E(unittest.TestCase):
 
             self._stage_urdfs(dataset)
             self._stage_process(dataset, sequence_id, loaded_dir, processed_dir)
-            self._stage_reconstruct(dataset, sequence_id, loaded_dir)
             self._stage_visualize(sequence_id, processed_dir, html_dir, mp4_dir)
             self._stage_video(sequence_id, processed_dir, video_dir)
 

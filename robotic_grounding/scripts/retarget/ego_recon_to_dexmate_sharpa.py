@@ -55,6 +55,11 @@ from robotic_grounding.motion_schema import (  # noqa: E402
     save_motion_parquet,
 )
 from robotic_grounding.retarget import ASSETS_DIR  # noqa: E402
+from robotic_grounding.retarget.emr_backend import (  # noqa: E402
+    URDFFK,
+    get_urdf_fk,
+    retarget_mano_sequence_to_sharpa,
+)
 from robotic_grounding.retarget.joint_limits import (  # noqa: E402
     clamp_position_limits,
 )
@@ -536,17 +541,15 @@ def build_frame_targets(
 # ---------------------------------------------------------------------------
 
 
-def build_fixed_model() -> tuple[Any, Any]:
-    """Build the pinocchio model + data for the fixed-orientation URDF."""
-    import pinocchio as pin  # noqa: PLC0415
-
-    model = pin.buildModelFromUrdf(str(FIXED_URDF))
-    data = model.createData()
-    return model, data
+def build_fixed_model() -> tuple[URDFFK, None]:
+    """Build the pure-NumPy URDFFK model for the fixed-orientation URDF."""
+    return get_urdf_fk(FIXED_URDF, floating_base=False), None
 
 
 def joint_q_indices(model: Any) -> dict[str, int]:
-    """Map each movable joint name to its q index (requires nq == nv, 1-DoF joints)."""
+    """Map each movable joint name to its q index (works for URDFFK or Pinocchio models)."""
+    if isinstance(model, URDFFK):
+        return dict(model.joint_index)
     if model.nq != model.nv:
         raise ValueError(f"Expected nq == nv, got nq={model.nq}, nv={model.nv}")
     return {
@@ -560,25 +563,24 @@ def clamp_q_to_limits(q: np.ndarray, model: Any, margin: float) -> np.ndarray:
 
     Args:
         q: Joint trajectory in the model's q order.
-        model: Pinocchio model providing lower/upper position limits.
+        model: ``URDFFK`` or Pinocchio model providing lower/upper position limits.
         margin: Interior margin in radians; collapsed to the interval midpoint when a
             joint's range is narrower than twice the margin.
 
     Returns:
         The clamped copy of ``q``.
     """
-    return clamp_position_limits(
-        q,
-        model.lowerPositionLimit,
-        model.upperPositionLimit,
-        margin,
-    )
+    if isinstance(model, URDFFK):
+        lower, upper = model.q_lower, model.q_upper
+    else:
+        lower, upper = model.lowerPositionLimit, model.upperPositionLimit
+    return clamp_position_limits(q, lower, upper, margin)
 
 
 def remap_q_by_name(
     q_source: np.ndarray, source_indices: dict[str, int], target_indices: dict[str, int]
 ) -> np.ndarray:
-    """Remap a (T, nq) trajectory between two same-joint-set pinocchio q orders."""
+    """Remap a (T, nq) trajectory between two same-joint-set q orders."""
     if set(source_indices) != set(target_indices):
         raise ValueError(
             "Joint name mismatch between models: "
@@ -597,10 +599,16 @@ def compute_reduced_to_fixed(ik: Any, fixed_model: Any, fixed_data: Any) -> np.n
     FK a common link at the neutral configuration in both models:
     T_r2f = T_fixed_link @ inv(T_reduced_link). Should be approximately pure yaw.
     """
-    import pinocchio as pin  # noqa: PLC0415
+    _ = fixed_data
+    reduced_fk: URDFFK = ik._fk
+    fixed_fk: URDFFK = (
+        fixed_model
+        if isinstance(fixed_model, URDFFK)
+        else get_urdf_fk(FIXED_URDF, floating_base=False)
+    )
 
-    fixed_frames = {str(frame.name) for frame in fixed_model.frames}
-    reduced_frames = {str(frame.name) for frame in ik.robot.model.frames}
+    fixed_frames = set(fixed_fk.frame_names)
+    reduced_frames = set(reduced_fk.frame_names)
     common = next(
         (
             name
@@ -614,15 +622,15 @@ def compute_reduced_to_fixed(ik: Any, fixed_model: Any, fixed_data: Any) -> np.n
             f"No common frame among {T_R2F_CANDIDATE_FRAMES} in both URDF models"
         )
 
-    reduced_model = ik.robot.model
-    reduced_data = ik.robot.data
-    pin.forwardKinematics(reduced_model, reduced_data, pin.neutral(reduced_model))
-    pin.updateFramePlacements(reduced_model, reduced_data)
-    t_reduced = reduced_data.oMf[reduced_model.getFrameId(common)].homogeneous.copy()
+    fd_red = reduced_fk.forward_dict(np.zeros(len(reduced_fk.joint_names), dtype=np.float64))
+    t_reduced = np.eye(4, dtype=np.float64)
+    t_reduced[:3, :3] = fd_red[common][1][0]
+    t_reduced[:3, 3] = fd_red[common][0][0]
 
-    pin.forwardKinematics(fixed_model, fixed_data, pin.neutral(fixed_model))
-    pin.updateFramePlacements(fixed_model, fixed_data)
-    t_fixed = fixed_data.oMf[fixed_model.getFrameId(common)].homogeneous.copy()
+    fd_fix = fixed_fk.forward_dict(np.zeros(len(fixed_fk.joint_names), dtype=np.float64))
+    t_fixed = np.eye(4, dtype=np.float64)
+    t_fixed[:3, :3] = fd_fix[common][1][0]
+    t_fixed[:3, 3] = fd_fix[common][0][0]
 
     t_r2f = t_fixed @ np.linalg.inv(t_reduced)
     rotvec = Rotation.from_matrix(t_r2f[:3, :3]).as_rotvec()
@@ -642,22 +650,16 @@ def fk_frames_on_model(
     frame_names: list[str],
 ) -> np.ndarray:
     """FK world poses (T, len(frame_names), 7) of the named frames on the given model."""
-    import pinocchio as pin  # noqa: PLC0415
-
-    frame_ids = [model.getFrameId(name) for name in frame_names]
+    _ = data, q_indices
+    fk = model if isinstance(model, URDFFK) else get_urdf_fk(FIXED_URDF, floating_base=False)
+    fd = fk.forward_dict(np.asarray(q_fixed, dtype=np.float64))
     num_frames = q_fixed.shape[0]
-    out = np.zeros((num_frames, len(frame_ids), 7), dtype=np.float32)
-    q_model = pin.neutral(model)
-    for t in range(num_frames):
-        q_model[:] = 0.0
-        for idx in q_indices.values():
-            q_model[idx] = q_fixed[t, idx]
-        pin.forwardKinematics(model, data, q_model)
-        pin.updateFramePlacements(model, data)
-        for i, fid in enumerate(frame_ids):
-            placement = data.oMf[fid]
-            quat = pin.Quaternion(placement.rotation)
-            out[t, i] = [*placement.translation, quat.w, quat.x, quat.y, quat.z]
+    out = np.zeros((num_frames, len(frame_names), 7), dtype=np.float32)
+    for i, name in enumerate(frame_names):
+        pos, rmat = fd[name]
+        wxyz = matrices_to_wxyz(rmat)
+        out[:, i, :3] = pos.astype(np.float32)
+        out[:, i, 3:7] = wxyz.astype(np.float32)
     return out
 
 
@@ -969,6 +971,22 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
     )
     parser.set_defaults(contact_motion_gate=True)
     parser.add_argument(
+        "--no_emr_hand_first",
+        dest="emr_hand_first",
+        action="store_false",
+        help="Disable EMR object-aware hand-first retargeting and solve all 58 DoFs "
+        "jointly with frax DiffIK.",
+    )
+    parser.set_defaults(emr_hand_first=True)
+    parser.add_argument(
+        "--emr_mode",
+        type=str,
+        default="auto",
+        choices=["auto", "interaction_mesh", "interaction_mesh_fast", "keypoints"],
+        help="EMR hand-first retargeting mode ('auto' uses InteractionMeshRetargeter "
+        "when an object mesh is available, else DexterousTeleopRetargeter).",
+    )
+    parser.add_argument(
         "--video",
         action="store_true",
         help="Render a headless MP4 (robot + object + active contacts) next to the parquet.",
@@ -1197,13 +1215,40 @@ def main(argv: list[str] | None = None) -> int:
             for name in task_names
         ]
     )
-    q_solutions = np.zeros((num_frames, ik.robot.model.nq), dtype=np.float64)
+    q_solutions = np.zeros((num_frames, len(ik.robot_joint_names)), dtype=np.float64)
     converged = np.zeros(num_frames, dtype=bool)
     iterations = np.zeros(num_frames, dtype=np.int32)
     position_errors = np.zeros((num_frames, num_tasks), dtype=np.float64)
     orientation_errors = np.zeros((num_frames, num_tasks), dtype=np.float64)
     target_positions = np.zeros((num_frames, num_tasks, 3), dtype=np.float64)
     target_wxyz = np.zeros((num_frames, num_tasks, 4), dtype=np.float64)
+
+    emr_hand_out: dict[str, Any] | None = None
+    if args.emr_hand_first:
+        emr_mesh_src = (
+            args.object_mesh if args.object_mesh is not None else bundle_dir / "mesh.obj"
+        )
+        emr_mesh_paths = [emr_mesh_src] if emr_mesh_src.is_file() else []
+        emr_vscale = 1.0 if args.object_mesh is not None else object_vertex_scale
+        emr_hand_out = retarget_mano_sequence_to_sharpa(
+            placed_joints["right"],
+            placed_joints["left"],
+            fps=float(args.source_fps),
+            object_mesh_paths=emr_mesh_paths,
+            object_body_names=[args.object_name] if emr_mesh_paths else [],
+            object_body_position=(
+                object_position_placed[:, None, :] if emr_mesh_paths else None
+            ),
+            object_body_wxyz=(
+                object_wxyz_placed[:, None, :] if emr_mesh_paths else None
+            ),
+            vertex_scale=emr_vscale,
+            emr_mode=args.emr_mode,
+        )
+        print(
+            f"[ego_recon_to_dexmate_sharpa] EMR hand-first ({emr_hand_out['emr_method_used']}) "
+            f"solved {num_frames} bimanual Sharpa frames."
+        )
 
     q_prev = ik.q_reference
     for t in range(num_frames):
@@ -1215,12 +1260,62 @@ def main(argv: list[str] | None = None) -> int:
             t,
             args.mano_to_robot_scale,
         )
-        result = ik.solve(targets, q_init=q_prev)
-        if t == 0:
-            for _ in range(args.first_frame_extra_solves):
-                if result.converged:
-                    break
-                result = ik.solve(targets, q_init=result.q)
+        if emr_hand_out is not None:
+            wrist_targets = {
+                "left_hand_C_MC": ik_module.FrameTarget(
+                    position=np.asarray(
+                        emr_hand_out["robot_left_wrist_position"][t], dtype=np.float64
+                    ),
+                    wxyz=np.asarray(
+                        emr_hand_out["robot_left_wrist_wxyz"][t], dtype=np.float64
+                    ),
+                ),
+                "right_hand_C_MC": ik_module.FrameTarget(
+                    position=np.asarray(
+                        emr_hand_out["robot_right_wrist_position"][t], dtype=np.float64
+                    ),
+                    wxyz=np.asarray(
+                        emr_hand_out["robot_right_wrist_wxyz"][t], dtype=np.float64
+                    ),
+                ),
+            }
+            finger_q_by_name = dict(
+                zip(
+                    emr_hand_out["left_robot_finger_joint_names"],
+                    emr_hand_out["robot_left_finger_joints"][t],
+                    strict=True,
+                )
+            )
+            finger_q_by_name.update(
+                zip(
+                    emr_hand_out["right_robot_finger_joint_names"],
+                    emr_hand_out["robot_right_finger_joints"][t],
+                    strict=True,
+                )
+            )
+            result = ik.solve_arms_for_wrists(
+                wrist_targets,
+                finger_q_by_name,
+                q_init=q_prev,
+                eval_targets=targets,
+            )
+            if t == 0:
+                for _ in range(args.first_frame_extra_solves):
+                    if result.converged:
+                        break
+                    result = ik.solve_arms_for_wrists(
+                        wrist_targets,
+                        finger_q_by_name,
+                        q_init=result.q,
+                        eval_targets=targets,
+                    )
+        else:
+            result = ik.solve(targets, q_init=q_prev)
+            if t == 0:
+                for _ in range(args.first_frame_extra_solves):
+                    if result.converged:
+                        break
+                    result = ik.solve(targets, q_init=result.q)
         q_prev = result.q
         q_solutions[t] = result.q
         converged[t] = result.converged
@@ -1285,11 +1380,11 @@ def main(argv: list[str] | None = None) -> int:
 
     # --- Fixed-model remap ---
     fixed_model, fixed_data = build_fixed_model()
-    reduced_indices = joint_q_indices(ik.robot.model)
+    reduced_indices = joint_q_indices(ik._fk)
     fixed_indices = joint_q_indices(fixed_model)
-    fixed_joint_names = [str(name) for name in fixed_model.names[1:]]
+    fixed_joint_names = list(fixed_model.joint_names)
     reduced_joint_names = list(ik.robot_joint_names)
-    q_solutions = clamp_q_to_limits(q_solutions, ik.robot.model, JOINT_LIMIT_MARGIN_RAD)
+    q_solutions = clamp_q_to_limits(q_solutions, ik._fk, JOINT_LIMIT_MARGIN_RAD)
     q_fixed = remap_q_by_name(q_solutions, reduced_indices, fixed_indices)
     q_fixed = clamp_q_to_limits(q_fixed, fixed_model, JOINT_LIMIT_MARGIN_RAD)
     t_r2f = compute_reduced_to_fixed(ik, fixed_model, fixed_data)
@@ -1390,7 +1485,7 @@ def main(argv: list[str] | None = None) -> int:
     # EE poses in the reduced world so they share the parquet's world frame with the
     # object poses and the replay-spawned robot.
     ee_pose_w = ee_poses_on_model(
-        ik.robot.model, ik.robot.data, q_reduced_out, reduced_indices
+        ik._fk, None, q_reduced_out, reduced_indices
     )
 
     # Hand keypoint frames (fingertip *_DP links) in the reduced world — consumed by
@@ -1398,8 +1493,8 @@ def main(argv: list[str] | None = None) -> int:
     # own `.*_DP` bodies. Per-side (T, 5, 7).
     hand_frames_w = [
         fk_frames_on_model(
-            ik.robot.model,
-            ik.robot.data,
+            ik._fk,
+            None,
             q_reduced_out,
             reduced_indices,
             HAND_KEYPOINT_FRAMES[side],
@@ -1438,7 +1533,7 @@ def main(argv: list[str] | None = None) -> int:
     if object_mesh_local is not None:
         probe_names = CONTACT_PROBE_FRAMES["left"] + CONTACT_PROBE_FRAMES["right"]
         probes = fk_frames_on_model(
-            ik.robot.model, ik.robot.data, q_reduced_out, reduced_indices, probe_names
+            ik._fk, None, q_reduced_out, reduced_indices, probe_names
         )
         gate = (
             contact_labels.manipulation_window(object_position_out)

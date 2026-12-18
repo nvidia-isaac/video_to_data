@@ -35,7 +35,6 @@ workflow:
         ARGS=(
           experiment={{ experiment }}
           "task.parquet='{{ parquet }}'"
-          scene.support={{ include_support }}
           logging.run_name={{ run_name }}
           logging.project={{ wandb_project }}
           logging.mode={{ logging_mode }}
@@ -83,7 +82,6 @@ default-values:
   run_name: sharpa-ppo
   experiment: sharpa_ppo
   parquet: ???
-  include_support: true
   logging_mode: online
   upload_checkpoints: true
   seed: 42

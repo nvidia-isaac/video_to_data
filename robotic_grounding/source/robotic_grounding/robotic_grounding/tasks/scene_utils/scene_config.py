@@ -450,19 +450,9 @@ class SceneConfig:
 
     @staticmethod
     def _build_fixed_objects(motion_file: str) -> list[ObjectConfig]:
-        """Auto-discover fixed objects (support surfaces) from the motion file path."""
-        fixed: list[ObjectConfig] = []
-        support_path = _discover_support_surface(motion_file)
-        if support_path is not None:
-            fixed.append(
-                ObjectConfig(
-                    name="support_surface",
-                    usd_path=support_path,
-                    init_pos=[0.0, 0.0, 0.0],
-                    init_rot=[1.0, 0.0, 0.0, 0.0],
-                )
-            )
-        return fixed
+        """Return fixed scene objects for the motion file (none by default)."""
+        del motion_file
+        return []
 
     @staticmethod
     def _build_episode_length_s(data: dict) -> float:
@@ -547,35 +537,6 @@ def _load_body_pose(data: dict, obj: ObjectConfig, body_index: int) -> None:
         frame0 = body_rot[0][0]
         if body_index < len(frame0):
             obj.init_rot = list(frame0[body_index])
-
-
-def _discover_support_surface(motion_file: str) -> str | None:
-    """Find reconstructed support surface USDA from partitioned parquet path.
-
-    A sequence may be retargeted to several embodiments whose placement worlds differ
-    in scale (the whole-body retarget shrinks the scene into the robot's workspace,
-    the floating-hand one does not), so a single shared surface cannot serve both.
-    Prefer a robot-specific ``<seq>_<robot>_support.usda`` when present and fall back
-    to the shared ``<seq>_support.usda``.
-    """
-    path = Path(motion_file).resolve()
-    parents = [path] + list(path.parents)
-    robot_name = next(
-        (p.name.split("=", 1)[1] for p in parents if p.name.startswith("robot_name=")),
-        None,
-    )
-    for parent in parents:
-        if parent.name.startswith("sequence_id="):
-            seq_id = parent.name.split("=", 1)[1]
-            stage_dir = parent.parent.parent / "reconstructed_stage"
-            candidates = [stage_dir / f"{seq_id}_support.usda"]
-            if robot_name:
-                candidates.insert(0, stage_dir / f"{seq_id}_{robot_name}_support.usda")
-            for support_path in candidates:
-                if support_path.exists():
-                    return str(support_path)
-            return None
-    return None
 
 
 def discover_motion_files(motion_dir: str, robot_name: str | None = None) -> list[str]:

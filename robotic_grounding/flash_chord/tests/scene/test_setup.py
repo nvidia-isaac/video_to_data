@@ -17,7 +17,6 @@ def test_setup_scene_forwards_explicit_task_and_scene_inputs(monkeypatch):
 
     requested = Path("input/reference")
     resolved = Path("/resolved/reference/data.parquet")
-    support = Path("/resolved/support.usda")
     reference = _reference(resolved)
     embodiment = object()
     collision = object()
@@ -33,7 +32,6 @@ def test_setup_scene_forwards_explicit_task_and_scene_inputs(monkeypatch):
         return scene
 
     monkeypatch.setattr(setup, "load_reference", load_reference)
-    monkeypatch.setattr(setup, "support_usda_for_reference", lambda bound_reference: support)
     monkeypatch.setattr(setup, "build_scene", build_scene)
 
     result = setup.setup_scene(
@@ -43,7 +41,6 @@ def test_setup_scene_forwards_explicit_task_and_scene_inputs(monkeypatch):
         embodiment=embodiment,
         collision=collision,
         world_count=4096,
-        include_support=True,
         decompose_objects=False,
         contact_friction=0.5,
         object_free_joint_damping=0.01,
@@ -55,7 +52,6 @@ def test_setup_scene_forwards_explicit_task_and_scene_inputs(monkeypatch):
         reference,
         {
             "world_count": 4096,
-            "support_usda": support,
             "collision": collision,
             "decompose_objects": False,
             "contact_friction": 0.5,
@@ -64,70 +60,10 @@ def test_setup_scene_forwards_explicit_task_and_scene_inputs(monkeypatch):
     )
     assert result.parquet_path == resolved
     assert result.reference is reference
-    assert result.support_usda == support
     assert result.scene is scene
 
 
-def test_setup_scene_requires_configured_support_before_building(monkeypatch):
-    from flash_chord.scene import setup
-
-    reference = _reference(Path("/resolved/reference/data.parquet"))
-    monkeypatch.setattr(setup, "load_reference", lambda *args, **kwargs: reference)
-    monkeypatch.setattr(setup, "support_usda_for_reference", lambda bound_reference: None)
-    monkeypatch.setattr(
-        setup,
-        "build_scene",
-        lambda *args, **kwargs: pytest.fail("scene construction must not run without configured support"),
-    )
-
-    with pytest.raises(FileNotFoundError, match="no support asset could be resolved"):
-        setup.setup_scene(
-            parquet="reference",
-            control_fps=20.0,
-            motion_speed=1.0,
-            embodiment=object(),
-            collision=object(),
-            world_count=1,
-            include_support=True,
-            decompose_objects=True,
-        )
-
-
-def test_setup_scene_skips_support_resolution_when_disabled(monkeypatch):
-    from flash_chord.scene import setup
-
-    reference = _reference(Path("/resolved/reference/data.parquet"))
-    scene = object()
-    build_kwargs = {}
-    monkeypatch.setattr(setup, "load_reference", lambda *args, **kwargs: reference)
-    monkeypatch.setattr(
-        setup,
-        "support_usda_for_reference",
-        lambda bound_reference: pytest.fail("disabled support must not be resolved"),
-    )
-
-    def build_scene(*args, **kwargs):
-        build_kwargs.update(kwargs)
-        return scene
-
-    monkeypatch.setattr(setup, "build_scene", build_scene)
-    result = setup.setup_scene(
-        parquet="reference",
-        control_fps=None,
-        motion_speed=1.0,
-        embodiment=object(),
-        collision=object(),
-        world_count=1,
-        include_support=False,
-        decompose_objects=True,
-    )
-
-    assert result.support_usda is None
-    assert result.scene is scene
-    assert build_kwargs["support_usda"] is None
-
-
-def test_setup_scene_applies_reference_window_before_support_and_scene_binding(monkeypatch):
+def test_setup_scene_applies_reference_window_before_scene_binding(monkeypatch):
     from flash_chord.scene import setup
 
     source = _reference(Path("/resolved/reference/data.parquet"))
@@ -141,7 +77,6 @@ def test_setup_scene_applies_reference_window_before_support_and_scene_binding(m
         return windowed
 
     monkeypatch.setattr(setup, "frame_window", frame_window)
-    monkeypatch.setattr(setup, "support_usda_for_reference", lambda reference: None)
     monkeypatch.setattr(
         setup,
         "build_scene",
@@ -155,7 +90,6 @@ def test_setup_scene_applies_reference_window_before_support_and_scene_binding(m
         embodiment=object(),
         collision=object(),
         world_count=1,
-        include_support=False,
         decompose_objects=True,
         motion_start_frame=300,
         motion_end_frame=-1,
