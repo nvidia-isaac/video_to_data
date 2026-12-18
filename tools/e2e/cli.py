@@ -172,7 +172,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--accept-nvidia-model-eula",
         action="store_true",
         default=None,
-        help="accept the NVIDIA Open Model License for FoundationPose weights",
+        help=argparse.SUPPRESS,
     )
 
     subparsers.add_parser(
@@ -192,7 +192,7 @@ def build_parser() -> argparse.ArgumentParser:
         "--skip-object-scale-estimation",
         action="store_true",
         default=None,
-        help="trust --object-mesh scale directly instead of estimating scale with MoGe/FoundationPose",
+        help="trust --object-mesh scale directly instead of estimating scale with Point2Pose and metric depth",
     )
     solver = reconstruct.add_mutually_exclusive_group()
     solver.add_argument(
@@ -721,15 +721,6 @@ def main(argv: Sequence[str] | None = None) -> int:
                     default=False,
                 )
             )
-            accept_nvidia_model_eula = bool(
-                _stage_value(
-                    args,
-                    config,
-                    "setup",
-                    "accept_nvidia_model_eula",
-                    default=False,
-                )
-            )
             parameters: dict[str, Any] = {
                 "mano_dir": mano,
                 "runtime": runtime_backend,
@@ -737,7 +728,6 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "image_version": image,
                 "gpu": gpu,
                 "skip_reconstruction": skip_reconstruction,
-                "accept_nvidia_model_eula": accept_nvidia_model_eula,
             }
             inputs: dict[str, Path] = {"mano_dir": mano}
             if groot is not None:
@@ -764,7 +754,6 @@ def main(argv: Sequence[str] | None = None) -> int:
                 setup_stages(
                     config,
                     skip_reconstruction=skip_reconstruction,
-                    accept_nvidia_model_eula=accept_nvidia_model_eula,
                 )
             )
         elif args.command == "doctor":

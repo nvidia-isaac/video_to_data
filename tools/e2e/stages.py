@@ -167,7 +167,6 @@ def setup_stages(
     config: E2EConfig,
     *,
     skip_reconstruction: bool = False,
-    accept_nvidia_model_eula: bool = False,
 ) -> list[Stage]:
     """Build setup stages for reconstruction and robotic-grounding runtimes."""
     weight_command = [
@@ -176,8 +175,6 @@ def setup_stages(
         "--mode",
         "vidihand_sam3",
     ]
-    if accept_nvidia_model_eula:
-        weight_command.append("--accept-nvidia-model-eula")
 
     if config.runtime_backend == "uv":
         uv_env = _uv_runtime_env(config)
@@ -500,6 +497,8 @@ def reconstruct_stages(config: E2EConfig) -> list[Stage]:
         output,
         "--reference_frame",
         "0",
+        "--point2pose_weights",
+        "data/weights/point2pose",
         "--undistort",
         "--hand_tracking",
         "vidihand",

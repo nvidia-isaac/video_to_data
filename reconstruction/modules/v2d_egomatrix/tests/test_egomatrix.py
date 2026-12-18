@@ -244,7 +244,31 @@ def test_malformed_haco_is_not_silently_replaced(tmp_path):
         load_haco(path, ["right"], (6, 778))
 
 
-def test_host_pipeline_uses_anchored_depth_and_refreshes_old_bundle(tmp_path, monkeypatch):
+def test_monocular_host_never_imports_legacy_tracker():
+    import subprocess
+
+    pytest.importorskip("v2d.pipelines.run_ego_wilor")
+    subprocess.run(
+        [
+            sys.executable,
+            "-c",
+            """
+import sys
+class BlockLegacy:
+    def find_spec(self, fullname, path, target=None):
+        if fullname.startswith("v2d.foundation_pose"):
+            raise AssertionError(fullname)
+sys.meta_path.insert(0, BlockLegacy())
+from v2d.pipelines.run_ego_reconstruction import _import_run_ego_wilor
+assert callable(_import_run_ego_wilor())
+""",
+        ],
+        check=True,
+    )
+
+
+@pytest.mark.parametrize("stage", ["provided", "pass1", "pass2"])
+def test_host_pipeline_uses_anchored_depth_and_refreshes_old_bundle(tmp_path, monkeypatch, stage):
     """Stub only perception/tracking, execute both real stages via the uv adapter."""
     import shutil
     from pathlib import Path
@@ -269,9 +293,44 @@ def test_host_pipeline_uses_anchored_depth_and_refreshes_old_bundle(tmp_path, mo
         assert Path(kwargs["align_to_depth_folder"]) == tmp_path / "egomatrix/depth"
         shutil.copytree(tmp_path / "slam", kwargs["poses_folder"])
 
+    calls = []
+
     def fake_tracker(**kwargs):
-        assert Path(kwargs["depth_folder"]) == tmp_path / "egomatrix/depth"
-        shutil.copytree(tmp_path / "poses", kwargs["poses_dir"])
+        assert Path(kwargs["depth_dir"]) == tmp_path / "egomatrix/depth"
+        folder = Path(kwargs["output_dir"])
+        calls.append(folder.name)
+        assert kwargs["trust_scale"] == (stage == "provided")
+        assert Path(kwargs["slam_dir"]).parent == folder.parent
+        assert kwargs["weights_dir"].endswith("point2pose")
+        assert kwargs["mano_assets_root"]
+        shutil.copytree(tmp_path / "poses", folder / "poses")
+        shutil.copytree(tmp_path / "poses", folder / "measured")
+        (folder / "measured/000002.json").unlink()
+        shutil.copy2(kwargs["mesh_path"], folder / "mesh.obj")
+        (folder / "tracking.json").write_text(
+            json.dumps(
+                {
+                    "backend": "point2pose",
+                    "mode": ["visual", "visual", "hand", "reacquired", "visual", "visual"],
+                    "mesh_scale": 1.0,
+                }
+            )
+        )
+
+    def fake_views(**kw):
+        if "object_poses_dir" in kw:
+            measured = Path(kw["object_poses_dir"])
+            assert measured.name == "measured" and not (measured / "000002.json").exists()
+        return {"mode": "test", "metadata": {}, "views": [{"frame_index": 0}]}
+
+    def fake_reconstruct(**kw):
+        shutil.copy2(tmp_path / "box.obj", kw["mesh_path"])
+        Transform3d.from_matrix(np.eye(4)).save(kw["transform_path"])
+
+    monkeypatch.setattr(upstream, "select_static_views", fake_views)
+    monkeypatch.setattr(upstream, "select_tracked_object_views", fake_views)
+    monkeypatch.setattr(upstream, "should_run_second_pass", lambda *a, **kw: stage == "pass2")
+    monkeypatch.setattr(upstream, "run_reconstruct_object", fake_reconstruct)
 
     def fake_scene(**kwargs):
         assert Path(kwargs["depth_dir"]) == tmp_path / "egomatrix/depth"
@@ -287,12 +346,7 @@ def test_host_pipeline_uses_anchored_depth_and_refreshes_old_bundle(tmp_path, mo
     monkeypatch.setattr(exporter, "_write_three_vendor_assets", lambda _: None)
     monkeypatch.setattr(upstream, "run_gaussian_wrapping_scene", fake_scene)
     monkeypatch.setattr(upstream, "run_video_to_slam", fake_slam)
-    monkeypatch.setattr(upstream, "run_video_to_poses", fake_tracker)
-    monkeypatch.setattr(
-        upstream,
-        "run_ekf_smoothing",
-        lambda **kw: shutil.copytree(kw["poses_dir"], kw["output_dir"]),
-    )
+    monkeypatch.setattr(upstream, "run_point2pose", fake_tracker)
     monkeypatch.setenv("V2D_RUNTIME", "uv")
     monkeypatch.setenv("V2D_UV_ENV_MAP", json.dumps({"v2d_egomatrix": sys.executable}))
     monkeypatch.setattr(
@@ -306,9 +360,11 @@ def test_host_pipeline_uses_anchored_depth_and_refreshes_old_bundle(tmp_path, mo
             "box",
             "--output_dir",
             str(tmp_path),
-            "--object_mesh",
-            str(tmp_path / "box.obj"),
-            "--skip_object_scale_estimation",
+            *(
+                ["--object_mesh", str(tmp_path / "box.obj"), "--skip_object_scale_estimation"]
+                if stage == "provided"
+                else []
+            ),
             "--run_slam",
             "--run_static_scene",
             "--export_threejs_result",
@@ -326,6 +382,9 @@ def test_host_pipeline_uses_anchored_depth_and_refreshes_old_bundle(tmp_path, mo
     pipeline.run_from_args(pipeline.parse_args())
     bundle = tmp_path / "result_slam_gravity_aligned"
     meta = json.loads((bundle / "manifest.json").read_text())
+    assert calls == (["pass1", "pass2"] if stage == "pass2" else [stage])
+    assert meta["sources"]["object_tracking"]["backend"] == "point2pose"
+    assert meta["egomatrix"]["propagated_frames"] == [2]
     assert meta["sources"]["pipeline"] == "egomatrix"
     assert meta["egomatrix"]["contact_source"] == "geometry"
     assert meta["gravity_alignment"]["target"] == "z_up"
@@ -341,19 +400,18 @@ def test_host_pipeline_uses_anchored_depth_and_refreshes_old_bundle(tmp_path, mo
 
 
 def test_obscured_pose_propagates_world_motion(tmp_path):
-    from v2d.egomatrix.lib.run import object_baseline
+    from v2d.egomatrix.lib.object_motion import Observation, initialize
 
-    model = sequence(tmp_path)
-    anchor(tmp_path, tmp_path / "egomatrix", model)
+    sequence(tmp_path)
     with np.load(tmp_path / "egomatrix/initial/result.npz") as src:
-        data = dict(src)
-    (tmp_path / "masks/1/000002.png").unlink()
-    data["object_to_camera_transform"][2, 0, 3] = 0.5
-    poses, scale, frames = object_baseline(
-        tmp_path, data, Surface.from_obj(tmp_path / "box.obj"), data["object_is_valid"], True
+        cameras = src["camera_to_world_transform"]
+        obs = [Observation(t, None, None, None, 0) for t in src["object_to_camera_transform"]]
+    obs[2] = None
+    poses, mode, _ = initialize(
+        obs, cameras, [{}] * len(obs), Surface.from_obj(tmp_path / "box.obj"), 1
     )
-    assert frames == [2] and scale == 1
-    world = data["camera_to_world_transform"] @ poses
+    assert mode[2:4].tolist() == ["hold", "reacquired"]
+    world = cameras @ poses
     np.testing.assert_allclose(world[2], world[1], atol=1e-6)
 
 
@@ -422,7 +480,9 @@ def test_object_scale_baked_once_and_no_contact_without_evidence(tmp_path):
     anchor(root, root / "egomatrix", model)
     path = root / "egomatrix/initial/manifest.json"
     meta = json.loads(path.read_text())
-    meta["sources"]["trust_object_scale"] = False
+    meta["sources"]["object_tracking"] = {"backend": "point2pose", "mesh_scale": 1.08}
+    mesh_path = root / "egomatrix/initial/mesh.obj"
+    trimesh.load(mesh_path, force="mesh").apply_scale(1.08).export(mesh_path)
     path.write_text(json.dumps(meta))
     for frame in (root / "egomatrix/depth").glob("*.png"):
         depth = DepthImage.load(str(frame)).depth

@@ -4,7 +4,7 @@
 
 Runs the modernized monocular egocentric reconstruction stack:
 AnyCalib -> Depth Pro 2-L -> ViDiHand2 -> SAM 3.1 -> MANO scale -> ViPE4D ->
-GenIA -> FoundationPose -> EgoMatrix refinement -> optional Gaussian Wrapping
+GenIA -> Point2Pose -> EgoMatrix refinement -> optional Gaussian Wrapping
 static scene reconstruction -> GeoCalib gravity alignment -> Three.js scene export.
 
 Run from ``reconstruction/``.
@@ -334,7 +334,7 @@ def _add_weight_args(p: argparse.ArgumentParser) -> None:
         "--genia_low_vram", action=argparse.BooleanOptionalAction, default=None
     )
     p.add_argument("--genia_icp", action="store_true")
-    p.add_argument("--foundation_pose_weights", default="data/weights/foundation_pose")
+    p.add_argument("--point2pose_weights", default="data/weights/point2pose")
     p.add_argument("--anycalib_weights", default="data/weights/anycalib")
     p.add_argument(
         "--vipe4d_weights",
@@ -599,7 +599,7 @@ def parse_args() -> argparse.Namespace:
     p.add_argument(
         "--skip_object_scale_estimation",
         action="store_true",
-        help="For --object_mesh, trust the provided mesh scale and skip Depth Pro 2-L/FoundationPose scale estimation.",
+        help="For --object_mesh, trust the provided mesh scale and skip Depth Pro 2-L/Point2Pose scale estimation.",
     )
     p.add_argument(
         "--hand_tracking",
@@ -642,7 +642,6 @@ def parse_args() -> argparse.Namespace:
         help="Reconstruct the static background scene mesh and Gaussians with Gaussian Wrapping.",
     )
     p.add_argument("--export_threejs_result", action="store_true")
-    p.add_argument("--reregister_iou_thresh", type=float, default=0.3)
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--dev", action="store_true")
 
@@ -703,7 +702,7 @@ def _validate_args(args: argparse.Namespace) -> None:
         else:
             print(
                 "INFO: --object_mesh will skip GenIA mesh generation but still run "
-                "Depth Pro 2-L/FoundationPose object scale estimation. Pass "
+                "Depth Pro 2-L/Point2Pose object scale estimation. Pass "
                 "--skip_object_scale_estimation to trust the provided scale directly."
             )
     elif args.skip_object_scale_estimation:
@@ -751,8 +750,7 @@ def _run_vidihand(args: argparse.Namespace) -> Path:
         genia_depth_backend=args.genia_depth_backend,
         genia_low_vram=args.genia_low_vram,
         genia_icp=args.genia_icp,
-        foundation_pose_weights=args.foundation_pose_weights,
-        reregister_iou_thresh=args.reregister_iou_thresh,
+        point2pose_weights=args.point2pose_weights,
         run_slam=args.run_slam,
         vipe4d_weights=args.vipe4d_weights,
         bg_init_stride=args.bg_init_stride,

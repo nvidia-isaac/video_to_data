@@ -4,8 +4,8 @@
 
 This entry point is the object-mesh variant of run_ego_wilor.py. It still uses
 --object_prompt for SAM 3.1 object masks, but it skips GenIA/SAM3D mesh
-generation and FoundationPose scale estimation. The provided OBJ is tracked
-directly and its scale is treated as authoritative.
+generation. Point2Pose estimates the OBJ scale from depth unless the caller
+supplies --skip_object_scale_estimation for an OBJ already measured in metres.
 
 Run from reconstruction/:
 

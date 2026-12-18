@@ -42,8 +42,19 @@ def main(argv: Sequence[str] | None = None) -> int:
         optional = args.bundle.resolve() / rel
         if optional.is_file():
             print(f"  {rel}: {optional.stat().st_size} bytes")
+    manifest = json.loads((args.bundle / "manifest.json").read_text())
+    tracking = manifest.get("sources", {}).get("object_tracking", {})
+    if tracking.get("backend") == "point2pose":
+        counts = tracking["counts"]
+        measured = counts.get("visual", 0) + counts.get("reacquired", 0)
+        print(
+            f"Point2Pose mesh scale {tracking['mesh_scale']:.5f}, "
+            f"{measured} measured frames ({counts.get('reacquired', 0)} reacquired), "
+            f"{counts.get('hand', 0)} hand-assisted, {counts.get('hold', 0)} held, "
+            f"{counts.get('missing', 0)} missing"
+        )
     if (args.bundle / "contacts.npz").is_file():
-        info = json.loads((args.bundle / "manifest.json").read_text()).get("egomatrix", {})
+        info = manifest.get("egomatrix", {})
         if info:
             print(f"EgoMatrix scale {info['depth_scale']:.5f}, contact source {info['contact_source']}")
             for side in ("left", "right"):

@@ -261,6 +261,7 @@ HTML = """<!doctype html>
       const frame = data.frames[i];
       document.getElementById("frameSlider").value = i;
       setMatrix(objectMesh, frame.object_to_world);
+      applyVisibility();
 
       depthGeom.setAttribute("position", new THREE.Float32BufferAttribute(frame.depth.points.flat(), 3));
       depthGeom.setAttribute("color", new THREE.Float32BufferAttribute(frame.depth.colors.flat(), 3));
@@ -306,16 +307,18 @@ HTML = """<!doctype html>
             .map(([side, hand]) => side + (hand.contact ? " grasp (" + hand.contact_targets.length + ")" : " free"))
             .join(", ")
         : "";
+      const trackingText = frame.tracking_mode ? " | object " + frame.tracking_mode : "";
       const handMode = data.meta.hand_mesh_status;
       const sceneFaces = data.static_scene_mesh ? data.static_scene_mesh.faces.length : 0;
       document.getElementById("stats").textContent =
-        `frame ${frame.frame_index} | depth points ${frame.depth.points.length} | object faces ${data.object_mesh.faces.length} | scene faces ${sceneFaces} | hands ${handMode}${contactText}`;
+        `frame ${frame.frame_index} | depth points ${frame.depth.points.length} | object faces ${data.object_mesh.faces.length} | scene faces ${sceneFaces} | hands ${handMode}${trackingText}${contactText}`;
     }
 
     function applyVisibility() {
       if (staticSceneMesh) staticSceneMesh.visible = document.getElementById("showScene").checked;
       depthPoints.visible = document.getElementById("showDepth").checked;
-      objectMesh.visible = document.getElementById("showObject").checked;
+      objectMesh.visible = document.getElementById("showObject").checked
+        && data.frames[Number(slider.value)].object_valid;
       handGroups.left.visible = document.getElementById("showHands").checked;
       handGroups.right.visible = document.getElementById("showHands").checked;
       contactPoints.visible = document.getElementById("showContacts").checked;
@@ -340,7 +343,6 @@ HTML = """<!doctype html>
     });
 
     setFrame(0);
-    applyVisibility();
     function animate() {
       requestAnimationFrame(animate);
       controls.update();
@@ -721,6 +723,7 @@ def export_scene(
     manifest = _load_json(result_dir / "manifest.json") if (result_dir / "manifest.json").exists() else {}
     n_frames = int(arrays["camera_to_world_transform"].shape[0])
     frame_ids = _frame_indices(n_frames, frames, num_frames, manifest)
+    tracking_modes = (manifest.get("sources") or {}).get("object_tracking", {}).get("mode", [])
     contacts = {}
     if (result_dir / "contacts.npz").exists():
         from v2d.common.interaction import load_contacts
@@ -778,6 +781,8 @@ def export_scene(
             "frame_index": int(idx),
             "camera_to_world": _round_array(c2w, 6),
             "object_to_world": _round_array(arrays["object_to_world_transform"][idx], 6),
+            "object_valid": all(bool(arrays[key][idx]) for key in ("object_is_valid", "camera_is_valid") if key in arrays),
+            "tracking_mode": tracking_modes[idx] if idx < len(tracking_modes) else None,
             "intrinsics": intr,
             "hands": hands,
             "depth": depth,

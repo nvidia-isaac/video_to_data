@@ -13,71 +13,13 @@ import torch
 from scipy.spatial.transform import Rotation
 from v2d.common.mano import load_mano_right_model
 from v2d.common.result_bundle import (
-    _copy_mesh_assets,
     _estimate_world_gravity_and_forward_from_result,
 )
 
 from .contacts import adjacency, contact_intervals
 from .geometry import Mano, Surface, array, rotation, vertex_normals
-from .observations import SIDES, anchor, load_depth, mask, read_views
+from .observations import SIDES, anchor, read_views
 from .optimizer import Hand, Scene, align, coarse, fine
-
-
-def object_baseline(root, data, mesh, valid, trust_scale):
-    """Refit one uniform scale from visible surface extent. Hold through occlusion."""
-    poses = data["object_to_camera_transform"].copy()
-    world = data["camera_to_world_transform"]
-    k = data["camera_intrinsics"]
-    track = str(int(json.loads((root / "object_track.json").read_text())["object_id"]))
-    area = np.zeros(len(valid))
-    ratios = []
-    for t in np.flatnonzero(valid):
-        name = f"{t:06d}.png"
-        path = root / "egomatrix" / "depth" / name
-        d = load_depth(path)
-        visible = mask(root / "masks" / track / name, d.shape)
-        area[t] = visible.sum()
-        if trust_scale or area[t] < 64:
-            continue
-        y, x = np.nonzero(visible & np.isfinite(d) & (d > 0))
-        if len(x) < 64:
-            continue
-        ids = np.linspace(0, len(x) - 1, min(512, len(x)), dtype=int)
-        x, y = x[ids], y[ids]
-        rays = np.column_stack(((x - k[2]) / k[0], (y - k[3]) / k[1], np.ones(len(x))))
-        r = poses[t, :3, :3]
-        origin = -poses[t, :3, 3] @ r
-        _, z, _ = mesh.tree.intersect_ray_first(
-            mesh.v, mesh.f, np.tile(origin, (len(x), 1)).astype(float), rays @ r
-        )
-        ok = (z > 0) & np.isfinite(z)
-        if ok.mean() < 0.5:
-            continue
-
-        def extent(depth):
-            points = rays[ok] * depth[ok, None]
-            return np.linalg.norm(
-                np.percentile(points, 95, axis=0) - np.percentile(points, 5, axis=0)
-            )
-
-        # The FP mesh is already metric. Reject frames with unreliable depth
-        # spread (e.g. mask leaks onto the far background).
-        ratio = extent(d[y, x]) / max(extent(z), 1e-8)
-        if 0.8 < ratio < 1.25:
-            ratios.append(ratio)
-    scale = float(np.median(ratios)) if len(ratios) >= 3 else 1.0
-    poses[valid, :3, 3] *= scale
-    median = np.median(area[area > 0]) if area.any() else 0
-    propagated = []
-    for t in np.flatnonzero(valid):
-        if not t or not valid[t - 1] or area[t] >= 0.15 * median and area[t] > 0:
-            continue
-        prior = np.linalg.inv(world[t]) @ world[t - 1] @ poses[t - 1]
-        if area[t] >= max(16, 0.03 * median):
-            prior[:3, 3] += np.clip(poses[t, :3, 3] - prior[:3, 3], -0.01, 0.01)
-        poses[t] = prior
-        propagated.append(int(t))
-    return poses, scale, propagated
 
 
 def load_haco(path, sides, shape):
@@ -171,11 +113,12 @@ def reconstruct(root, output, model, haco_npz, coarse_steps, local_steps, device
     haco = load_haco(haco_npz, hands, (len(valid), len(model["v_template"])))
     mesh = Surface.from_obj(initial / "mesh.obj")
     sources = manifest["sources"]
-    poses, scale, propagated = object_baseline(
-        root, data, mesh, valid, sources.get("trust_object_scale", False)
-    )
-    if scale != 1:
-        mesh = Surface(mesh.v * scale, mesh.f)
+    # Point2Pose already resolved the scale and occlusions in the shared metric frame.
+    poses = data["object_to_camera_transform"]
+    tracking = sources.get("object_tracking", {})
+    propagated = [
+        i for i, state in enumerate(tracking.get("mode", [])) if state in ("hold", "hand")
+    ]
     views, proximity, near = read_views(
         root, data, {s: array(h.vertices()) for s, h in hands.items()}, device
     )
@@ -201,7 +144,7 @@ def reconstruct(root, output, model, haco_npz, coarse_steps, local_steps, device
     report.update(
         {
             "contact_source": "haco" if haco else "geometry",
-            "object_scale_correction": scale,
+            "object_scale_correction": tracking.get("mesh_scale", 1.0),
             "propagated_frames": propagated,
             "coarse_steps": coarse_steps,
             "local_steps": local_steps,
@@ -253,11 +196,6 @@ def reconstruct(root, output, model, haco_npz, coarse_steps, local_steps, device
         if x.dtype.kind == "f" and not np.isfinite(x).all():
             raise FloatingPointError(f"EgoMatrix produced non-finite {name}")
     shutil.copytree(initial, output, dirs_exist_ok=True)
-    if scale != 1:
-        _copy_mesh_assets(str(initial / "mesh.obj"), str(output), vertex_scale=scale)
-        applied = np.array(sources["object_mesh_vertex_scale_applied"]) * scale
-        sources["object_mesh_vertex_scale_applied"] = applied.tolist()
-        manifest["mesh"]["vertex_scale_applied"] = applied.tolist()
     sources["pipeline"] = "egomatrix"
     manifest["egomatrix"] = report
     np.savez_compressed(output / "contacts.npz", **info)

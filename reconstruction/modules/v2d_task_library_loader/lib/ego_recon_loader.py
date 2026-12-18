@@ -61,7 +61,7 @@ from robotic_grounding.retarget import HUMAN_MOTION_DATA_DIR  # noqa: E402
 from robotic_grounding.retarget.dataset_registry import get_dataset_config  # noqa: E402
 from robotic_grounding.retarget.naming import make_usd_safe  # noqa: E402
 from scipy.spatial.transform import Rotation  # noqa: E402
-from v2d.common.interaction import fill_hand_gaps, load_contacts  # noqa: E402
+from v2d.common.interaction import fill_hand_gaps, load_contacts, object_reference  # noqa: E402
 from v2d.task_library_loader.lib.dataset_loader_base import (  # noqa: E402
     DatasetLoaderBase,
     SequenceInfo,
@@ -170,7 +170,7 @@ class EgoReconDatasetLoader(DatasetLoaderBase):
 
         src: EgoReconSequenceSource = sequence_info.source
         with np.load(src.npz_path) as npz:
-            T0 = npz["object_to_world_transform"][0].astype(np.float64)
+            T0 = object_reference(npz)[0]
         mesh = trimesh.load(str(src.mesh_path))
         if isinstance(mesh, trimesh.Scene):
             mesh = mesh.dump(concatenate=True)
@@ -442,7 +442,7 @@ class EgoReconDatasetLoader(DatasetLoaderBase):
         """Single rigid object pose from object_to_world_transform."""
         src: EgoReconSequenceSource = sequence_info.source
         with np.load(src.npz_path) as npz:
-            poses = npz["object_to_world_transform"].astype(np.float64)  # (N,4,4)
+            poses = object_reference(npz)
         # Same ground-alignment as the hands (world' = R_align @ world + t_align).
         R_align, t_align = self._scene_align(sequence_info)
         aligned = poses.copy()
