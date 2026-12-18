@@ -68,6 +68,10 @@ def validate_input_path(name: str, path: str | os.PathLike[str]) -> Path:
     resolved = _absolute(path)
     if name == "video":
         _require_file(resolved, "input video")
+    elif name == "haco_root":
+        _require_nonempty_file(resolved / "release_checkpoint/haco_neurips_hamer_checkpoint.ckpt", "HACO checkpoint")
+    elif name == "haco_npz":
+        _require_nonempty_file(resolved, "HACO probability archive")
     elif name == "object_mesh":
         _require_file(resolved, "object mesh")
     elif name == "mano_dir":
@@ -235,6 +239,8 @@ def validate_config_data(data: Mapping[str, Any]) -> None:
         if key not in {
             "video",
             "object_mesh",
+            "haco_npz",
+            "haco_root",
             "mano_dir",
             "isaac_groot_dir",
             "rl_checkpoint",

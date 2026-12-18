@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 # Download model weights required by run_ego_reconstruction.py
-# (AnyCalib + Depth Pro 2-L + SAM 3.1 + ViDiHand2 + GenIA + FoundationPose + ViPE4D + GeoCalib + gsplat).
+# (AnyCalib + Depth Pro 2-L + SAM 3.1 + ViDiHand2 + GenIA + Point2Pose + ViPE4D + GeoCalib + gsplat).
 #
 # Run from reconstruction/ or repo root after building containers (Docker) or
 # provisioning uv environments (V2D_RUNTIME=uv).
@@ -16,10 +16,8 @@ cd "$SCRIPT_DIR/.."
 PYTHON_BIN="${PYTHON:-python3}"
 
 MODE="vidihand_sam3"
-# FoundationPose model-license acceptance must always be explicit.
-ACCEPT_NVIDIA_MODEL_EULA=false
 usage() {
-  echo "Usage: $0 [--mode vidihand_sam3|vidihand_mesh] [--accept-nvidia-model-eula]" >&2
+  echo "Usage: $0 [--mode vidihand_sam3|vidihand_mesh]" >&2
 }
 while [[ $# -gt 0 ]]; do
   case "$1" in
@@ -36,7 +34,7 @@ while [[ $# -gt 0 ]]; do
       shift
       ;;
     --accept-nvidia-model-eula)
-      ACCEPT_NVIDIA_MODEL_EULA=true
+      echo "Ignoring obsolete model EULA flag for backwards compatibility." >&2
       shift
       ;;
     *)
@@ -56,12 +54,8 @@ case "$MODE" in
 esac
 
 run_common_core() {
-  local -a foundation_pose_args=(--output_dir data/weights/foundation_pose)
   "$PYTHON_BIN" -m v2d.depth_pro2.docker.run_download_weights --output_dir data/weights/depth_pro2 --model_preset depthpro2-l
-  if [[ "$ACCEPT_NVIDIA_MODEL_EULA" == true ]]; then
-    foundation_pose_args+=(--accept_nvidia_model_eula)
-  fi
-  "$PYTHON_BIN" -m v2d.foundation_pose.docker.run_download_weights "${foundation_pose_args[@]}"
+  "$PYTHON_BIN" -m v2d.egomatrix.docker.download_point2pose --output_dir data/weights/point2pose
   "$PYTHON_BIN" -m v2d.anycalib.docker.run_download_weights --output_dir data/weights/anycalib
 }
 

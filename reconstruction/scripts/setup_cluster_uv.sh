@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 # Provision per-module isolated uv virtualenvs for modernized Ego Reconstruction
-# (SAM 3.1 + ViDiHand2 + Depth Pro 2-L + GenIA + FoundationPose + ViPE4D + GeoCalib + Gaussian Wrapping + gsplat)
+# (SAM 3.1 + ViDiHand2 + Depth Pro 2-L + GenIA + Point2Pose + ViPE4D + GeoCalib + EgoMatrix + Gaussian Wrapping + gsplat)
 # on a shared-storage Linux GPU cluster without Docker or sudo.
 #
 # Usage:
@@ -123,8 +123,8 @@ build_v2d_host() {
     -e "$MODS/v2d_anycalib/docker" \
     -e "$MODS/v2d_geocalib/docker" \
     -e "$MODS/v2d_vipe4d/docker" \
-    -e "$MODS/v2d_foundation_pose/docker" \
     -e "$MODS/v2d_gaussian_wrapping/docker" \
+    -e "$MODS/v2d_egomatrix/docker" \
     -e "$MODS/v2d_gsplat_refinement/docker" \
     -e "$MODS/v2d_hamer/docker" \
     -e "$MODS/v2d_depth_pro2/docker" \
@@ -219,6 +219,17 @@ build_v2d_hand_utils() {
     -e "$MODS/v2d_common" -e "$MODS/v2d_hamer/lib" -e "$MODS/v2d_wilor/lib"
   printf '{"PYOPENGL_PLATFORM": "egl", "LIBGL_ALWAYS_SOFTWARE": "1", "PATH": "%s"}\n' "$BIN" > "$ENVS/v2d_hand_utils/v2d_env.json"
   PYOPENGL_PLATFORM=egl "$PY" -c "import pyrender, trimesh; from manotorch.manolayer import ManoLayer; from v2d.hamer.lib import align_hands; from v2d.wilor.lib import tracks_interpolate; print('v2d_hand_utils OK')"
+}
+
+build_v2d_egomatrix() {
+  echo ">>> v2d_egomatrix (Python 3.12)"
+  uv venv --python 3.12 --seed "$ENVS/v2d_egomatrix" --allow-existing
+  local PY="$ENVS/v2d_egomatrix/bin/python"
+  uv_install_torch "$PY" "torch==2.7.0+cu128"
+  uv_install_pkgs "$PY" -e "$MODS/v2d_common" -e "$MODS/v2d_egomatrix/lib[replay]"
+  "$PY" -m v2d.egomatrix.lib.install_point2pose
+  "$PY" -c "from point2pose.modules.tracker.tapir_tracker import TapirTracker; from point2pose.modules.register.pnp_cluster_ransac_register import PnPClusterRANSACRegister"
+  "$PY" -m v2d.egomatrix.lib.run --help
 }
 
 build_v2d_gsplat_refinement() {
@@ -406,7 +417,9 @@ EOF
   PYOPENGL_PLATFORM=egl LIDRA_SKIP_INIT=1 "$PY" -c "import torch, kaolin, pytorch3d, nvdiffrast, gsplat, spconv, pyrender, networkx; print('v2d_sam3d OK')"
 }
 
+# Explicit opt-in for legacy multiview workflows.
 build_v2d_foundation_pose() {
+  uv_install_pkgs "$ENVS/v2d_host/bin/python" -e "$MODS/v2d_foundation_pose/docker"
   echo ">>> [11/11] v2d_foundation_pose (Python 3.11)"
   clone_retry https://github.com/NVlabs/nvdiffrast.git "$REPOS/nvdiffrast"
   clone_retry https://github.com/facebookresearch/pytorch3d.git "$REPOS/pytorch3d"
@@ -603,10 +616,10 @@ ALL_MODULES=(
   v2d_vidihand
   v2d_hand_utils
   v2d_gaussian_wrapping
+  v2d_egomatrix
   v2d_gsplat_refinement
   v2d_vipe4d
   v2d_genia
-  v2d_foundation_pose
   v2d_task_library_loader
   v2d_retarget_emr
 )

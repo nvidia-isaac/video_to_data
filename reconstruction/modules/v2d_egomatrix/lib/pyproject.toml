@@ -1,0 +1,32 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "v2d-egomatrix-lib"
+version = "0.1.0"
+description = "EgoMatrix hand-object reconstruction"
+requires-python = ">=3.11"
+dependencies = [
+    "v2d-common",
+    "torch>=2.5",
+    "numpy",
+    "scipy",
+    "Pillow",
+    "trimesh>=4.5",
+    "libigl>=2.6.3,<2.7",
+    "opencv-python-headless>=4.10",
+    "dm-tree>=0.1.8",
+    "einshape==1.0",
+]
+
+[project.optional-dependencies]
+replay = ["yourdfpy>=0.0.60", "pycollada"]
+
+[tool.setuptools]
+packages = ["v2d.egomatrix.lib"]
+
+[tool.setuptools.package-dir]
+"v2d.egomatrix.lib" = "."

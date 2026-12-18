@@ -1535,9 +1535,14 @@ def main(argv: list[str] | None = None) -> int:
         probes = fk_frames_on_model(
             ik._fk, None, q_reduced_out, reduced_indices, probe_names
         )
+        hand_gate = contact_labels.egomatrix_intervals(
+            bundle_dir, frame_indices, num_out, args.source_fps, args.target_fps
+        )
+        # A stationary object can already be grasped. Use measured intervals
+        # when available, still verifying contact on robot FK probes.
         gate = (
             contact_labels.manipulation_window(object_position_out)
-            if args.contact_motion_gate
+            if hand_gate is None and args.contact_motion_gate
             else None
         )
         contacts = contact_labels.compute_contacts(
@@ -1548,6 +1553,7 @@ def main(argv: list[str] | None = None) -> int:
             threshold=args.contact_threshold,
             min_consecutive=args.min_consecutive,
             motion_gate=gate,
+            hand_gate=hand_gate,
         )
         contact_fields = {
             "hand_object_contact_positions": [

@@ -86,6 +86,11 @@ parser.add_argument(
     help="Path to the scene configuration file.",
 )
 parser.add_argument(
+    "--egomatrix_rewards",
+    action="store_true",
+    help="Enable contact tracking and mechanical power costs for EgoMatrix Vega motions.",
+)
+parser.add_argument(
     "--motion_file",
     type=str,
     default=None,
@@ -231,6 +236,11 @@ def main(
         apply_scene_config(
             env_cfg, scene_config, use_primitive_urdfs=args_cli.use_primitive_urdfs
         )
+
+    if args_cli.egomatrix_rewards:
+        if not hasattr(env_cfg.rewards, "enable_egomatrix"):
+            raise ValueError("--egomatrix_rewards requires the Vega Sharpa manipulation task")
+        env_cfg.rewards.enable_egomatrix()
 
     # set max iterations
     agent_cfg.max_iterations = (

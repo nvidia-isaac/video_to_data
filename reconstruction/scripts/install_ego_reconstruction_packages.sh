@@ -20,8 +20,8 @@ echo "Installing host packages for ego reconstruction..."
   -e modules/v2d_anycalib/docker \
   -e modules/v2d_geocalib/docker \
   -e modules/v2d_vipe4d/docker \
-  -e modules/v2d_foundation_pose/docker \
   -e modules/v2d_gaussian_wrapping/docker \
+  -e modules/v2d_egomatrix/docker \
   -e modules/v2d_gsplat_refinement/docker \
   -e modules/v2d_hamer/docker \
   -e modules/v2d_depth_pro2/docker \

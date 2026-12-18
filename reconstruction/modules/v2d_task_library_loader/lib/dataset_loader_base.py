@@ -731,28 +731,48 @@ class DatasetLoaderBase(ABC):
                     for side in ("right", "left"):
                         hand_verts = mano_results[side]["vertices"][frame_id]
                         hand_faces = mano_results[side]["faces"]
-                        hand_normals = trimesh.Trimesh(
-                            vertices=hand_verts.cpu().numpy(),
-                            faces=hand_faces.cpu().numpy(),
-                        ).vertex_normals
-                        hand_normals = (
-                            torch.from_numpy(hand_normals).float().to(device)
-                        )  # point outward
-                        (
-                            _,
-                            _,
-                            object_contact_part_ids,
-                            hand_contact_points_world,
-                            hand_contact_normals_world,
-                            contact_dists,
-                        ) = approximate_contact_with_id(
-                            frame_poses.object_surface_points_world,
-                            frame_poses.object_surface_normals_world,
-                            frame_poses.object_surface_points_part_ids,
-                            hand_verts,
-                            hand_normals,
-                            threshold=0.01,
+                        # Preserve MANO vertex IDs. Trimesh processing may merge/reorder
+                        # vertices and break the stable contact correspondences.
+                        hand_normals = torch.as_tensor(
+                            trimesh.Trimesh(
+                                vertices=hand_verts.cpu().numpy(),
+                                faces=hand_faces.cpu().numpy(),
+                                process=False,
+                            ).vertex_normals.copy(),
+                            dtype=hand_verts.dtype, device=device,
                         )
+                        stable = raw_data.get("stable_contacts")
+                        object_points = frame_poses.object_surface_points_world
+                        object_normals = frame_poses.object_surface_normals_world
+                        if stable is not None:
+                            if side in stable:
+                                pose = object_data[sequence_info.object_body_names[0]][0][frame_id]
+                                ids, weights, xyz, normals = stable[side].in_world(frame_id, pose)
+                                object_points = hand_verts.new_tensor(xyz)
+                                object_normals = hand_verts.new_tensor(normals)
+                                # The link reducer uses softmax(-distance).
+                                contact_dists = -hand_verts.new_tensor(weights).log()
+                                object_contact_part_ids = torch.ones(len(ids), device=device)
+                                hand_contact_points_world = hand_verts[ids]
+                                hand_contact_normals_world = hand_normals[ids]
+                            else:
+                                contact_dists = hand_verts.new_empty(0)
+                        else:
+                            (
+                                _,
+                                _,
+                                object_contact_part_ids,
+                                hand_contact_points_world,
+                                hand_contact_normals_world,
+                                contact_dists,
+                            ) = approximate_contact_with_id(
+                                frame_poses.object_surface_points_world,
+                                frame_poses.object_surface_normals_world,
+                                frame_poses.object_surface_points_part_ids,
+                                hand_verts,
+                                hand_normals,
+                                threshold=0.01,
+                            )
                         # Reduce the number of contacts to NUM_MANO_LINKS by averaging the contacts on the same link.
                         hand_link_contact_positions = torch.zeros(
                             (NUM_MANO_LINKS, 3), device=device
@@ -784,8 +804,8 @@ class DatasetLoaderBase(ABC):
                             object_contact_positions, object_contact_normals = (
                                 find_object_contact_positions(
                                     hand_link_contact_positions,
-                                    frame_poses.object_surface_points_world,
-                                    frame_poses.object_surface_normals_world,
+                                    object_points,
+                                    object_normals,
                                 )
                             )
 

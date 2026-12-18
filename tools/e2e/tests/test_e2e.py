@@ -478,7 +478,7 @@ class ConfigTests(Fixture):
             )
         )
 
-    def test_setup_eula_acceptance_is_explicit_and_persisted(self) -> None:
+    def test_obsolete_eula_flag_is_ignored_for_point2pose(self) -> None:
         config = self.make_config("setup-eula")
         with mock.patch.object(cli.Runner, "run_many", return_value=[]) as run_many:
             result = cli.main(
@@ -494,10 +494,8 @@ class ConfigTests(Fixture):
                 ]
             )
         self.assertEqual(result, 0)
-        self.assertTrue(
-            load_config(config.path).stage("setup")["accept_nvidia_model_eula"]
-        )
-        self.assertIn(
+        self.assertNotIn("accept_nvidia_model_eula", load_config(config.path).stage("setup"))
+        self.assertNotIn(
             "--accept-nvidia-model-eula",
             run_many.call_args.args[0][0].commands[2].argv,
         )
@@ -505,7 +503,7 @@ class ConfigTests(Fixture):
         with mock.patch.object(cli.Runner, "run_many", return_value=[]) as run_many:
             result = cli.main(["setup", "--config", str(config.path)])
         self.assertEqual(result, 0)
-        self.assertIn(
+        self.assertNotIn(
             "--accept-nvidia-model-eula",
             run_many.call_args.args[0][0].commands[2].argv,
         )
@@ -560,6 +558,23 @@ class ConfigTests(Fixture):
                 "threejs_scene/index.html",
             },
         )
+
+    def test_inspect_separates_visual_from_propagated_poses(self) -> None:
+        from tools.e2e.inspect_reconstruction import main
+
+        tracking = {
+            "backend": "point2pose",
+            "mesh_scale": 1.25,
+            "counts": {"visual": 5, "reacquired": 1, "hand": 2, "missing": 3},
+        }
+        (self.bundle / "manifest.json").write_text(
+            json.dumps({"sources": {"object_tracking": tracking}})
+        )
+        out = io.StringIO()
+        with redirect_stdout(out):
+            self.assertEqual(main(["--bundle", str(self.bundle)]), 0)
+        self.assertIn("Point2Pose mesh scale 1.25000", out.getvalue())
+        self.assertIn("6 measured frames (1 reacquired), 2 hand-assisted, 0 held, 3 missing", out.getvalue())
 
     def test_import_bundle_is_idempotent_and_rejects_conflicts(self) -> None:
         destination = self.root / "imported"
@@ -1029,6 +1044,35 @@ class StageTests(Fixture):
         self.assertNotIn("--run_gsplat_refinement", command)
         self.assertNotIn("--run_static_scene", command)
         self.assertNotIn("--dev", command)
+
+    def test_egomatrix_forwards_haco_and_tracks_refined_keypoints(self) -> None:
+        config = self.make_ready_config()
+        haco = self.root / "predictions.npz"
+        np.savez(haco, right=np.ones((3, 778), dtype=np.float32))
+        with mock.patch.object(cli.Runner, "run_many", return_value=[]):
+            result = cli.main([
+                "reconstruct", "--config", str(config.path), "--video", str(self.video),
+                "--egomatrix", "--haco-npz", str(haco), "--egomatrix-coarse-steps", "8",
+            ])
+        self.assertEqual(result, 0)
+        loaded = load_config(config.path)
+        stage = reconstruct_stages(loaded)[0]
+        argv = stage.commands[0].argv
+        self.assertEqual(argv[argv.index("--egomatrix_coarse_steps") + 1], "8")
+        self.assertEqual(argv[argv.index("--egomatrix_local_steps") + 1], "1000")
+        self.assertEqual(Path(argv[argv.index("--haco_npz") + 1]), haco)
+        self.assertIn(haco, stage.inputs)
+        contacts = loaded.host_path("bundle") / "contacts.npz"
+        self.assertIn(contacts, stage.outputs)
+        contacts.parent.mkdir(parents=True, exist_ok=True)
+        contacts.touch()
+        for embodiment in ("floating", "vega"):
+            argv = retarget_stages(loaded, embodiment)[1].commands[0].argv
+            self.assertEqual(argv[argv.index("--emr_mode") + 1], "keypoints")
+            training = train_expert_stages(
+                loaded, embodiment, rl_backend="isaac_lab", max_iterations=5, num_envs=16
+            )[0].commands[0].argv
+            self.assertEqual("--egomatrix_rewards" in training, embodiment == "vega")
 
     def test_reconstruct_forwards_gaussian_wrapping_static_scene_options(self) -> None:
         config = self.make_ready_config()
