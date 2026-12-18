@@ -5,7 +5,7 @@ Pipeline: Video → Segment → Depth → 3D Mesh → Scale Align → Track → 
 
 Steps:
   1. Extract frames   — video → frames/
-  2. SAM2             — video + prompts → per-object masks/
+  2. SAM 3.1          — video + prompts → per-object masks/
   3. Depth Pro 2-L    — video → depth/ + intrinsics/
   4. GenIA / SAM3D    — frame[0] + mask[0] → mesh + transform + intrinsics
   5. Simplify mesh    — reduce polygon count for faster tracking
@@ -19,7 +19,7 @@ Run from reconstruction/:
 """
 
 from v2d.pipelines.extract_images import extract_images
-from v2d.sam2.docker.run_video_to_masks import run_video_to_masks
+from v2d.sam3.docker.run_video_to_masks import run_video_to_masks
 from v2d.depth_pro2.docker.run_video_to_depth import run_video_to_depth
 from v2d.genia.docker.run_image_to_mesh import run_image_to_mesh
 from v2d.mesh.docker.run_mesh_simplify import run_mesh_simplify
@@ -84,10 +84,10 @@ def run_video_object_tracking(
     extract_images(video_path, frames_dir)
 
     # # -------------------------------------------------------------------------
-    # # Step 2: SAM2 segmentation
+    # # Step 2: SAM 3.1 segmentation
     # #   Video + prompts → masks/{object_id}/{000000,...}.png
     # # -------------------------------------------------------------------------
-    print("Step 2: SAM2 segmentation...")
+    print("Step 2: SAM 3.1 segmentation...")
     run_video_to_masks(
         video_path=video_path,
         prompts_path=prompts_path,
@@ -205,7 +205,7 @@ def main():
         prompts_path="modules/v2d_sam2/assets/test_prompts.json",
         object_id=1,  # chair (object_id=1 in test_prompts.json)
         output_dir="data/outputs/object_tracking",
-        sam2_weights="data/weights/sam2",
+        sam2_weights="data/weights/sam3",
         depth_pro2_weights="data/weights/depth_pro2",
         sam3d_weights="data/weights/genia",
         fp_weights="data/weights/foundation_pose",

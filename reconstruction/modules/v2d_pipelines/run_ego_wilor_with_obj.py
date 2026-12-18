@@ -3,7 +3,7 @@
 """Run the WiLoR ego pipeline with a caller-provided object OBJ.
 
 This entry point is the object-mesh variant of run_ego_wilor.py. It still uses
---object_prompt for GroundingDINO/SAM2 object masks, but it skips SAM3D mesh
+--object_prompt for SAM 3.1 object masks, but it skips GenIA/SAM3D mesh
 generation and FoundationPose scale estimation. The provided OBJ is tracked
 directly and its scale is treated as authoritative.
 

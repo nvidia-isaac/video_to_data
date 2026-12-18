@@ -168,8 +168,10 @@ foundation_stereo:
   baseline: 0.1495617627365213  # overridden from calibration.json at runtime
 
 sam2:
-  checkpoint_path: /data/weights/sam2/sam2.1_hiera_large.pt
-  model_config: configs/sam2.1/sam2.1_hiera_l.yaml
+  checkpoint_path: /data/weights/sam3/sam3.1_multiplex.pt
+  model_config: /data/weights/sam3/config.json
+  repo_id: facebook/sam3.1
+  source: modelscope
   bbox: null
   device: cuda
 

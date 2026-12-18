@@ -27,13 +27,14 @@ def run_mv_videos_to_masks(
 
     run_in_container(
         image=IMAGE_NAME,
-        module="v2d.sam2.lib.mv_videos_to_masks",
+        module="v2d.sam3.lib.mv_videos_to_masks",
         inputs=inputs,
         outputs=outputs,
         dev=dev,
         modules_dir=MODULES_DIR,
         gpus=True,
         env={"PYTHONUNBUFFERED": "1"},
+        pass_hf_token=True,
     )
 
 
@@ -41,18 +42,38 @@ if __name__ == "__main__":
     import argparse
 
     parser = argparse.ArgumentParser(
-        description="Multi-view video/image to masks using SAM2 with detectron2 bbox prompts"
+        description="Multi-view video/image to masks using SAM 3.1 (facebook/sam3.1)"
     )
-    parser.add_argument("--bbox_dir", type=str, required=True,
-                        help="Directory containing per-camera bbox_track .pt files")
-    parser.add_argument("--rgb_dir", type=str, required=True,
-                        help="Directory containing per-camera input frames")
-    parser.add_argument("--output_dir", type=str, required=True,
-                        help="Output directory for per-camera masks")
-    parser.add_argument("--weights_dir", type=str, required=True,
-                        help="Path to SAM2 weights directory")
-    parser.add_argument("--config_path", type=str, default=str(_LIB_CONFIG),
-                        help="Path to config YAML")
+    parser.add_argument(
+        "--bbox_dir",
+        type=str,
+        required=True,
+        help="Directory containing per-camera bbox_track .pt files",
+    )
+    parser.add_argument(
+        "--rgb_dir",
+        type=str,
+        required=True,
+        help="Directory containing per-camera input frames",
+    )
+    parser.add_argument(
+        "--output_dir",
+        type=str,
+        required=True,
+        help="Output directory for per-camera masks",
+    )
+    parser.add_argument(
+        "--weights_dir",
+        type=str,
+        required=True,
+        help="Path to SAM 3.1 weights directory",
+    )
+    parser.add_argument(
+        "--config_path",
+        type=str,
+        default=str(_LIB_CONFIG),
+        help="Path to config YAML",
+    )
     parser.add_argument("--dev", action="store_true")
     args = parser.parse_args()
 

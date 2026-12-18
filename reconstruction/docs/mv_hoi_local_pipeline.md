@@ -16,8 +16,8 @@ The reconstruction runner performs, in order:
 1. rosbag extraction and multi-view preprocessing;
 2. face detection and anonymized-video generation;
 3. Foundation Stereo depth estimation;
-4. Grounding DINO object detection, SAM2 object masks, and FoundationPose;
-5. Detectron2 person tracking, SAM2 human masks, and SAM3D Body optimization;
+4. Grounding DINO object detection, SAM 3.1 object masks, and FoundationPose;
+5. Detectron2 person tracking, SAM 3.1 human masks, and SAM3D Body optimization;
 6. SOMA-X export, ground-plane estimation, and fused-point-cloud export;
 7. human/object Chamfer and silhouette evaluation; and
 8. HOI overlay and Wis3D generation.
@@ -242,8 +242,8 @@ python -m v2d.foundation_stereo.docker.run_download_weights \
 python -m v2d.grounding_dino.docker.run_download_weights \
   --output_dir data/weights/grounding_dino
 
-python -m v2d.sam2.docker.run_download_weights \
-  --output_dir data/weights/sam2
+python -m v2d.sam3.docker.run_download_weights \
+  --output_dir data/weights/sam3
 
 python -m v2d.foundation_pose.docker.run_download_weights \
   --output_dir data/weights/foundation_pose \
@@ -317,7 +317,7 @@ object:
 
 The legacy `object.bbox` field is ignored and removed from the forwarded
 metadata. The supported local runner does not create or consume manual bbox
-labels; Grounding DINO always seeds SAM2 from `object.prompt`.
+labels; Grounding DINO always seeds SAM 3.1 from `object.prompt`.
 
 The object mesh directory must contain the pinned aligned mesh. Put the optional
 BOP-style symmetry annotation beside it so preprocessing carries both files

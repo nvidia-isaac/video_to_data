@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 # Download model weights required by run_ego_reconstruction.py
-# (AnyCalib + Depth Pro 2-L + SAM 3 + ViDiHand2 + GenIA + FoundationPose + ViPE4D + GeoCalib + gsplat).
+# (AnyCalib + Depth Pro 2-L + SAM 3.1 + ViDiHand2 + GenIA + FoundationPose + ViPE4D + GeoCalib + gsplat).
 #
 # Run from reconstruction/ or repo root after building containers (Docker) or
 # provisioning uv environments (V2D_RUNTIME=uv).
@@ -66,7 +66,10 @@ run_common_core() {
 }
 
 run_sam3() {
-  "$PYTHON_BIN" -m v2d.sam3.docker.run_download_weights --output_dir data/weights/sam3
+  "$PYTHON_BIN" -m v2d.sam3.docker.run_download_weights \
+    --output_dir data/weights/sam3 \
+    --repo_id facebook/sam3.1 \
+    --source "${V2D_WEIGHT_SOURCE:-modelscope}"
 }
 
 run_vidihand() {

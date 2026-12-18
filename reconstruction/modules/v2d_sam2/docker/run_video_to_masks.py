@@ -5,7 +5,7 @@ import os
 import shutil
 import tempfile
 
-from v2d.docker.container import run_in_container
+from v2d.docker.container import resolve_runtime, run_in_container
 from v2d.sam2.docker._config import IMAGE_NAME, MODULES_DIR
 
 
@@ -58,7 +58,7 @@ def _rewrite_prompts_for_container(
             os.path.basename(mask_path),
         )
 
-    tempdir = tempfile.mkdtemp(prefix="sam2_prompts_")
+    tempdir = tempfile.mkdtemp(prefix="sam3_prompts_")
     rewritten_path = os.path.join(
         tempdir,
         os.path.basename(prompts_path) or "prompts.json",
@@ -73,25 +73,36 @@ def run_video_to_masks(
     prompts_path: str,
     masks_dir: str,
     weights_dir: str,
+    mask_extension: str = "",
+    output_prob_thresh: float = 0.5,
     dev: bool = False,
 ) -> None:
-    rewritten_path, extra_volumes, tempdir = _rewrite_prompts_for_container(
-        prompts_path,
-    )
+    rewritten_path = prompts_path
+    extra_volumes: list[str] = []
+    tempdir: str | None = None
+    if resolve_runtime(IMAGE_NAME) == "docker":
+        rewritten_path, extra_volumes, tempdir = _rewrite_prompts_for_container(
+            prompts_path,
+        )
     try:
         run_in_container(
             image=IMAGE_NAME,
-            module="v2d.sam2.lib.video_to_masks",
+            module="v2d.sam3.lib.video_to_masks",
             inputs={
                 "video_path": video_path,
                 "prompts_path": rewritten_path,
                 "weights_dir": weights_dir,
             },
             outputs={"masks_dir": masks_dir},
+            extra_args={
+                "mask_extension": mask_extension or None,
+                "output_prob_thresh": output_prob_thresh,
+            },
             dev=dev,
             modules_dir=MODULES_DIR,
             gpus=True,
             extra_volumes=extra_volumes or None,
+            pass_hf_token=True,
         )
     finally:
         if tempdir is not None:
@@ -101,11 +112,23 @@ def run_video_to_masks(
 if __name__ == "__main__":
     import argparse
 
-    parser = argparse.ArgumentParser(description="Process video to masks using SAM2")
+    parser = argparse.ArgumentParser(
+        description="Process video to masks using SAM 3.1 (facebook/sam3.1)"
+    )
     parser.add_argument("--video_path", type=str, required=True, help="Path to input video")
     parser.add_argument("--prompts_path", type=str, required=True, help="Path to prompts JSON file")
     parser.add_argument("--masks_dir", type=str, required=True, help="Output directory for masks")
-    parser.add_argument("--weights_dir", type=str, required=True, help="Path to SAM2 weights directory")
+    parser.add_argument("--weights_dir", type=str, required=True, help="Path to SAM 3.1 weights directory")
+    parser.add_argument("--mask_extension", type=str, default="")
+    parser.add_argument("--output_prob_thresh", type=float, default=0.5)
     parser.add_argument("--dev", action="store_true", help="Mount local modules for development")
     args = parser.parse_args()
-    run_video_to_masks(args.video_path, args.prompts_path, args.masks_dir, args.weights_dir, dev=args.dev)
+    run_video_to_masks(
+        args.video_path,
+        args.prompts_path,
+        args.masks_dir,
+        args.weights_dir,
+        mask_extension=args.mask_extension,
+        output_prob_thresh=args.output_prob_thresh,
+        dev=args.dev,
+    )

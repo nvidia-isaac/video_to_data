@@ -208,7 +208,7 @@ def setup_stages(
                 _command(
                     tuple(weight_command),
                     cwd=RECONSTRUCTION_ROOT,
-                    label="download ViDiHand2 + SAM 3 + GenIA reconstruction weights",
+                    label="download ViDiHand2 + SAM 3.1 + GenIA reconstruction weights",
                     env=weight_env,
                 )
             )
@@ -253,7 +253,7 @@ def setup_stages(
                     "vidihand_sam3",
                 ),
                 cwd=RECONSTRUCTION_ROOT,
-                label="build ViDiHand2 + SAM 3 + GenIA reconstruction images",
+                label="build ViDiHand2 + SAM 3.1 + GenIA reconstruction images",
             ),
             _command(
                 tuple(weight_command),

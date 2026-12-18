@@ -23,7 +23,7 @@ from v2d.face_detector.docker.run_mv_detect_and_blur_faces import (
 from v2d.foundation_stereo.docker.run_mv_image_list_to_depth import run_mv_image_list_to_depth
 from v2d.grounding_dino.docker.run_mv_image_list_to_object_bboxes import run_mv_image_list_to_object_bboxes
 from v2d.detectron2.docker.run_mv_track_bboxes import run_mv_track_bboxes
-from v2d.sam2.docker.run_mv_videos_to_masks import run_mv_videos_to_masks
+from v2d.sam3.docker.run_mv_videos_to_masks import run_mv_videos_to_masks
 from v2d.foundation_pose.docker.run_mv_videos_to_poses import run_mv_videos_to_poses
 from v2d.sam3d_body.docker.run_mv_optimize_mhr_params import run_mv_optimize_mhr_params
 from v2d.sam3d_body.docker.run_export_soma import run_export_soma
@@ -159,9 +159,9 @@ def main(
             dev=dev,
         )
 
-    # Segment object masks with SAM2
+    # Segment object masks with SAM 3.1
     run_mv_videos_to_masks(
-        weights_dir=os.path.join(RECON_DIR, "data/weights/sam2"),
+        weights_dir=os.path.join(RECON_DIR, "data/weights/sam3"),
         bbox_dir=object_bbox_dir,
         output_dir=sam2_object_dir,
         rgb_dir=preprocess_images_dir,
@@ -191,9 +191,9 @@ def main(
         dev=dev,
     )
 
-    # Segment human masks with SAM2
+    # Segment human masks with SAM 3.1
     run_mv_videos_to_masks(
-        weights_dir=os.path.join(RECON_DIR, "data/weights/sam2"),
+        weights_dir=os.path.join(RECON_DIR, "data/weights/sam3"),
         bbox_dir=detectron2_dir,
         output_dir=sam2_human_dir,
         rgb_dir=preprocess_images_dir,

@@ -109,7 +109,7 @@ from v2d.hamer.docker.run_render_hands_aligned_video import run_render_hands_ali
 from v2d.hamer.docker.run_render_hands_video import run_render_hands_video
 from v2d.mediapipe.docker.run_image_to_hand_bboxes import run_image_to_hand_bboxes
 from v2d.depth_pro2.docker.run_video_to_depth import run_video_to_depth as run_depth_pro2_depth
-from v2d.sam2.docker.run_video_to_masks import run_video_to_masks
+from v2d.sam3.docker.run_video_to_masks import run_video_to_masks
 from v2d.genia.docker.run_image_to_mesh import run_image_to_mesh
 
 
@@ -574,7 +574,7 @@ def run_hand_masks(
         _has_files(os.path.join(masks_dir, d))
         for d in (os.listdir(masks_dir) if os.path.isdir(masks_dir) else [])
     )
-    if not _step("SAM2 mask propagation", sam2_done):
+    if not _step("SAM 3.1 mask propagation", sam2_done):
         run_video_to_masks(
             video_path  = video_path,
             prompts_path= sam2_prompts,
@@ -1001,7 +1001,7 @@ def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--video_path",   required=True)
     p.add_argument("--output_dir",   required=True)
-    p.add_argument("--sam2_weights", default="data/weights/sam2")
+    p.add_argument("--sam3_weights", "--sam2_weights", dest="sam2_weights", default="data/weights/sam3")
     p.add_argument("--reference_frame", type=int, default=0)
     p.add_argument("--selfie", action="store_true",
                    help="Input is from a selfie/front-facing camera (mirrored). "

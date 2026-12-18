@@ -7,7 +7,7 @@ python modules/v2d_pipelines/run_ego_reconstruction.py
 ```
 
 The pipeline runs the modernized monocular 4D reconstruction stack:
-**AnyCalib** (undistortion) -> **Depth Pro 2-L** (temporally consistent depth + intrinsics) -> **SAM 3** (video segmentation)
+**AnyCalib** (undistortion) -> **Depth Pro 2-L** (temporally consistent depth + intrinsics) -> **SAM 3.1** (video segmentation, `facebook/sam3.1` from ModelScope)
 -> **ViDiHand2** (video diffusion 3D hand tracking) -> **GenIA** (multi-view object 3D
 reconstruction) -> **FoundationPose** (6-DoF tracking + EKF) -> **ViPE4D + Pi4** (dynamic SLAM)
 -> **GeoCalib** (gravity alignment) -> optional **gsplat** (2DGS joint pose refinement) ->
@@ -30,7 +30,7 @@ All commands below run from `reconstruction/`.
 - Python 3.10+
 - `ffmpeg` on `PATH`
 - MANO model files (`MANO_LEFT.pkl` and `MANO_RIGHT.pkl` under a `models/` directory)
-- A Hugging Face token (`HF_TOKEN` or `huggingface-cli login`) for gated weights (SAM 3 / GenIA SAM3D checkpoints)
+- A Hugging Face token (`HF_TOKEN` or `huggingface-cli login`) for gated GenIA SAM3D checkpoints (SAM 3.1 downloads directly from [ModelScope `facebook/sam3.1`](https://www.modelscope.cn/models/facebook/sam3.1) by default)
 
 ## 2. Provision Environments
 
@@ -80,7 +80,7 @@ ls -lh assets/airplane.mp4
 
 ## 5. Run The Pipeline
 
-Full prompt-based reconstruction with SAM 3, ViDiHand2, GenIA multi-view object
+Full prompt-based reconstruction with SAM 3.1, ViDiHand2, GenIA multi-view object
 reconstruction, ViPE4D SLAM, GeoCalib gravity alignment, gsplat refinement, and
 Three.js export:
 
@@ -99,7 +99,7 @@ python modules/v2d_pipelines/run_ego_reconstruction.py \
     --dev
 ```
 
-With a provided object mesh override (the prompt is still used for SAM 3 masks and
+With a provided object mesh override (the prompt is still used for SAM 3.1 masks and
 FoundationPose tracking initialization; `--object_mesh` replaces GenIA mesh generation):
 
 ```bash

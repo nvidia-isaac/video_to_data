@@ -34,10 +34,10 @@ def test_all_weight_inputs_are_module_specific_css_urls():
     expected_inputs = {
         "foundation_stereo": (1, "placeholder/foundation_stereo/"),
         "grounding_dino": (1, "placeholder/grounding_dino/"),
-        "sam2_object_masks": (2, "placeholder/sam2/"),
+        "sam2_object_masks": (2, "placeholder/sam3/"),
         "foundation_pose": (4, "placeholder/foundation_pose/"),
         "detectron2": (1, "placeholder/detectron2/"),
-        "sam2_human_masks": (2, "placeholder/sam2/"),
+        "sam2_human_masks": (2, "placeholder/sam3/"),
         "sam3d_body": (3, "placeholder/sam3d_body/"),
     }
     for task_name, (index, url) in expected_inputs.items():
@@ -78,8 +78,8 @@ def test_every_inference_task_validates_its_required_weight_files():
     required = (
         "deployable_foundationstereo_small_576x960_v2.0.onnx",
         "groundingdino_swint_ogc.pth",
-        "sam2.1_hiera_large.pt",
-        "sam2.1_hiera_l.yaml",
+        "sam3.1_multiplex.pt",
+        "config.json",
         "refiner_net.onnx",
         "score_net.onnx",
         "cascade_mask_rcnn_vitdet_b/model_final_435fa9.pkl",

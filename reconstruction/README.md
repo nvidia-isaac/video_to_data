@@ -48,7 +48,8 @@ run_video_to_depth(
 | **v2d_unidepth** | `run_image_to_depth`, `run_video_to_depth`, `run_download_weights`, `run_shell` | Monocular depth estimation | `python -m v2d.unidepth.docker.build` | `python -m v2d.unidepth.docker.run_<tool> --args` |
 | **v2d_moge** | `run_image_to_depth`, `run_video_to_depth`, `run_download_weights`, `run_shell` | Video-to-depth (Midas + MoG) | `python -m v2d.moge.docker.build` | `python -m v2d.moge.docker.run_<tool> --args` |
 | **v2d_geocalib** | `run_video_to_calibration`, `run_download_weights` | GeoCalib camera intrinsics + gravity estimation | `python -m v2d.geocalib.docker.build` | `python -m v2d.geocalib.docker.run_<tool> --args` |
-| **v2d_sam2** | `run_video_to_masks`, `run_mv_videos_to_masks`, `run_annotate`, `run_download_weights`, `run_shell` | SAM2 video segmentation (single + multi-view) | `python -m v2d.sam2.docker.build` | `python -m v2d.sam2.docker.run_<tool> --args` |
+| **v2d_sam3** | `run_video_to_masks`, `run_mv_videos_to_masks`, `run_download_weights` | SAM 3.1 (`facebook/sam3.1` via ModelScope) video & image segmentation (single + multi-view) | `python -m v2d.sam3.docker.build` | `python -m v2d.sam3.docker.run_<tool> --args` |
+| **v2d_sam2** | `run_video_to_masks`, `run_mv_videos_to_masks`, `run_annotate`, `run_download_weights`, `run_shell` | Compatibility shim backed by SAM 3.1 (`facebook/sam3.1` via ModelScope) | `python -m v2d.sam2.docker.build` | `python -m v2d.sam2.docker.run_<tool> --args` |
 | **v2d_sam3d** | `run_image_to_mesh`, `run_render_debug_image`, `run_download_weights`, `run_shell` | 3D mesh from image+mask | `python -m v2d.sam3d.docker.build` | `python -m v2d.sam3d.docker.run_<tool> --args` |
 | **v2d_grounding_dino** | `run_image_to_object_bboxes`, `run_image_list_to_object_bboxes`, `run_video_to_object_bboxes`, `run_mv_image_list_to_object_bboxes`, `run_download_weights`, `run_shell` | Text-guided object detection (single + multi-view) | `python -m v2d.grounding_dino.docker.build` | `python -m v2d.grounding_dino.docker.run_<tool> --args` |
 | **v2d_foundation_stereo** | `run_image_to_depth`, `run_image_list_to_depth`, `run_mv_image_list_to_depth`, `run_export_engine`, `run_download_weights`, `run_shell` | Stereo depth (single + multi-view) | `python -m v2d.foundation_stereo.docker.build` | `python -m v2d.foundation_stereo.docker.run_<tool> --args` |
@@ -239,7 +240,7 @@ Segment Anything Model 2 for video segmentation.
 | `run_video_to_masks` | `run_video_to_masks(video_path, prompts_path, masks_dir, weights_dir, dev=False)` | Generate masks from video using prompts JSON |
 | `run_mv_videos_to_masks` | `run_mv_videos_to_masks(bbox_dir, output_dir, weights_dir, image_dir=None, video_dir=None, config_path=..., dev=False)` | Multi-view segmentation from bbox tracks (`.pt`) or grounding dino JSONs |
 | `run_annotate` | `run_annotate(video_path, prompts_path, port=8080, dev=False)` | Web UI to annotate video and save prompts JSON |
-| `run_download_weights` | `run_download(output_dir, dev=False)` | Download SAM2 model weights |
+| `run_download_weights` | `run_download(output_dir, repo_id="facebook/sam3.1", source="modelscope", dev=False)` | Download SAM 3.1 weights from [ModelScope `facebook/sam3.1`](https://www.modelscope.cn/models/facebook/sam3.1) |
 | `run_shell` | `run_shell(dev=False)` | Interactive bash shell in container |
 
 **Build:** `python -m v2d.sam2.docker.build`
@@ -643,7 +644,7 @@ Post-processing visualization and evaluation for multi-view reconstruction resul
 
 Local Docker-orchestrated multi-view reconstruction for one rosbag sequence.
 The supported object path uses the prompt in `hoi_metadata.yaml` with Grounding
-DINO, followed by SAM2 and FoundationPose. The human path uses Detectron2, SAM2,
+DINO, followed by SAM 3.1 and FoundationPose. The human path uses Detectron2, SAM 3.1,
 and SAM3D Body. Post-processing produces SOMA-X parameters, ground-plane and
 fused-point-cloud outputs, Chamfer and silhouette diagnostics, overlay videos,
 and Wis3D data.

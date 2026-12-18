@@ -272,11 +272,8 @@ RUN cp -r /BundleSDF/BundleTrack /tmp/BundleTrack && \
 RUN git clone https://github.com/NVlabs/FoundationStereo.git /FoundationStereo
 ENV PYTHONPATH=/FoundationStereo/core:$PYTHONPATH
 
-# Install SAM2
-RUN git clone https://github.com/facebookresearch/sam2.git /sam2 && \
-    cd /sam2 && \
-    SAM2_BUILD_CUDA=0 pip install -e ".[notebooks]" && \
-    python3 setup.py build_ext --inplace
+# Note: 2D video segmentation runs in the dedicated v2d_sam3 container
+# (SAM 3.1 facebook/sam3.1 from ModelScope), not inside this BundleSDF image.
 
 # Install RoMa
 RUN git clone https://github.com/Parskatt/RoMa.git /RoMa && \
@@ -299,12 +296,10 @@ WORKDIR /workspace
 # Copy and install shared/runtime packages used by the OSMO HOI workflow.
 COPY v2d_common /workspace/v2d_common
 COPY v2d_mv /workspace/v2d_mv
-COPY v2d_sam2 /workspace/v2d_sam2
 COPY v2d_bundlesdf/__init__.py /workspace/v2d_bundlesdf/__init__.py
 COPY v2d_bundlesdf/lib /workspace/v2d_bundlesdf/lib
 RUN pip install -e "/workspace/v2d_common[io]" \
     -e /workspace/v2d_mv \
-    -e /workspace/v2d_sam2/lib \
     -e /workspace/v2d_bundlesdf/lib
 
 # Copy hoi_object_reconstruction library into the image

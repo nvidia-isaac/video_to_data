@@ -180,7 +180,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
 
     reconstruct = subparsers.add_parser(
-        "reconstruct", help="reconstruct a source video (SAM 3 + ViDiHand2 + GenIA + ViPE4D)"
+        "reconstruct", help="reconstruct a source video (SAM 3.1 + ViDiHand2 + GenIA + ViPE4D)"
     )
     reconstruct.add_argument("--video", type=Path)
     reconstruct.add_argument(

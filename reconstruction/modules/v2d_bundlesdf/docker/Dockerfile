@@ -272,11 +272,8 @@ RUN cp -r /BundleSDF/BundleTrack /tmp/BundleTrack && \
 RUN git clone https://github.com/NVlabs/FoundationStereo.git /FoundationStereo
 ENV PYTHONPATH=/FoundationStereo/core:$PYTHONPATH
 
-# Install SAM2
-RUN git clone https://github.com/facebookresearch/sam2.git /sam2 && \
-    cd /sam2 && \
-    SAM2_BUILD_CUDA=0 pip install -e ".[notebooks]" && \
-    python3 setup.py build_ext --inplace
+# Note: 2D video segmentation runs in the dedicated v2d_sam3 container
+# (SAM 3.1 facebook/sam3.1 from ModelScope), not inside this BundleSDF image.
 
 # Install RoMa
 RUN git clone https://github.com/Parskatt/RoMa.git /RoMa && \

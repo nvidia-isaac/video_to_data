@@ -185,7 +185,7 @@ from v2d.mv.preprocess.docker.run_mv_preprocess import run_mv_preprocess
 from v2d.foundation_stereo.docker.run_mv_image_list_to_depth import run_mv_image_list_to_depth
 from v2d.grounding_dino.docker.run_mv_image_list_to_object_bboxes import run_mv_image_list_to_object_bboxes
 from v2d.detectron2.docker.run_mv_track_bboxes import run_mv_track_bboxes
-from v2d.sam2.docker.run_mv_videos_to_masks import run_mv_videos_to_masks
+from v2d.sam3.docker.run_mv_videos_to_masks import run_mv_videos_to_masks
 from v2d.foundation_pose.docker.run_mv_videos_to_poses import run_mv_videos_to_poses
 from v2d.sam3d_body.docker.run_mv_optimize_mhr_params import run_mv_optimize_mhr_params
 from v2d.mv.postprocess.docker.run_mv_eval_chamfer_object import run_mv_eval_chamfer_object
@@ -215,7 +215,8 @@ from v2d.mv.calibration.docker.run_calibrate_extrinsics import run_calibrate_ext
 | `v2d_moge` | Legacy monocular depth + camera intrinsics from video (MoGe model; retained for `v2d_cari4d`) |
 | `v2d_unidepth` | Monocular depth estimation (UniDepth model) |
 | `v2d_anycalib` | Single-view camera calibration (intrinsics + distortion) and undistortion for image / video / image folder (AnyCalib model) |
-| `v2d_sam2` | Video segmentation with interactive annotation UI. MV: `run_mv_videos_to_masks` (bbox track `.pt` or grounding dino `.json`) |
+| `v2d_sam3` | SAM 3.1 (`facebook/sam3.1` via ModelScope, `sam3.1_multiplex.pt`) Object Multiplex video & image segmentation (PCS text/box + PVS points/masks). MV: `run_mv_videos_to_masks` |
+| `v2d_sam2` | Compatibility shim backed by SAM 3.1 (`facebook/sam3.1` via ModelScope) + interactive annotation UI. MV: `run_mv_videos_to_masks` (bbox track `.pt` or grounding dino `.json`) |
 | `v2d_genia` | Test-time input-aligned single/multi-view 3D object reconstruction (GenIA + frozen SAM 3D Objects, Mesh + canonical 3DGS; supports static & Two-Pass object-local multi-view selection) |
 | `v2d_sam3d` | Legacy single-image 3D mesh reconstruction from image + mask + debug/textured video renderers |
 | `v2d_sam3d_body` | Human body pose and shape estimation (SAM3D-Body MHR). MV: `run_mv_optimize_mhr_params` |

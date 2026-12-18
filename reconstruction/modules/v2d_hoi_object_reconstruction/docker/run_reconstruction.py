@@ -116,7 +116,8 @@ IMAGE_HOI                   = "v2d_hoi_object_reconstruction"
 IMAGE_CUSFM                 = "v2d_cusfm"
 IMAGE_BUNDLESDF             = "v2d_bundlesdf"
 IMAGE_FOUNDATION_STEREO     = "v2d_foundation_stereo"
-IMAGE_SAM2                  = "v2d_sam2"
+IMAGE_SAM3                  = "v2d_sam3"
+IMAGE_SAM2                  = IMAGE_SAM3
 IMAGE_FOUNDATIONPOSE_RENDER = "v2d_foundation_pose"
 IMAGE_SAM3D                 = "v2d_sam3d"
 
@@ -731,18 +732,21 @@ def main():
             if stored_hash != prompts_hash:
                 Path(sam2_masks_dir).mkdir(parents=True, exist_ok=True)
                 c_sam2_masks_dir = f"{c_job}/masks_raw_sam2" if mask_postprocess_enabled else f"{c_job}/masks"
+                sam_weights_host = _WEIGHTS_DIR / "sam3"
+                if not sam_weights_host.exists() and (_WEIGHTS_DIR / "sam2").exists():
+                    sam_weights_host = _WEIGHTS_DIR / "sam2"
                 _run_gpu(
-                    IMAGE_SAM2,
+                    IMAGE_SAM3,
                     [
-                        "python", "-m", "v2d.sam2.lib.video_to_masks",
+                        "python", "-m", "v2d.sam3.lib.video_to_masks",
                         "--video_path",   f"{c_job}/video.mp4",
                         "--prompts_path", c_prompts_json,
                         "--masks_dir",    c_sam2_masks_dir,
-                        "--weights_dir",  "/data/sam2_weights",
+                        "--weights_dir",  "/data/sam3_weights",
                     ],
                     mounts=[
                         (job_dir, "/data/job"),
-                        (str(_WEIGHTS_DIR / "sam2"), "/data/sam2_weights"),
+                        (str(sam_weights_host), "/data/sam3_weights"),
                     ],
                     user=f"{os.getuid()}:{os.getgid()}",
                     extra_env={"HOME": "/tmp"},

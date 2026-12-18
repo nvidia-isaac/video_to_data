@@ -61,14 +61,14 @@ PAYLOAD_SPECS = (
         "Grounding DINO checkpoint",
     ),
     PayloadSpec(
-        "sam2/sam2.1_hiera_large.pt",
-        "sam2/sam2.1_hiera_large.pt",
-        "SAM2 large checkpoint",
+        "sam3/sam3.1_multiplex.pt",
+        "sam3/sam3.1_multiplex.pt",
+        "SAM 3.1 multiplex checkpoint (facebook/sam3.1 via ModelScope)",
     ),
     PayloadSpec(
-        "sam2/sam2.1_hiera_l.yaml",
-        "sam2/sam2.1_hiera_l.yaml",
-        "SAM2 large configuration",
+        "sam3/config.json",
+        "sam3/config.json",
+        "SAM 3.1 configuration",
     ),
     PayloadSpec(
         "foundation_pose/nvidia_tensorrt/deployable_v1.0/refiner_net.onnx",

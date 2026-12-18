@@ -6,20 +6,26 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "v2d-sam3-lib"
-version = "0.1.0"
-description = "SAM 3 video segmentation (text, box, point, and mask prompts) for v2d"
+version = "0.2.0"
+description = "SAM 3.1 (facebook/sam3.1 via ModelScope) video & image segmentation for v2d"
 requires-python = ">=3.10"
 dependencies = [
     "numpy>=1.26,<2",
     "Pillow",
     "opencv-python-headless",
     "psutil",
+    "h5py",
+    "omegaconf",
+    "modelscope",
     "huggingface-hub",
     "v2d-common",
 ]
 
 [tool.setuptools]
 packages = ["v2d.sam3.lib"]
+
+[tool.setuptools.package-data]
+"v2d.sam3.lib" = ["*.yaml"]
 
 [tool.setuptools.package-dir]
 "v2d.sam3.lib" = "."

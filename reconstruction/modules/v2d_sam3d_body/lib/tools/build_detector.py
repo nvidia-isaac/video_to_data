@@ -19,37 +19,51 @@ class HumanDetector:
 
             self.detector = self.detector.to(self.device)
             self.detector.eval()
-        elif name == "sam3":
-            from sam3.model_builder import build_sam3_image_model
-            from sam3.model.sam3_image_processor import Sam3Processor
-            
-            self.detector = build_sam3_image_model()
-            self.processor = Sam3Processor(self.detector)
-            self.detector_func = lambda detector, img, **kwargs: self.sam3_run(
-                img, **kwargs
+        elif name in ("sam3", "sam3.1"):
+            from tools.build_sam import load_sam3
+
+            self.detector = load_sam3(device=self.device, **kwargs)
+            self.detector_func = lambda detector, img, **kw: self.sam3_run(
+                img, **kw
             )
         else:
             raise NotImplementedError
         
     def sam3_run(self, img, det_cat_id: int = 0, bbox_thr: float = 0.5, **kwargs):
-        # switch bgr to rgb 
-        img = img[:, :, ::-1].copy()
-        img = Image.fromarray(img.astype('uint8'), 'RGB')
-        inference_state = self.processor.set_image(img)
-        # Prompt the model with text
-        output = self.processor.set_text_prompt(state=inference_state, prompt="person")
+        from tools.build_sam import _start_sam31_session, _to_numpy
 
-        # Get the masks, bounding boxes, and scores
-        masks, boxes, scores = output["masks"], output["boxes"], output["scores"]
-        
+        # switch bgr to rgb 
+        img_rgb = Image.fromarray(img[:, :, ::-1].copy().astype("uint8"), "RGB")
+        width, height = img_rgb.size
+        session_id = _start_sam31_session(self.detector, img_rgb)
+        try:
+            resp = self.detector.add_prompt(
+                session_id=session_id,
+                frame_idx=0,
+                text="person",
+                output_prob_thresh=bbox_thr,
+            )
+            outputs = resp["outputs"]
+            boxes_xywh = _to_numpy(outputs.get("out_boxes_xywh", np.zeros((0, 4))))
+            probs = outputs.get("out_probs")
+            scores = (
+                _to_numpy(probs).reshape(-1)
+                if probs is not None
+                else np.ones((len(boxes_xywh),), dtype=np.float32)
+            )
+        finally:
+            self.detector.close_session(session_id=session_id)
+
         confident_idx = scores > bbox_thr
-        boxes = boxes[confident_idx].cpu().numpy()
-        
-        # resize the box with a scale factor 1.2
+        boxes_xywh = boxes_xywh[confident_idx]
+
+        # resize the box with a scale factor 1.2 (convert normalized xywh -> pixel xyxy)
         scale = 1.2
         enlarged_boxes = []
-        for box in boxes:
-            x1, y1, x2, y2 = box
+        for box in boxes_xywh:
+            bx, by, bw, bh = [float(v) for v in box[:4]]
+            x1, y1 = bx * width, by * height
+            x2, y2 = (bx + bw) * width, (by + bh) * height
             cx = (x1 + x2) / 2
             cy = (y1 + y2) / 2
             w = (x2 - x1) * scale

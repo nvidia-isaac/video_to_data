@@ -3,7 +3,7 @@
 """Unified egocentric reconstruction entrypoint.
 
 Runs the modernized monocular egocentric reconstruction stack:
-AnyCalib -> Depth Pro 2-L -> SAM 3 -> ViDiHand2 -> GenIA -> FoundationPose ->
+AnyCalib -> Depth Pro 2-L -> SAM 3.1 -> ViDiHand2 -> GenIA -> FoundationPose ->
 ViPE4D SLAM -> GeoCalib gravity alignment -> optional 2DGS gsplat refinement ->
 Three.js scene export.
 
@@ -545,7 +545,7 @@ def parse_args() -> argparse.Namespace:
         "--segmentation_backend",
         choices=("sam3",),
         default="sam3",
-        help="Video segmentation backend (default: sam3 with native text prompting).",
+        help="Video segmentation backend (default: sam3 using SAM 3.1 facebook/sam3.1 from ModelScope).",
     )
     p.add_argument("--vidihand_mode", default="autoregressive", choices=("autoregressive", "independent"))
     p.add_argument("--vidihand_decode", default="clip", choices=("clip", "per_window"))

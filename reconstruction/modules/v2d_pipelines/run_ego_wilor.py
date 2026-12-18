@@ -776,7 +776,7 @@ def run_ego_wilor(
     video_path: str,
     output_dir: str,
     sam2_weights: str,
-    segmentation_backend: str = "sam2",
+    segmentation_backend: str = "sam3",
     sam3_weights: str = "data/weights/sam3",
     wilor_weights: str = "data/weights/wilor",
     reference_frame: int = 0,
@@ -946,9 +946,9 @@ def run_ego_wilor(
             os.path.dirname(simple_refinement_vgg_weights_path) or ".",
             exist_ok=True,
         )
-    if segmentation_backend not in {"sam2", "sam3"}:
+    if segmentation_backend not in {"sam2", "sam3", "sam3.1"}:
         raise ValueError(
-            f"segmentation_backend must be 'sam2' or 'sam3', got {segmentation_backend!r}"
+            f"segmentation_backend must be 'sam3' (SAM 3.1), got {segmentation_backend!r}"
         )
     if sam2_hand_prompt_source not in {"box", "wilor_mask"}:
         raise ValueError(
@@ -973,7 +973,11 @@ def run_ego_wilor(
     use_hamer_primary = hand_pose_source == "hamer"
     use_hawor_primary = hand_pose_source == "hawor"
     use_vidihand_primary = hand_pose_source == "vidihand"
-    use_sam3 = segmentation_backend == "sam3"
+    # All SAM backends now run SAM 3.1 (facebook/sam3.1 via ModelScope).
+    use_sam3 = True
+    eff_sam_weights = sam3_weights
+    if not os.path.exists(eff_sam_weights) and os.path.exists(sam2_weights):
+        eff_sam_weights = sam2_weights
     run_hamer_outputs = run_hamer_pass or use_hamer_primary
     if hamer_mask_min_pixels is None:
         # Primary HaMeR mode is intended to produce a pose for every non-empty
@@ -1265,7 +1269,7 @@ def run_ego_wilor(
     if object_prompt is not None:
         object_track_id = 1
         if use_sam3:
-            print(f"  [skip] Grounding DINO (using SAM 3 native text prompt: {object_prompt!r})")
+            print(f"  [skip] Grounding DINO (using SAM 3.1 native text prompt: {object_prompt!r})")
         else:
             if not _step("Grounding DINO (ref frame)", os.path.exists(dino_detections)):
                 run_image_to_object_bboxes(
@@ -1404,29 +1408,19 @@ def run_ego_wilor(
         with open(hand_detections) as f:
             detections = json.load(f)
 
-    # 6. SAM2 / SAM3 propagation ---------------------------------------------
+    # 6. SAM 3.1 propagation -------------------------------------------------
     sam_done = (not rebuilt_sam2_prompts) and any(
         _has_files(os.path.join(masks_dir, d))
         for d in (os.listdir(masks_dir) if os.path.isdir(masks_dir) else [])
     )
-    if use_sam3:
-        if not _step("SAM3 mask propagation", sam_done):
-            run_sam3_video_to_masks(
-                video_path  = video_path,
-                prompts_path= sam2_prompts,
-                masks_dir   = masks_dir,
-                weights_dir = sam3_weights,
-                dev         = dev,
-            )
-    else:
-        if not _step("SAM2 mask propagation", sam_done):
-            run_video_to_masks(
-                video_path  = video_path,
-                prompts_path= sam2_prompts,
-                masks_dir   = masks_dir,
-                weights_dir = sam2_weights,
-                dev         = dev,
-            )
+    if not _step("SAM 3.1 mask propagation", sam_done):
+        run_sam3_video_to_masks(
+            video_path  = video_path,
+            prompts_path= sam2_prompts,
+            masks_dir   = masks_dir,
+            weights_dir = eff_sam_weights,
+            dev         = dev,
+        )
 
     # 7. Verification renders ------------------------------------------------
     with open(hand_tracks) as f:
@@ -2868,9 +2862,9 @@ def parse_args() -> argparse.Namespace:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--video_path",    required=True)
     p.add_argument("--output_dir",    required=True)
-    p.add_argument("--sam2_weights",  default="data/weights/sam2")
-    p.add_argument("--segmentation_backend", default="sam2", choices=("sam2", "sam3"),
-                   help="Video segmentation model: 'sam3' (native text + point/mask/box) or 'sam2'.")
+    p.add_argument("--sam2_weights",  default="data/weights/sam3")
+    p.add_argument("--segmentation_backend", default="sam3", choices=("sam3", "sam3.1", "sam2"),
+                   help="Video segmentation model (SAM 3.1 facebook/sam3.1 from ModelScope).")
     p.add_argument("--sam3_weights",  default="data/weights/sam3")
     p.add_argument("--wilor_weights", default="data/weights/wilor")
     p.add_argument("--reference_frame", type=int, default=0)

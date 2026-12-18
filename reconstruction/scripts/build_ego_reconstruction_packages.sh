@@ -2,7 +2,7 @@
 # SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
 # SPDX-License-Identifier: Apache-2.0
 # Build Docker images required by run_ego_reconstruction.py
-# (AnyCalib + Depth Pro 2-L + SAM 3 + ViDiHand2 + GenIA + FoundationPose + ViPE4D + GeoCalib + gsplat).
+# (AnyCalib + Depth Pro 2-L + SAM 3.1 + ViDiHand2 + GenIA + FoundationPose + ViPE4D + GeoCalib + gsplat).
 #
 # Run from reconstruction/ or repo root. Requires Docker and NVIDIA Container Toolkit.
 set -e

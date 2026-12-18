@@ -177,17 +177,17 @@ build_v2d_geocalib() {
 }
 
 build_v2d_sam3() {
-  echo ">>> [5/11] v2d_sam3 (Python 3.12)"
+  echo ">>> [5/13] v2d_sam3 (Python 3.12: SAM 3.1 facebook/sam3.1 via ModelScope)"
   clone_retry https://github.com/facebookresearch/sam3.git "$REPOS/sam3"
   uv venv --python 3.12 --seed "$ENVS/v2d_sam3" --allow-existing
   local PY="$ENVS/v2d_sam3/bin/python"
   uv_install_torch "$PY" "torch==2.7.0+cu128" "torchvision==0.22.0+cu128"
   uv_install_pkgs "$PY" \
-    "setuptools<81" "numpy>=1.26,<2" Pillow opencv-python-headless psutil einops pycocotools scipy h5py av imageio tqdm modelscope \
+    "setuptools<81" "numpy>=1.26,<2" Pillow opencv-python-headless psutil einops pycocotools scipy h5py omegaconf av imageio tqdm modelscope \
     -e "$REPOS/sam3"
-  uv pip install --python "$PY" --no-deps -e "$MODS/v2d_common" -e "$MODS/v2d_sam3/lib"
+  uv pip install --python "$PY" --no-deps -e "$MODS/v2d_common" -e "$MODS/v2d_mv" -e "$MODS/v2d_sam3/lib"
   printf '{"PATH": "%s"}\n' "$BIN" > "$ENVS/v2d_sam3/v2d_env.json"
-  "$PY" -c "from sam3.model.sam3_video_predictor import Sam3VideoPredictor; from v2d.sam3.lib import video_to_masks; print('v2d_sam3 OK')"
+  "$PY" -c "from sam3.model_builder import build_sam3_multiplex_video_predictor; from v2d.sam3.lib import video_to_masks, download_weights; print('v2d_sam3 (SAM 3.1) OK')"
 }
 
 build_v2d_vidihand() {

@@ -362,7 +362,7 @@ It must print `egl_renderer=pass`.
 
 ```bash
 # Shared (both modes)
-python -m v2d.sam2.docker.run_download_weights --output_dir data/weights/sam2
+python -m v2d.sam3.docker.run_download_weights --output_dir data/weights/sam3
 python -m v2d.grounding_dino.docker.run_download_weights --output_dir data/weights/grounding_dino
 
 # BundleSDF mode

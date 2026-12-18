@@ -31,7 +31,7 @@
 [Stage 1: 单目第一视角 4D 重建 (reconstruction/)]
   AnyCalib (去畸变) ─► Depth Pro 2-L (时序一致深度+内参) ─► ViPE4D + Pi4 (动态 SLAM + 静态像素尺度对齐)
         │                                          │
-        ├─► SAM 3 (文本 PCS / 掩码 PVS 视频分割) ◄──┘
+        ├─► SAM 3.1 (Object Multiplex 文本 PCS / 点与掩码 PVS 视频分割) ◄──┘
         ├─► GenIA (多视角测试时输入对齐目标物体 Mesh + 3DGS，静态+Two-Pass 动态视角融合) ─► FoundationPose (TRT 6-DoF 追踪 + EKF)
         ├─► ViDiHand2 (视频扩散手部追踪，主线默认；旧 hamer / dynhamr / hawor 入口已移除)
         ├─► GeoCalib (重力对齐)
@@ -58,11 +58,11 @@
 | 阶段 / 能力 | 当前组件 | 版本 / 关键权重 | 仓库路径 | 运行时 | 现状与局限 |
 |---|---|---|---|---|---|
 | **数据预处理（MCAP）** | `extract_gen_humanego_clip.py` | Double-Sphere (`ds`) 去畸变 | `reconstruction/scripts/extract_gen_humanego_clip.py` | Host Python | 支持将 Gen-HumanEgo MCAP 解码并去畸变为针孔 MP4 |
-| **视频语义切分** | **NVIDIA Flora**（默认不运行） | `nvidia/Flora-TempSeg` (`Qwen3.5-9B` + LoRA) + `nvidia/Flora-Captioner` (`Qwen3.5-27B`) | 外部 `NVlabs/Flora`（待接入） | 独立 Python / `uv`（默认关闭） | 规划作为 Stage 0 时序语义切分方案，当前默认不跑、未接入 `run_e2e.sh`；接入时需补齐 `target_object` 抽取给 SAM 3，并按显存权衡 27B Captioner 或轻量 VLM |
+| **视频语义切分** | **NVIDIA Flora**（默认不运行） | `nvidia/Flora-TempSeg` (`Qwen3.5-9B` + LoRA) + `nvidia/Flora-Captioner` (`Qwen3.5-27B`) | 外部 `NVlabs/Flora`（待接入） | 独立 Python / `uv`（默认关闭） | 规划作为 Stage 0 时序语义切分方案，当前默认不跑、未接入 `run_e2e.sh`；接入时需补齐 `target_object` 抽取给 SAM 3.1，并按显存权衡 27B Captioner 或轻量 VLM |
 | **去畸变 / 初始标定** | **AnyCalib** | `javrtg/AnyCalib` | `reconstruction/modules/v2d_anycalib/` | Docker / `uv` | 可选 `--undistort` 预处理 |
 | **单目深度与内参** | **Depth Pro 2-L** | `apple/DepthPro2-L` (334M) + `apple/DepthPro2-focal` (23.5M)（Apple 非商业研究许可） | `reconstruction/modules/v2d_depth_pro2/` | Docker / `uv` | 原生全分辨率、窗口跨帧注意力（`infer_video` buffered 模式）输出时序一致的真实尺度深度与视频级一致内参 `intrinsics_stable.json` |
 | **重力对齐** | **GeoCalib** | `cvg/GeoCalib` (`pinhole` / `distorted`) | `reconstruction/modules/v2d_geocalib/` | Docker / `uv` | 将世界坐标系对齐至重力方向（默认 `z_up`） |
-| **视频分割与追踪** | **SAM 3**（兼容 SAM 3.1） | `facebook/sam3` (`sam3.pt` / `sam3.1_multiplex.pt`) | `reconstruction/modules/v2d_sam3/` | Docker / `uv` | 支持文本 PCS 与点/掩码 PVS；保留 `sam2` 作为可选后端 |
+| **视频分割与追踪** | **SAM 3.1**（Object Multiplex） | ModelScope [`facebook/sam3.1`](https://www.modelscope.cn/models/facebook/sam3.1) (`sam3.1_multiplex.pt`) | `reconstruction/modules/v2d_sam3/`（`v2d_sam2/` 兼容层、MV-HOI 与 `v2d_sam3d_body` 2D 分割工具均统一指向 SAM 3.1） | Docker / `uv` | 默认直连 ModelScope 下载；使用 `build_sam3_multiplex_video_predictor`，支持文本/框 PCS、点/掩码 PVS、单图与多视角 HDF5 分割（兼容非 Hopper GPU 自动回退 SDPA） |
 | **相机位姿 / 动态 SLAM** | **ViPE4D + Pi4** | `nv-tlabs/vipe` + `yyfz233/Pi4` (`model.safetensors`) + `droid.pth` | `reconstruction/modules/v2d_vipe4d/` | Docker / 双 `uv` env（Pi4 独立 `torch 2.12.1`） | 结合动态掩码在静态像素上与 Depth Pro 2-L 深度对齐全局尺度 |
 | **3D 手部追踪** | **ViDiHand2** | `WANG-XIXI/ViDiHand` (`vidihand_v2` vdm + projector) + MANO | `reconstruction/modules/v2d_vidihand/` | Docker / `uv` | 支持可见性感知 seed-frame 选择；E2E 入口已移除旧 `hamer` / `dynhamr` / `hawor` 选项 |
 | **目标物体 3D 重建** | **GenIA** | `facebookresearch/GenIA`（复用冻结 `facebook/sam-3d-objects` 权重 + MoGe v1 + DINOv2 + LPIPS，CC BY-NC 4.0） | `reconstruction/modules/v2d_genia/` | Docker / `uv`（独立 `torch 2.8.0+cu128`） | 支持单视角与多视角（Pass 1 静态视角 + Pass 2 FoundationPose 物体局部坐标系等效多视角），输出规范 Mesh 与 3DGS PLY（可用 `--object_mesh` 覆盖） |
@@ -81,7 +81,7 @@
 
 除上述主线外，`reconstruction/modules/` 中同时包含以下可选或专用模块：
 
-- **备选单目模块**：`v2d_moge`、`v2d_sam2`、`v2d_sam3d`、`v2d_grounding_dino`、`v2d_wilor`、`v2d_hamer`、`v2d_hawor`、`v2d_mediapipe`、`v2d_hand_alignment`、`v2d_ego_hand_reconstruction`（ViPE + Dyn-HaMR）、`v2d_unidepth`、`v2d_depth_anything`、`v2d_cari4d`
+- **备选单目模块**：`v2d_moge`、`v2d_sam2`（兼容层，底层已切换为 SAM 3.1）、`v2d_sam3d`、`v2d_grounding_dino`、`v2d_wilor`、`v2d_hamer`、`v2d_hawor`、`v2d_mediapipe`、`v2d_hand_alignment`、`v2d_ego_hand_reconstruction`（ViPE + Dyn-HaMR）、`v2d_unidepth`、`v2d_depth_anything`、`v2d_cari4d`
 - **多视角 / 立体视觉模块**：`v2d_rosbag`、`v2d_mv`、`v2d_mv_calibration`、`v2d_mv_preprocess`、`v2d_mv_postprocess`、`v2d_foundation_stereo`、`v2d_cusfm`、`v2d_bundlesdf`、`v2d_hoi_object_reconstruction`、`v2d_detectron2`、`v2d_sam3d_body`、`v2d_face_detector`
 - **基础库与工具**：`v2d_common`、`v2d_docker`、`v2d_depth`、`v2d_mesh`、`v2d_viz`、`v2d_pipelines`
 
@@ -98,5 +98,5 @@
    - 单刚体 6-DoF 追踪（FoundationPose）
    - 2DGS 位姿精修与场景重建的衔接（`v2d_gsplat_refinement`，含接入 GenIA 导出的规范物体 3DGS）
 3. **Stage 0 视频语义切分接入（P2）**
-   - `tools/e2e/` 已对齐 `depth_pro2` + `sam3` + `vidihand` + `vipe4d` + `genia` + EMR (`emr-python` / `v2d_retarget_emr`) + `uv` + FlashCHORD 主线，旧 `hamer` / `dynhamr` / `run_v2d_ego_e2e.py` 编排路径已移除。
-   - Stage 0 时序语义切分已定为 NVIDIA Flora（默认不运行），后续启用时需接入 `run_e2e.sh` 并补齐面向 SAM 3 的结构化物体短语抽取。
+   - `tools/e2e/` 已对齐 `depth_pro2` + `sam3` (SAM 3.1 `facebook/sam3.1` ModelScope) + `vidihand` + `vipe4d` + `genia` + EMR (`emr-python` / `v2d_retarget_emr`) + `uv` + FlashCHORD 主线，旧 `hamer` / `dynhamr` / `run_v2d_ego_e2e.py` 编排路径已移除。
+   - Stage 0 时序语义切分已定为 NVIDIA Flora（默认不运行），后续启用时需接入 `run_e2e.sh` 并补齐面向 SAM 3.1 的结构化物体短语抽取。

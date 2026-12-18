@@ -49,6 +49,7 @@ python -m pip install -e modules/v2d_common \
   -e modules/v2d_mv_preprocess/docker \
   -e modules/v2d_rosbag/docker \
   -e modules/v2d_sam2/docker \
+  -e modules/v2d_sam3/docker \
   -e modules/v2d_genia/docker \
   -e modules/v2d_sam3d/docker \
   -e modules/v2d_sam3d_body/docker \

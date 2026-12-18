@@ -161,7 +161,7 @@ workflow:
       contents: |-
         rgb_path_template: "${rgb_dir}/{cam_name}.h5"
 
-  # Object masks (SAM2 with JSON bbox prompts)
+  # Object masks (SAM 3.1 with JSON bbox prompts)
   - name: sam2_object_masks
     resource: gpu
     image: nvcr.io/your-org/your-team/mv_hoi_sam2:{{image_tag}}
@@ -170,7 +170,7 @@ workflow:
     inputs:
     - task: grounding_dino
     - url: {{mv_preprocess_url}}
-    - url: {{weights_base_url}}/sam2/
+    - url: {{weights_base_url}}/sam3/
     - task: validate_labeled_bboxes
     outputs:
     - url: {{swift_output_base}}/sam2_object_masks/
@@ -185,8 +185,8 @@ workflow:
         [ "$NUMA_NODE" = "-1" ] && NUMA_NODE=0
         CPU_LIST=$(cat /sys/devices/system/node/node${NUMA_NODE}/cpulist)
         echo "GPU NUMA node: $NUMA_NODE, pinning to CPUs: $CPU_LIST"
-        test -f "{{input:2}}/sam2.1_hiera_large.pt"
-        test -f "{{input:2}}/sam2.1_hiera_l.yaml"
+        test -f "{{input:2}}/sam3.1_multiplex.pt"
+        test -f "{{input:2}}/config.json"
 
         BBOX_DIR={{input:0}}
         BBOX_SOURCE_FILE={{input:1}}/object_bbox_source.txt
@@ -201,7 +201,7 @@ workflow:
           fi
         fi
 
-        taskset -c "$CPU_LIST" python -m v2d.sam2.lib.mv_videos_to_masks \
+        taskset -c "$CPU_LIST" python -m v2d.sam3.lib.mv_videos_to_masks \
           --bbox_dir "$BBOX_DIR" \
           --rgb_dir {{input:1}}/images \
           --output_dir {{output}} \
@@ -331,7 +331,7 @@ workflow:
       contents: |-
         rgb_path_template: "${rgb_dir}/{cam_name}.h5"
 
-  # Human masks (SAM2 with detectron2 PT bboxes)
+  # Human masks (SAM 3.1 with detectron2 PT bboxes)
   - name: sam2_human_masks
     resource: gpu
     image: nvcr.io/your-org/your-team/mv_hoi_sam2:{{image_tag}}
@@ -340,7 +340,7 @@ workflow:
     inputs:
     - task: detectron2
     - url: {{mv_preprocess_url}}
-    - url: {{weights_base_url}}/sam2/
+    - url: {{weights_base_url}}/sam3/
     outputs:
     - url: {{swift_output_base}}/sam2_human_masks/
     files:
@@ -354,10 +354,10 @@ workflow:
         [ "$NUMA_NODE" = "-1" ] && NUMA_NODE=0
         CPU_LIST=$(cat /sys/devices/system/node/node${NUMA_NODE}/cpulist)
         echo "GPU NUMA node: $NUMA_NODE, pinning to CPUs: $CPU_LIST"
-        test -f "{{input:2}}/sam2.1_hiera_large.pt"
-        test -f "{{input:2}}/sam2.1_hiera_l.yaml"
+        test -f "{{input:2}}/sam3.1_multiplex.pt"
+        test -f "{{input:2}}/config.json"
 
-        taskset -c "$CPU_LIST" python -m v2d.sam2.lib.mv_videos_to_masks \
+        taskset -c "$CPU_LIST" python -m v2d.sam3.lib.mv_videos_to_masks \
           --bbox_dir {{input:0}} \
           --rgb_dir {{input:1}}/images \
           --output_dir {{output}} \
