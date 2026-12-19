@@ -12,7 +12,9 @@ def run_image_list_to_slam(
     weights_path: str | None = None,
     input_intrinsics_path: str | None = None,
     input_intrinsics_folder: str | None = None,
+    output_intrinsics_path: str | None = None,
     align_to_depth_folder: str | None = None,
+    static_masks_dir: str | None = None,
     depth_folder: str | None = None,
     trajectory_path: str | None = None,
     artifacts_dir: str | None = None,
@@ -34,8 +36,12 @@ def run_image_list_to_slam(
         inputs["input_intrinsics_folder"] = input_intrinsics_folder
     if align_to_depth_folder is not None:
         inputs["align_to_depth_folder"] = align_to_depth_folder
+    if static_masks_dir is not None:
+        inputs["static_masks_dir"] = static_masks_dir
 
     outputs: dict[str, str] = {"poses_folder": poses_folder}
+    if output_intrinsics_path is not None:
+        outputs["output_intrinsics_path"] = output_intrinsics_path
     if depth_folder is not None:
         outputs["depth_folder"] = depth_folder
     if trajectory_path is not None:
@@ -75,7 +81,9 @@ if __name__ == "__main__":
     parser.add_argument("--weights_path", default=None)
     parser.add_argument("--input_intrinsics_path", default=None)
     parser.add_argument("--input_intrinsics_folder", default=None)
+    parser.add_argument("--output_intrinsics_path", default=None)
     parser.add_argument("--align_to_depth_folder", default=None)
+    parser.add_argument("--static_masks_dir", default=None)
     parser.add_argument("--depth_folder", default=None)
     parser.add_argument("--trajectory_path", default=None)
     parser.add_argument("--artifacts_dir", default=None)
@@ -95,7 +103,9 @@ if __name__ == "__main__":
         weights_path=args.weights_path,
         input_intrinsics_path=args.input_intrinsics_path,
         input_intrinsics_folder=args.input_intrinsics_folder,
+        output_intrinsics_path=args.output_intrinsics_path,
         align_to_depth_folder=args.align_to_depth_folder,
+        static_masks_dir=args.static_masks_dir,
         depth_folder=args.depth_folder,
         trajectory_path=args.trajectory_path,
         artifacts_dir=args.artifacts_dir,

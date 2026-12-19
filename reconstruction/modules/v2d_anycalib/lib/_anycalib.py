@@ -24,7 +24,7 @@ _CAM_ID_TO_DISTORTION: dict[str, tuple[str, int]] = {
     "pinhole":    ("pinhole",        0),
     "radial:1":   ("opencv",         1),  # k1
     "radial:2":   ("opencv",         2),  # k1, k2
-    "radial:4":   ("opencv",         4),  # k1, k2, k3, k4
+    "radial:4":   ("radial4",        4),  # k1, k2, k3, k4 (pure radial polynomial)
     "kb:4":       ("opencv_fisheye", 4),  # k1, k2, k3, k4 (Kannala-Brandt)
 }
 
@@ -132,6 +132,12 @@ def aggregate_calibrations(
 
     width = intrinsics_list[0].width
     height = intrinsics_list[0].height
+    for k in intrinsics_list[1:]:
+        if (k.width, k.height) != (width, height):
+            raise ValueError(
+                f"Cannot aggregate calibrations with mismatched image sizes: "
+                f"expected ({width}, {height}), got ({k.width}, {k.height})"
+            )
 
     fx = float(np.median([k.fx for k in intrinsics_list]))
     fy = float(np.median([k.fy for k in intrinsics_list]))

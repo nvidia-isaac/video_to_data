@@ -24,6 +24,7 @@ def run_loader(
     sequence_name: str | None = None,
     result_subpath: str | None = None,
     no_ground_align: bool = False,
+    overwrite_object_assets: bool = False,
     device: str = "cuda:0",
     save: bool = True,
     sequence_pattern: str | None = None,
@@ -51,6 +52,7 @@ def run_loader(
         "sequence_name": sequence_name,
         "result_subpath": result_subpath,
         "no_ground_align": no_ground_align,
+        "overwrite_object_assets": overwrite_object_assets,
     }
     if dataset_root is not None:
         absolute_dataset_root = os.path.abspath(dataset_root)
@@ -129,6 +131,11 @@ if __name__ == "__main__":
         help="Preserve an already gravity-aligned bundle's world rotation.",
     )
     parser.add_argument(
+        "--overwrite_object_assets",
+        action="store_true",
+        help="Overwrite existing object mesh assets when the mesh changed.",
+    )
+    parser.add_argument(
         "--object_assets_dir",
         default=None,
         help="Root holding urdfs/<dataset>/ + meshes/<dataset>/ (mounted as one "
@@ -154,6 +161,7 @@ if __name__ == "__main__":
         sequence_name=args.sequence_name,
         result_subpath=args.result_subpath,
         no_ground_align=args.no_ground_align,
+        overwrite_object_assets=args.overwrite_object_assets,
         device=args.device,
         save=args.save,
         sequence_pattern=args.sequence_pattern,

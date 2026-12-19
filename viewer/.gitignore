@@ -1,0 +1,10 @@
+node_modules/
+dist/
+.vite/
+*.local
+.DS_Store
+
+# Local real reconstruction datasets copied into public/ for dev preview (keep sample_scene.h2s)
+public/bakery_weigh_dough.h2s/
+public/*.h2s/
+!public/sample_scene.h2s/

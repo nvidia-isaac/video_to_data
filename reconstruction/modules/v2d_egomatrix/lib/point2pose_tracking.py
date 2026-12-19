@@ -79,7 +79,7 @@ def solve_pose(xyz, xy, k, visible, depth, surface):
     x, y = x[ids], y[ids]
     rays = np.column_stack((x, y, np.ones(len(x)))) @ np.linalg.inv(k).T
     origin = np.broadcast_to(-t @ r, rays.shape).copy()
-    faces, z, _ = surface.tree.intersect_ray_first(surface.v, surface.f, origin, rays @ r)
+    faces, z, _ = surface.ray_first(origin, rays @ r)
     hit = (faces >= 0) & np.isfinite(z) & (z > 0)
     if hit.mean() < 0.5:
         return None
@@ -150,6 +150,11 @@ def track(
                 examples.append(crop)
                 break
     points = build_map(mesh, tracker, examples)
+    initial_causal_state = (
+        [{k_name: v.clone() for k_name, v in level.items()} for level in tracker._causal_state]
+        if isinstance(getattr(tracker, "_causal_state", None), list)
+        else None
+    )
     observations, cameras, hands = [], [], []
     models = {}
     transform = None
@@ -167,19 +172,40 @@ def track(
             transform = crop_transform(visible)
         obs = None
         if transform is not None:
+            depth_file = depth_dir / path.name
+            depth = (
+                None
+                if (trust_scale or not depth_file.is_file())
+                else load_depth(depth_file)
+            )
+            if depth is not None and depth.shape != visible.shape:
+                depth = cv2.resize(depth, visible.shape[::-1], interpolation=cv2.INTER_NEAREST)
             xyz, xy = correspondences(tracker, points, i, rgb, visible, transform)
             if len(xy) >= 8 and camera is not None:
-                depth = None if trust_scale else load_depth(depth_dir / path.name)
-                if depth is not None and depth.shape != visible.shape:
-                    depth = cv2.resize(depth, visible.shape[::-1], interpolation=cv2.INTER_NEAREST)
                 obs = solve_pose(xyz, xy, k, visible, depth, raw)
+            # Dynamic per-frame crop recentering/rescaling or heavy hand occlusion can
+            # poison TapirTracker's causal temporal state. Reset to the initial causal
+            # state and retry once when tracking loses lock.
+            if obs is None and visible.sum() >= 32 and initial_causal_state is not None:
+                tracker._causal_state = [
+                    {k_name: v.clone() for k_name, v in level.items()}
+                    for level in initial_causal_state
+                ]
+                xyz, xy = correspondences(tracker, points, 0, rgb, visible, transform)
+                if len(xy) >= 8 and camera is not None:
+                    obs = solve_pose(xyz, xy, k, visible, depth, raw)
         observations.append(obs)
     scale = metric_scale(observations, trust_scale)
     if not trust_scale:
-        # Large depth disagreements indicate a false lock. Require fresh evidence.
+        # Large depth disagreements indicate a false lock. Require fresh evidence,
+        # then recompute metric_scale from the cleaned inlier set.
+        purged = False
         for i, obs in enumerate(observations):
             if obs and obs.depth_ratio and abs(np.log(obs.depth_ratio / scale)) > np.log(1.35):
                 observations[i] = None
+                purged = True
+        if purged and any(o is not None and o.depth_ratio is not None for o in observations):
+            scale = metric_scale(observations, trust_scale)
     surface = Surface(raw.v * scale, raw.f)
     poses, mode, priors = initialize(observations, cameras, hands, surface, scale)
     poses = optimize(poses, mode, priors, observations, cameras, surface, k, scale)

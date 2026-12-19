@@ -1,0 +1,26 @@
+# SPDX-FileCopyrightText: Copyright (c) 2026 NVIDIA CORPORATION & AFFILIATES. All rights reserved.
+# SPDX-License-Identifier: Apache-2.0
+[build-system]
+requires = ["setuptools>=68.0", "wheel"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "v2d-dataset"
+version = "2.0.0"
+description = "Unified Scene Dataset v2 (.h2s) codec, SPZ v2, Wigner-D SH rotation, USD export, and sample generator"
+requires-python = ">=3.10"
+dependencies = [
+    "numpy",
+    "scipy",
+    "trimesh",
+]
+
+[project.optional-dependencies]
+parquet = ["pyarrow"]
+imaging = ["Pillow"]
+
+[tool.setuptools]
+packages = ["v2d_dataset"]
+
+[tool.setuptools.package-dir]
+"v2d_dataset" = "."

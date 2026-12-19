@@ -163,6 +163,7 @@ def find_object_contact_positions(
     hand_link_contact_positions: torch.Tensor,
     object_surface_points: torch.Tensor,
     object_surface_normals: torch.Tensor,
+    hand_link_contact_part_ids: torch.Tensor | None = None,
 ) -> tuple[torch.Tensor, torch.Tensor]:
     """Assign contact points to object vertices and normals per contact.
 
@@ -173,6 +174,8 @@ def find_object_contact_positions(
         hand_link_contact_positions: (NUM_MANO_LINKS, 3) link contact positions in world frame.
         object_surface_points: (N, 3) object vertices in world frame.
         object_surface_normals: (N, 3) object normals in world frame.
+        hand_link_contact_part_ids: Optional (NUM_MANO_LINKS,) contact part IDs; links
+            with part_id == 0 are masked out instead of relying on position norm near origin.
 
     Returns:
         object_contact_positions: (NUM_MANO_LINKS, 3) object contact positions in world frame.
@@ -191,9 +194,12 @@ def find_object_contact_positions(
     ]  # (NUM_MANO_LINKS, 3)
 
     # Set invalid contacts to zero.
-    invalid_contact_mask = (
-        hand_link_contact_positions.norm(dim=-1) < 1e-3
-    )  # (NUM_MANO_LINKS,)
+    if hand_link_contact_part_ids is not None:
+        invalid_contact_mask = hand_link_contact_part_ids == 0  # (NUM_MANO_LINKS,)
+    else:
+        invalid_contact_mask = (
+            hand_link_contact_positions.norm(dim=-1) < 1e-3
+        )  # (NUM_MANO_LINKS,)
     object_contact_positions[invalid_contact_mask] = 0.0
     object_contact_normals[invalid_contact_mask] = 0.0
 

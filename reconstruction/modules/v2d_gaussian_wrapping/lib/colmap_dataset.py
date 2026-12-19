@@ -333,8 +333,18 @@ def _build_static_depth_pointcloud(
 
         d_sub = depth[grid_y, grid_x]
         m_sub = static_mask[grid_y, grid_x]
+        # Reject depth-discontinuity flying pixels (relative depth jump > 8% across neighbors).
+        grad_ok = np.ones_like(m_sub, dtype=bool)
+        if h >= 3 and w >= 3:
+            d_safe = np.where(np.isfinite(depth) & (depth > 1e-3), depth, np.nan)
+            gy = np.abs(d_safe[np.minimum(grid_y + 1, h - 1), grid_x] - d_safe[np.maximum(grid_y - 1, 0), grid_x])
+            gx = np.abs(d_safe[grid_y, np.minimum(grid_x + 1, w - 1)] - d_safe[grid_y, np.maximum(grid_x - 1, 0)])
+            rel_grad = np.maximum(np.nan_to_num(gx, nan=0.0), np.nan_to_num(gy, nan=0.0)) / np.maximum(d_sub, 1e-3)
+            grad_ok = rel_grad < 0.08
+
         valid = (
             m_sub
+            & grad_ok
             & np.isfinite(d_sub)
             & (d_sub >= float(min_depth))
             & (d_sub <= float(max_depth))

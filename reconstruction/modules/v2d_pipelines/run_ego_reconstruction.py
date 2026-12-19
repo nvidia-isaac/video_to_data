@@ -13,10 +13,19 @@ Run from ``reconstruction/``.
 from __future__ import annotations
 
 import argparse
+import inspect
 import os
 import shutil
+import tempfile
 from collections.abc import Callable
 from pathlib import Path
+
+_STATIC_SCENE_ASSETS = (
+    "scene_mesh.ply",
+    "scene_mesh.obj",
+    "scene_gaussians.ply",
+    "scene_collision_mesh.obj",
+)
 
 GSPLAT_DEFAULTS = {
     "epochs": 10,
@@ -127,11 +136,11 @@ def _step(label: str, done: bool) -> bool:
 
 
 def _result_bundle_done(result_dir: Path, *, require_static_scene: bool = False) -> bool:
-    base_ok = (result_dir / "result.npz").exists() and (result_dir / "mesh.obj").exists()
+    base_ok = (result_dir / "result.npz").is_file() and (result_dir / "mesh.obj").is_file()
     if not base_ok:
         return False
     if require_static_scene:
-        return (result_dir / "scene_mesh.ply").exists()
+        return all((result_dir / name).is_file() for name in _STATIC_SCENE_ASSETS)
     return True
 
 
@@ -146,18 +155,51 @@ def _copy_result_bundle(src: Path, dst: Path) -> None:
     if not _result_bundle_done(src):
         raise FileNotFoundError(f"Missing source result bundle: {src}")
     dst.parent.mkdir(parents=True, exist_ok=True)
-    shutil.copytree(src, dst, dirs_exist_ok=True)
-    if not (src / "contacts.npz").exists():
-        (dst / "contacts.npz").unlink(missing_ok=True)
+    tmp_dir = Path(tempfile.mkdtemp(prefix=f".{dst.name}.tmp.", dir=dst.parent))
+    tmp_dir.rmdir()
+    backup_dir: Path | None = None
+    try:
+        shutil.copytree(src, tmp_dir)
+        if not (src / "contacts.npz").exists():
+            (tmp_dir / "contacts.npz").unlink(missing_ok=True)
+        if dst.exists() or dst.is_symlink():
+            backup_dir = Path(tempfile.mkdtemp(prefix=f".{dst.name}.old.", dir=dst.parent))
+            backup_dir.rmdir()
+            os.replace(dst, backup_dir)
+        os.replace(tmp_dir, dst)
+    except BaseException:
+        if backup_dir is not None and backup_dir.exists() and not dst.exists():
+            os.replace(backup_dir, dst)
+        shutil.rmtree(tmp_dir, ignore_errors=True)
+        raise
+    else:
+        if backup_dir is not None:
+            shutil.rmtree(backup_dir, ignore_errors=True)
 
 
-def _bundle_current(src: Path, dst: Path) -> bool:
+def _bundle_current(
+    src: Path,
+    dst: Path,
+    *,
+    require_static_scene: bool = False,
+) -> bool:
     """A previously exported GS bundle cannot satisfy an EgoMatrix run."""
-    return (
-        (dst / "result.npz").is_file()
-        and (src / "result.npz").stat().st_mtime_ns <= (dst / "result.npz").stat().st_mtime_ns
-        and (src / "contacts.npz").is_file() == (dst / "contacts.npz").is_file()
-    )
+    if not ((dst / "result.npz").is_file() and (src / "result.npz").is_file()):
+        return False
+    if (src / "result.npz").stat().st_mtime_ns > (dst / "result.npz").stat().st_mtime_ns:
+        return False
+    if (src / "contacts.npz").is_file() != (dst / "contacts.npz").is_file():
+        return False
+    for asset in _STATIC_SCENE_ASSETS:
+        src_has = (src / asset).is_file()
+        dst_has = (dst / asset).is_file()
+        if src_has != dst_has:
+            return False
+        if require_static_scene and not dst_has:
+            return False
+        if src_has and (src / asset).stat().st_mtime_ns > (dst / asset).stat().st_mtime_ns:
+            return False
+    return True
 
 
 def _run_geocalib_postprocess(args: argparse.Namespace) -> Path:
@@ -197,7 +239,8 @@ def _copy_stage_result(
     require_static = bool(getattr(args, "run_static_scene", False))
     if not _step(
         f"Copy {suffix}/",
-        _result_bundle_done(dst, require_static_scene=require_static) and _bundle_current(src_result_dir, dst),
+        _result_bundle_done(dst, require_static_scene=require_static)
+        and _bundle_current(src_result_dir, dst, require_static_scene=require_static),
     ):
         _copy_result_bundle(src_result_dir, dst)
     return dst
@@ -212,15 +255,19 @@ def _gravity_align_stage_result(
         _import_result_bundle_tools()
     )
     require_static = bool(getattr(args, "run_static_scene", False))
-    needs_copy = not _bundle_current(src_result_dir, dst) or not result_bundle_has_gravity_alignment(
-        str(dst), target=args.gravity_align_target
-    ) or (require_static and not (dst / "scene_mesh.ply").exists())
+    needs_copy = (
+        not _bundle_current(src_result_dir, dst, require_static_scene=require_static)
+        or not result_bundle_has_gravity_alignment(
+            str(dst), target=args.gravity_align_target
+        )
+        or not _result_bundle_done(dst, require_static_scene=require_static)
+    )
     if needs_copy:
         _copy_result_bundle(src_result_dir, dst)
     if not _step(
         f"Gravity-align {suffix}/",
         result_bundle_has_gravity_alignment(str(dst), target=args.gravity_align_target)
-        and (not require_static or (dst / "scene_mesh.ply").exists()),
+        and _result_bundle_done(dst, require_static_scene=require_static),
     ):
         calibration_path = _run_geocalib_postprocess(args)
         gravity_align_result_bundle(
@@ -261,6 +308,51 @@ def _threejs_scene_done(output_dir: Path) -> bool:
         (output_dir / name).exists() and (output_dir / name).stat().st_size > 0
         for name in required
     )
+
+
+def _import_h2s_exporter() -> Callable[..., object] | None:
+    for mod_name in ("v2d_dataset.legacy_adapter", "v2d.dataset.legacy_adapter"):
+        try:
+            mod = __import__(mod_name, fromlist=["legacy_bundle_to_h2s"])
+            fn = getattr(mod, "legacy_bundle_to_h2s", None)
+            if callable(fn):
+                return fn
+        except ModuleNotFoundError:
+            continue
+    return None
+
+
+def _export_h2s_dataset(args: argparse.Namespace, result_dir: Path) -> Path | None:
+    if not bool(getattr(args, "export_h2s_dataset", True)):
+        return None
+    exporter = _import_h2s_exporter()
+    if exporter is None:
+        print("  [skip] Export .h2s dataset (optional v2d_dataset module not installed)")
+        return None
+    h2s_dir = result_dir.with_name(f"{result_dir.name}.h2s")
+    dataset_json = h2s_dir / "dataset.json"
+    result_npz = result_dir / "result.npz"
+    current = (
+        dataset_json.is_file()
+        and result_npz.is_file()
+        and dataset_json.stat().st_mtime_ns >= result_npz.stat().st_mtime_ns
+    )
+    if not _step(f"Export {h2s_dir.name}/", current):
+        sig = inspect.signature(exporter)
+        accepts_varkw = any(
+            p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+        )
+        kwargs: dict[str, object] = {}
+        optional_args = {
+            "frames_dir": Path(args.output_dir).resolve() / "frames",
+            "video_path": _postprocess_video_path(args),
+        }
+        for key, value in optional_args.items():
+            if accepts_varkw or key in sig.parameters:
+                kwargs[key] = value
+        exporter(result_dir, h2s_dir, **kwargs)
+        print(f"Wrote H2S dataset: {h2s_dir}")
+    return h2s_dir
 
 
 def _export_threejs_result(args: argparse.Namespace, result_dir: Path) -> None:
@@ -583,6 +675,12 @@ def _add_gaussian_wrapping_args(p: argparse.ArgumentParser) -> None:
     g.add_argument("--gw_no_exposure_compensation", action="store_true")
     g.add_argument("--gw_target_collision_faces", type=int, default=50000)
     g.add_argument("--gw_data_device", choices=("cpu", "cuda"), default="cpu")
+    g.add_argument(
+        "--gw_difix_enhance",
+        action="store_true",
+        default=False,
+        help="Enhance Gaussian Wrapping novel-view textures with DIFIX3D+ when supported.",
+    )
 
 
 def parse_args() -> argparse.Namespace:
@@ -642,6 +740,12 @@ def parse_args() -> argparse.Namespace:
         help="Reconstruct the static background scene mesh and Gaussians with Gaussian Wrapping.",
     )
     p.add_argument("--export_threejs_result", action="store_true")
+    p.add_argument(
+        "--export_h2s_dataset",
+        action=argparse.BooleanOptionalAction,
+        default=True,
+        help="Emit a unified <final_result_dir>.h2s dataset bundle via v2d_dataset when installed.",
+    )
     p.add_argument("--seed", type=int, default=0)
     p.add_argument("--dev", action="store_true")
 
@@ -834,6 +938,7 @@ def _run_vidihand(args: argparse.Namespace) -> Path:
         gw_exposure_compensation=not args.gw_no_exposure_compensation,
         gw_target_collision_faces=args.gw_target_collision_faces,
         gw_data_device=args.gw_data_device,
+        gw_difix_enhance=getattr(args, "gw_difix_enhance", False),
         dev=args.dev,
     )
     return _finalize_result_bundle(
@@ -846,6 +951,7 @@ def run_from_args(args: argparse.Namespace) -> None:
     """Run the reconstruction pipeline from parsed arguments."""
     _validate_args(args)
     final_result_dir = _run_vidihand(args)
+    _export_h2s_dataset(args, final_result_dir)
     _export_threejs_result(args, final_result_dir)
     print(f"  final_result_bundle: {final_result_dir}/")
 

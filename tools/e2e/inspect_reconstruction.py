@@ -26,11 +26,12 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     """Validate a bundle and print its release-relevant artifacts."""
     args = build_parser().parse_args(argv)
-    files = inspect_bundle(args.bundle)
-    print(f"Reconstruction bundle OK: {args.bundle.resolve()}")
+    bundle = args.bundle.expanduser().resolve()
+    files = inspect_bundle(bundle)
+    print(f"Reconstruction bundle OK: {bundle}")
     for path in files:
         print(
-            f"  {path.relative_to(args.bundle.resolve()).as_posix()}: {path.stat().st_size} bytes"
+            f"  {path.relative_to(bundle).as_posix()}: {path.stat().st_size} bytes"
         )
     for rel in (
         "contacts.npz",
@@ -39,31 +40,37 @@ def main(argv: Sequence[str] | None = None) -> int:
         "scene_gaussians.ply",
         "scene_collision_mesh.obj",
     ):
-        optional = args.bundle.resolve() / rel
+        optional = bundle / rel
         if optional.is_file():
             print(f"  {rel}: {optional.stat().st_size} bytes")
-    manifest = json.loads((args.bundle / "manifest.json").read_text())
-    tracking = manifest.get("sources", {}).get("object_tracking", {})
+    manifest = json.loads((bundle / "manifest.json").read_text())
+    sources = manifest.get("sources") if isinstance(manifest.get("sources"), dict) else {}
+    tracking = sources.get("object_tracking") if isinstance(sources.get("object_tracking"), dict) else {}
     if tracking.get("backend") == "point2pose":
-        counts = tracking["counts"]
+        counts = tracking.get("counts") if isinstance(tracking.get("counts"), dict) else {}
         measured = counts.get("visual", 0) + counts.get("reacquired", 0)
+        mesh_scale = tracking.get("mesh_scale")
+        scale_str = f"{float(mesh_scale):.5f}" if isinstance(mesh_scale, (int, float)) else "unknown"
         print(
-            f"Point2Pose mesh scale {tracking['mesh_scale']:.5f}, "
+            f"Point2Pose mesh scale {scale_str}, "
             f"{measured} measured frames ({counts.get('reacquired', 0)} reacquired), "
             f"{counts.get('hand', 0)} hand-assisted, {counts.get('hold', 0)} held, "
             f"{counts.get('missing', 0)} missing"
         )
-    if (args.bundle / "contacts.npz").is_file():
-        info = manifest.get("egomatrix", {})
+    if (bundle / "contacts.npz").is_file():
+        info = manifest.get("egomatrix") if isinstance(manifest.get("egomatrix"), dict) else {}
         if info:
-            print(f"EgoMatrix scale {info['depth_scale']:.5f}, contact source {info['contact_source']}")
+            depth_scale = info.get("depth_scale")
+            depth_str = f"{float(depth_scale):.5f}" if isinstance(depth_scale, (int, float)) else "unknown"
+            contact_source = info.get("contact_source", "unknown")
+            print(f"EgoMatrix scale {depth_str}, contact source {contact_source}")
             for side in ("left", "right"):
                 if f"{side}_contact_frames" in info:
                     print(
-                        f"  {side} has {info[side + '_contact_frames']} contact frames, "
-                        f"{info[side + '_target_frames']} with stable targets"
+                        f"  {side} has {info.get(side + '_contact_frames', 0)} contact frames, "
+                        f"{info.get(side + '_target_frames', 0)} with stable targets"
                     )
-    print(f"Three.js scene: {(args.bundle.resolve() / 'threejs_scene/index.html')}")
+    print(f"Three.js scene: {(bundle / 'threejs_scene/index.html')}")
     return 0
 
 

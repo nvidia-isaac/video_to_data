@@ -276,22 +276,50 @@ def load_depth_pro2(
     return model, transform
 
 
+def resolve_input_intrinsics(
+    input_intrinsics_path: str | None,
+    width: int,
+    height: int,
+) -> tuple[float | None, float | None, tuple[float, float]]:
+    """Resolve optional known ``(fx, fy, (cx, cy))`` scaled to ``(width, height)``.
+
+    Raises ``ValueError`` if ``(known.width, known.height)`` is aspect-transposed
+    relative to the decoded frame ``(width, height)`` (e.g. landscape intrinsics
+    paired with a portrait upright-rotated frame).
+    """
+    if input_intrinsics_path is None:
+        return None, None, (width / 2.0, height / 2.0)
+
+    known = CameraIntrinsics.load(input_intrinsics_path)
+    if known.width > 0 and known.height > 0 and width > 0 and height > 0:
+        known_landscape = known.width > known.height
+        known_portrait = known.height > known.width
+        frame_landscape = width > height
+        frame_portrait = height > width
+        if (known_landscape and frame_portrait) or (known_portrait and frame_landscape):
+            raise ValueError(
+                f"Input intrinsics resolution ({known.width}x{known.height}) is "
+                f"aspect-transposed relative to decoded frame ({width}x{height}). "
+                "Ensure intrinsics match the upright frame orientation."
+            )
+
+    sx = float(width) / float(known.width) if known.width > 0 else 1.0
+    sy = float(height) / float(known.height) if known.height > 0 else 1.0
+    fx = float(known.fx) * sx
+    fy = float(known.fy) * sy
+    cx = float(known.cx) * sx
+    cy = float(known.cy) * sy
+    return fx, fy, (cx, cy)
+
+
 def resolve_input_f_px(
     input_intrinsics_path: str | None,
     width: int,
     height: int,
 ) -> tuple[float | None, tuple[float, float]]:
     """Resolve optional known focal length (px) and principal point for frame size ``(width, height)``."""
-    if input_intrinsics_path is None:
-        return None, (width / 2.0, height / 2.0)
-
-    known = CameraIntrinsics.load(input_intrinsics_path)
-    sx = float(width) / float(known.width) if known.width > 0 else 1.0
-    sy = float(height) / float(known.height) if known.height > 0 else 1.0
-    f_px = float(known.fx) * sx
-    cx = float(known.cx) * sx
-    cy = float(known.cy) * sy
-    return f_px, (cx, cy)
+    fx, _fy, principal_point = resolve_input_intrinsics(input_intrinsics_path, width, height)
+    return fx, principal_point
 
 
 def sanitize_depth(depth: np.ndarray) -> np.ndarray:
@@ -309,13 +337,19 @@ def build_intrinsics(
     width: int,
     height: int,
     principal_point: tuple[float, float] | None = None,
+    *,
+    fy_px: float | None = None,
 ) -> CameraIntrinsics:
-    """Construct pinhole ``CameraIntrinsics`` from Depth Pro 2 focal length in pixels."""
+    """Construct pinhole ``CameraIntrinsics`` from Depth Pro 2 focal length in pixels.
+
+    Preserves anisotropic ``fy_px`` when provided instead of collapsing ``fy = fx``.
+    """
     cx, cy = (width / 2.0, height / 2.0) if principal_point is None else principal_point
-    focal = float(f_px)
+    fx = float(f_px)
+    fy = fx if fy_px is None else float(fy_px)
     return CameraIntrinsics(
-        fx=focal,
-        fy=focal,
+        fx=fx,
+        fy=fy,
         cx=float(cx),
         cy=float(cy),
         width=int(width),

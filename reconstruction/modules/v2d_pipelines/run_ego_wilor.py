@@ -96,6 +96,7 @@ Run from reconstruction/.
 import argparse
 import glob
 import hashlib
+import inspect
 import json
 import math
 import os
@@ -372,6 +373,10 @@ def _sam2_prompt_artifacts_match(
     sam2_prompts_path: str,
     hand_tracks_path: str,
     expected_hand_prompt_source: str,
+    expected_object_prompt: str | None = None,
+    expected_reference_frame: int | None = None,
+    expected_segmentation_backend: str | None = None,
+    object_track_path: str | None = None,
 ) -> bool:
     if not (os.path.exists(sam2_prompts_path) and os.path.exists(hand_tracks_path)):
         return False
@@ -387,6 +392,19 @@ def _sam2_prompt_artifacts_match(
     if existing_source != expected_hand_prompt_source:
         return False
 
+    if expected_reference_frame is not None:
+        if "reference_frame" not in track_meta:
+            return False
+        try:
+            if int(track_meta["reference_frame"]) != int(expected_reference_frame):
+                return False
+        except (TypeError, ValueError):
+            return False
+
+    if expected_segmentation_backend is not None:
+        if track_meta.get("segmentation_backend") != expected_segmentation_backend:
+            return False
+
     hand_ids = {
         int(t["object_id"])
         for t in track_meta.get("tracks", [])
@@ -399,6 +417,44 @@ def _sam2_prompt_artifacts_match(
     }
     if not hand_ids:
         return False
+
+    non_hand_ids = set(prompts_by_id) - hand_ids
+    if expected_object_prompt is not None:
+        if not non_hand_ids:
+            return False
+        recorded_prompt = track_meta.get("object_prompt")
+        if recorded_prompt is not None and recorded_prompt != expected_object_prompt:
+            return False
+        obj_meta = None
+        if object_track_path is not None:
+            if not os.path.exists(object_track_path):
+                return False
+            try:
+                with open(object_track_path) as f:
+                    obj_meta = json.load(f)
+            except (OSError, json.JSONDecodeError):
+                return False
+            if obj_meta.get("prompt") != expected_object_prompt:
+                return False
+            if expected_reference_frame is not None:
+                try:
+                    if int(obj_meta.get("reference_frame", -1)) != int(expected_reference_frame):
+                        return False
+                except (TypeError, ValueError):
+                    return False
+        obj_prompt_entries = [prompts_by_id[oid] for oid in sorted(non_hand_ids)]
+        if expected_reference_frame is not None:
+            for entry in obj_prompt_entries:
+                if int(entry.get("frame_index", -1)) != int(expected_reference_frame):
+                    return False
+        text_entries = [e.get("text") for e in obj_prompt_entries if e.get("text") is not None]
+        if text_entries and any(t != expected_object_prompt for t in text_entries):
+            return False
+        if recorded_prompt is None and obj_meta is None and not text_entries:
+            return False
+    else:
+        if non_hand_ids or track_meta.get("object_prompt") is not None:
+            return False
 
     if expected_hand_prompt_source == "wilor_mask":
         for oid in hand_ids:
@@ -947,6 +1003,7 @@ def run_ego_wilor(
     gw_exposure_compensation: bool = True,
     gw_target_collision_faces: int = 50000,
     gw_data_device: str = "cpu",
+    gw_difix_enhance: bool = False,
     dev: bool = False,
     egomatrix: bool = False,
     haco_npz: str | None = None,
@@ -1283,6 +1340,10 @@ def run_ego_wilor(
         sam2_prompts,
         hand_tracks,
         expected_hand_prompt_source,
+        object_prompt,
+        reference_frame,
+        segmentation_backend,
+        object_track,
     ):
         prompts: list[Sam2Prompt] = []
         hand_meta: list[dict] = []
@@ -1373,6 +1434,7 @@ def run_ego_wilor(
                 "reference_frame": reference_frame,
                 "segmentation_backend": segmentation_backend,
                 "sam2_hand_prompt_source": expected_hand_prompt_source,
+                "object_prompt": object_prompt,
                 "tracks":          hand_meta,
             }, f, indent=2)
         rebuilt_sam2_prompts = True
@@ -1399,6 +1461,8 @@ def run_ego_wilor(
         for d in (os.listdir(masks_dir) if os.path.isdir(masks_dir) else [])
     )
     if not _step("SAM 3.1 mask propagation", sam_done):
+        if rebuilt_sam2_prompts and os.path.isdir(masks_dir):
+            shutil.rmtree(masks_dir)
         run_sam3_video_to_masks(
             video_path  = video_path,
             prompts_path= sam2_prompts,
@@ -1459,21 +1523,28 @@ def run_ego_wilor(
         os.makedirs(metric_dir, exist_ok=True)
 
     mesh_dir           = f"{metric_dir}/mesh"
-    mesh_path          = f"{mesh_dir}/textured_mesh.obj"
-    mesh_transform     = f"{mesh_dir}/mesh_transform.json"
-    mesh_intrinsics    = f"{mesh_dir}/mesh_intrinsics.json"
-    mesh_gaussians     = f"{mesh_dir}/object_gaussians.ply"
-    mesh_pass1_path    = f"{mesh_dir}/textured_mesh_pass1.obj"
-    mesh_pass1_transform = f"{mesh_dir}/mesh_transform_pass1.json"
-    mesh_pass1_intrinsics = f"{mesh_dir}/mesh_intrinsics_pass1.json"
-    mesh_pass1_gaussians = f"{mesh_dir}/object_gaussians_pass1.ply"
+    mesh_pass1_dir     = f"{mesh_dir}/pass1"
+    mesh_pass2_dir     = f"{mesh_dir}/pass2"
+    mesh_path          = f"{mesh_pass2_dir}/textured_mesh.obj"
+    mesh_transform     = f"{mesh_pass2_dir}/mesh_transform.json"
+    mesh_intrinsics    = f"{mesh_pass2_dir}/mesh_intrinsics.json"
+    mesh_gaussians     = f"{mesh_pass2_dir}/object_gaussians.ply"
+    mesh_glb           = f"{mesh_pass2_dir}/object.glb"
+    mesh_pass1_path    = f"{mesh_pass1_dir}/textured_mesh.obj"
+    mesh_pass1_transform = f"{mesh_pass1_dir}/mesh_transform.json"
+    mesh_pass1_intrinsics = f"{mesh_pass1_dir}/mesh_intrinsics.json"
+    mesh_pass1_gaussians = f"{mesh_pass1_dir}/object_gaussians.ply"
+    mesh_pass1_glb     = f"{mesh_pass1_dir}/object.glb"
     genia_pass1_manifest = f"{mesh_dir}/genia_pass1_views.json"
     genia_pass2_manifest = f"{mesh_dir}/genia_pass2_views.json"
     genia_pass2_status = f"{mesh_dir}/genia_pass2_status.json"
     mesh_pass1_pretransformed = f"{metric_dir}/mesh_pass1_pretransformed.obj"
     mesh_pretransformed = f"{metric_dir}/mesh_pretransformed.obj"
     object_mesh_for_pipeline: str | None = None
+    active_object_gaussians_path: str | None = None
+    active_object_glb_path: str | None = None
     poses_dir: str | None = None
+    tracking_report: dict | None = None
     slam_poses_dir            = f"{metric_dir}/slam_poses"
     slam_trajectory           = f"{metric_dir}/slam_trajectory.txt"
 
@@ -1542,7 +1613,7 @@ def run_ego_wilor(
             print("  [skip] GenIA mesh generation (using provided OBJ)")
             tracked = track_mesh(object_mesh_path, "provided", skip_object_scale_estimation)
         else:
-            os.makedirs(mesh_dir, exist_ok=True)
+            os.makedirs(mesh_pass1_dir, exist_ok=True)
             # Pass 1: select verified static views (using ViPE4D SLAM when available,
             # else single reference frame) and run GenIA.
             if not _step("GenIA Pass 1 view selection", os.path.exists(genia_pass1_manifest)):
@@ -1635,6 +1706,7 @@ def run_ego_wilor(
                         run_pass2 = bool(json.load(f).get("ran_pass2", False))
 
             if run_pass2:
+                os.makedirs(mesh_pass2_dir, exist_ok=True)
                 if not _step("GenIA Pass 2 multi-view reconstruction", os.path.exists(mesh_path)):
                     run_reconstruct_object(
                         views_manifest_path = genia_pass2_manifest,
@@ -1653,6 +1725,11 @@ def run_ego_wilor(
                     _apply_sam3d_transform(mesh_path, mesh_transform, mesh_pretransformed)
 
                 tracked = track_mesh(mesh_pretransformed, "pass2")
+                active_object_gaussians_path = mesh_gaussians if os.path.isfile(mesh_gaussians) else None
+                active_object_glb_path = mesh_glb if os.path.isfile(mesh_glb) else None
+            else:
+                active_object_gaussians_path = mesh_pass1_gaussians if os.path.isfile(mesh_pass1_gaussians) else None
+                active_object_glb_path = mesh_pass1_glb if os.path.isfile(mesh_pass1_glb) else None
 
         object_mesh_for_pipeline = f"{tracked}/mesh.obj"
         poses_dir = f"{tracked}/poses"
@@ -2616,7 +2693,7 @@ def run_ego_wilor(
             f"Gaussian Wrapping static scene ({gw_rasterizer}, {gw_iterations} iters)",
             static_scene_done,
         ):
-            run_gaussian_wrapping_scene(
+            gw_kwargs = dict(
                 output_dir=static_scene_dir,
                 frames_dir=frames_dir,
                 intrinsics_path=intrinsics_stable,
@@ -2653,6 +2730,12 @@ def run_ego_wilor(
                 data_device=gw_data_device,
                 dev=dev,
             )
+            gw_sig = inspect.signature(run_gaussian_wrapping_scene)
+            if "difix_enhance" in gw_sig.parameters or any(
+                p.kind == inspect.Parameter.VAR_KEYWORD for p in gw_sig.parameters.values()
+            ):
+                gw_kwargs["difix_enhance"] = gw_difix_enhance
+            run_gaussian_wrapping_scene(**gw_kwargs)
 
     # Final: packaged result/ folder (mesh + textures + result.npz). The
     # object branch is required because the bundle is centered on the final
@@ -2749,7 +2832,13 @@ def run_ego_wilor(
         if final_object_poses_dir is None:
             print("  [skip] Package result/ (no object poses found)")
         elif not _step("Package result/", result_bundle_ready):
-            write_result_bundle(
+            video_fps = _probe_video_fps(video_path, default=30.0)
+            tracking_mode = (
+                tracking_report.get("mode")
+                if isinstance(tracking_report, dict)
+                else None
+            )
+            bundle_kwargs = dict(
                 result_dir=result_dir,
                 frames_dir=frames_dir,
                 intrinsics_path=intrinsics_stable,
@@ -2766,10 +2855,13 @@ def run_ego_wilor(
                 scene_collision_mesh_path=static_scene_collision if run_static_scene and os.path.exists(static_scene_collision) else None,
                 source_manifest={
                     "pipeline": "ego_wilor",
+                    "fps": video_fps,
                     "object_tracking": tracking_report,
                     "trust_object_scale": using_provided_object_mesh and skip_object_scale_estimation,
                     "object_prompt": object_prompt,
                     "object_track_id": object_track_id,
+                    "object_gaussians_path": active_object_gaussians_path,
+                    "object_glb_path": active_object_glb_path,
                     "hand_pose_source": hand_pose_source,
                     "sam2_hand_prompt_source": sam2_hand_prompt_source,
                     "final_hand_root": final_hand_root,
@@ -2781,6 +2873,21 @@ def run_ego_wilor(
                     "static_scene_method": "gaussian_wrapping" if run_static_scene else None,
                 },
             )
+            wrb_sig = inspect.signature(write_result_bundle)
+            accepts_varkw = any(
+                p.kind == inspect.Parameter.VAR_KEYWORD
+                for p in wrb_sig.parameters.values()
+            )
+            optional_bundle_kwargs = {
+                "object_gaussians_path": active_object_gaussians_path,
+                "object_glb_path": active_object_glb_path,
+                "fps": video_fps,
+                "tracking_mode": tracking_mode,
+            }
+            for k, v in optional_bundle_kwargs.items():
+                if accepts_varkw or k in wrb_sig.parameters:
+                    bundle_kwargs[k] = v
+            write_result_bundle(**bundle_kwargs)
 
         if egomatrix:
             if final_object_poses_dir is None:
@@ -3269,6 +3376,8 @@ def parse_args() -> argparse.Namespace:
     p.add_argument("--gw_no_exposure_compensation", action="store_true")
     p.add_argument("--gw_target_collision_faces", type=int, default=50000)
     p.add_argument("--gw_data_device", default="cpu", choices=("cpu", "cuda"))
+    p.add_argument("--gw_difix_enhance", action="store_true", default=False,
+                   help="Enhance Gaussian Wrapping novel-view textures with DIFIX3D+ when supported.")
     p.add_argument("--dev", action="store_true")
     return p.parse_args()
 
@@ -3444,6 +3553,7 @@ def run_from_args(args: argparse.Namespace) -> None:
         gw_exposure_compensation          = not args.gw_no_exposure_compensation,
         gw_target_collision_faces         = args.gw_target_collision_faces,
         gw_data_device                    = args.gw_data_device,
+        gw_difix_enhance                  = args.gw_difix_enhance,
         dev                     = args.dev,
     )
 

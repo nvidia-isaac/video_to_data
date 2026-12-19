@@ -14,16 +14,23 @@ writes outputs in the standard ``v2d`` formats:
 """
 from __future__ import annotations
 
+import json
+import logging
 import os
 import tempfile
+import warnings
 from collections.abc import Callable
 from pathlib import Path
+from typing import Any
 
 import cv2
 import numpy as np
+from PIL import Image
 from scipy.spatial.transform import Rotation
 
-from v2d.common.datatypes import DepthImage, Transform3d
+from v2d.common.datatypes import CameraIntrinsics, DepthImage, Transform3d
+
+logger = logging.getLogger(__name__)
 
 
 def resolve_weights(weights_path: str | None) -> tuple[str | None, str | None]:
@@ -62,26 +69,57 @@ def resolve_weights(weights_path: str | None) -> tuple[str | None, str | None]:
     return pi4_weights, torch_hub_dir
 
 
-def solve_global_scale(
+def _static_mask_loader(folder: str | None) -> Callable[[int], np.ndarray | None] | None:
+    if folder is None:
+        return None
+
+    def _load(frame_idx: int) -> np.ndarray | None:
+        for ext in (".png", ".jpg", ".jpeg", ".npy"):
+            path = os.path.join(folder, f"{frame_idx:06d}{ext}")
+            if not os.path.exists(path):
+                continue
+            if ext == ".npy":
+                return np.asarray(np.load(path)) > 0
+            return np.asarray(Image.open(path).convert("L")) > 0
+        return None
+
+    return _load
+
+
+def solve_global_scale_detailed(
     frame_indices: list[int],
     vipe_depths: list[np.ndarray],
     static_masks: list[np.ndarray | None],
     ref_depth_loader: Callable[[int], np.ndarray | None],
     *,
+    external_static_mask_loader: Callable[[int], np.ndarray | None] | None = None,
     min_pixels: int = 64,
-) -> float:
+) -> tuple[float, dict[str, Any]]:
     """Compute a robust global scale mapping ViPE4D depth -> reference metric depth.
 
-    Prefers static pixels (where ViPE4D's dynamic probability < 0.5) so fast-moving
-    egocentric hands and manipulated objects do not bias the scale estimate. Falls
-    back to all valid pixels on a frame if fewer than ``min_pixels`` static pixels
-    overlap with valid reference depth.
+    Combines ViPE4D's internal static mask with an optional external static mask
+    loader (e.g. from SAM person/arm/hand exclusion) via logical AND so dynamic
+    foreground does not bias the scale estimate. Falls back to all valid pixels
+    on a frame if fewer than ``min_pixels`` static pixels overlap with valid
+    reference depth.
+
+    Returns ``(scale, details)`` where ``details["scale_aligned"]`` is ``False``
+    whenever no frame had at least ``min_pixels`` valid depth overlap.
     """
     per_frame_scales: list[float] = []
+    missing_vipe_frames = 0
+    missing_ref_frames = 0
+    insufficient_overlap_frames = 0
+
     for frame_idx, v_depth, s_mask in zip(frame_indices, vipe_depths, static_masks):
         ref = ref_depth_loader(frame_idx)
         if ref is None:
+            missing_ref_frames += 1
             continue
+        if v_depth is None or not np.any(np.isfinite(v_depth) & (v_depth > 1e-3)):
+            missing_vipe_frames += 1
+            continue
+
         ref_h, ref_w = ref.shape[:2]
         depth_resized = (
             cv2.resize(v_depth, (ref_w, ref_h), interpolation=cv2.INTER_LINEAR)
@@ -95,14 +133,30 @@ def solve_global_scale(
             & (ref > 1e-3)
         )
         valid = base_valid
+
+        combined_static: np.ndarray | None = None
         if s_mask is not None:
             mask_u8 = s_mask.astype(np.uint8)
             if mask_u8.shape[:2] != (ref_h, ref_w):
                 mask_u8 = cv2.resize(mask_u8, (ref_w, ref_h), interpolation=cv2.INTER_NEAREST)
-            static_valid = base_valid & (mask_u8 > 0)
+            combined_static = mask_u8 > 0
+
+        if external_static_mask_loader is not None:
+            ext_mask = external_static_mask_loader(frame_idx)
+            if ext_mask is not None:
+                ext_u8 = np.asarray(ext_mask).astype(np.uint8)
+                if ext_u8.shape[:2] != (ref_h, ref_w):
+                    ext_u8 = cv2.resize(ext_u8, (ref_w, ref_h), interpolation=cv2.INTER_NEAREST)
+                ext_bool = ext_u8 > 0
+                combined_static = ext_bool if combined_static is None else (combined_static & ext_bool)
+
+        if combined_static is not None:
+            static_valid = base_valid & combined_static
             if int(static_valid.sum()) >= min_pixels:
                 valid = static_valid
+
         if int(valid.sum()) < min_pixels:
+            insufficient_overlap_frames += 1
             continue
         ratios = ref[valid] / depth_resized[valid]
         ratio = float(np.median(ratios))
@@ -110,8 +164,74 @@ def solve_global_scale(
             per_frame_scales.append(ratio)
 
     if not per_frame_scales:
-        return 1.0
-    return float(np.median(per_frame_scales))
+        if missing_vipe_frames == len(frame_indices) and frame_indices:
+            reason = "missing_vipe_metric_depth"
+        elif missing_ref_frames == len(frame_indices) and frame_indices:
+            reason = "missing_reference_depth"
+        else:
+            reason = "insufficient_valid_overlap"
+        return 1.0, {
+            "scale_aligned": False,
+            "scale": 1.0,
+            "valid_frames": 0,
+            "total_frames": len(frame_indices),
+            "missing_vipe_frames": missing_vipe_frames,
+            "missing_ref_frames": missing_ref_frames,
+            "insufficient_overlap_frames": insufficient_overlap_frames,
+            "min_pixels": int(min_pixels),
+            "reason": reason,
+        }
+
+    scale = float(np.median(per_frame_scales))
+    return scale, {
+        "scale_aligned": True,
+        "scale": scale,
+        "valid_frames": len(per_frame_scales),
+        "total_frames": len(frame_indices),
+        "missing_vipe_frames": missing_vipe_frames,
+        "missing_ref_frames": missing_ref_frames,
+        "insufficient_overlap_frames": insufficient_overlap_frames,
+        "min_pixels": int(min_pixels),
+        "reason": None,
+    }
+
+
+def solve_global_scale(
+    frame_indices: list[int],
+    vipe_depths: list[np.ndarray],
+    static_masks: list[np.ndarray | None],
+    ref_depth_loader: Callable[[int], np.ndarray | None],
+    *,
+    external_static_mask_loader: Callable[[int], np.ndarray | None] | None = None,
+    min_pixels: int = 64,
+    strict: bool = False,
+) -> float:
+    """Compute a robust global scale mapping ViPE4D depth -> reference metric depth.
+
+    Prefers static pixels (where ViPE4D's dynamic probability < 0.5, optionally
+    intersected with ``external_static_mask_loader``) so fast-moving egocentric
+    hands and manipulated objects do not bias the scale estimate. Falls back to
+    all valid pixels on a frame if fewer than ``min_pixels`` static pixels
+    overlap with valid reference depth.
+    """
+    scale, info = solve_global_scale_detailed(
+        frame_indices=frame_indices,
+        vipe_depths=vipe_depths,
+        static_masks=static_masks,
+        ref_depth_loader=ref_depth_loader,
+        external_static_mask_loader=external_static_mask_loader,
+        min_pixels=min_pixels,
+    )
+    if not info["scale_aligned"]:
+        msg = (
+            f"ViPE4D global scale alignment failed ({info['reason']}): "
+            f"0/{info['total_frames']} frames met min_pixels={min_pixels}."
+        )
+        if strict:
+            raise RuntimeError(msg)
+        logger.warning(msg)
+        warnings.warn(msg, RuntimeWarning, stacklevel=2)
+    return scale
 
 
 def apply_translation_scale(c2w: np.ndarray, scale: float) -> np.ndarray:
@@ -122,6 +242,168 @@ def apply_translation_scale(c2w: np.ndarray, scale: float) -> np.ndarray:
     origin = scaled[0, :3, 3].copy()
     scaled[:, :3, 3] = origin + (scaled[:, :3, 3] - origin) * float(scale)
     return scaled
+
+
+def _scale_intrinsics_to_hw(
+    intrinsics: CameraIntrinsics, target_hw: tuple[int, int]
+) -> CameraIntrinsics:
+    tgt_h, tgt_w = int(target_hw[0]), int(target_hw[1])
+    if tgt_h <= 0 or tgt_w <= 0:
+        return intrinsics
+    if intrinsics.width == tgt_w and intrinsics.height == tgt_h:
+        return intrinsics
+    sx = float(tgt_w) / float(intrinsics.width) if intrinsics.width > 0 else 1.0
+    sy = float(tgt_h) / float(intrinsics.height) if intrinsics.height > 0 else 1.0
+    return CameraIntrinsics(
+        fx=float(intrinsics.fx) * sx,
+        fy=float(intrinsics.fy) * sy,
+        cx=float(intrinsics.cx) * sx,
+        cy=float(intrinsics.cy) * sy,
+        width=tgt_w,
+        height=tgt_h,
+    )
+
+
+def _extract_frame_intrinsics(
+    frame: Any,
+    source_hw: tuple[int, int] | None = None,
+) -> CameraIntrinsics | None:
+    raw = getattr(frame, "intrinsics", None)
+    if raw is None:
+        return None
+    if hasattr(raw, "detach"):
+        arr = raw.detach().cpu().numpy().astype(np.float64).reshape(-1)
+    else:
+        arr = np.asarray(raw, dtype=np.float64).reshape(-1)
+    if arr.size < 4 or not np.all(np.isfinite(arr[:4])):
+        return None
+
+    frame_hw: tuple[int, int] | None = None
+    if hasattr(frame, "size") and callable(frame.size):
+        sz = frame.size()
+        if sz is not None and len(sz) == 2:
+            frame_hw = (int(sz[0]), int(sz[1]))
+    if frame_hw is None:
+        frame_hw = source_hw
+    if frame_hw is None:
+        return None
+
+    intr = CameraIntrinsics(
+        fx=float(arr[0]),
+        fy=float(arr[1]),
+        cx=float(arr[2]),
+        cy=float(arr[3]),
+        width=int(frame_hw[1]),
+        height=int(frame_hw[0]),
+    )
+    if source_hw is not None:
+        intr = _scale_intrinsics_to_hw(intr, source_hw)
+    return intr
+
+
+def build_intrinsics_report(
+    input_intrinsics: CameraIntrinsics | None,
+    estimated_intrinsics: CameraIntrinsics | None,
+    *,
+    output_intrinsics_path: str | None = None,
+    scale_alignment: dict[str, Any] | None = None,
+    drift_warn_threshold: float = 0.05,
+) -> dict[str, Any]:
+    """Compare known input intrinsics against ViPE4D-estimated intrinsics."""
+    fx_drift_rel: float | None = None
+    fy_drift_rel: float | None = None
+    max_drift_rel: float | None = None
+    drift_warning = False
+
+    if input_intrinsics is not None and estimated_intrinsics is not None:
+        ref = _scale_intrinsics_to_hw(
+            input_intrinsics,
+            (estimated_intrinsics.height, estimated_intrinsics.width),
+        )
+        if ref.fx > 0:
+            fx_drift_rel = abs(float(estimated_intrinsics.fx) - float(ref.fx)) / float(ref.fx)
+        if ref.fy > 0:
+            fy_drift_rel = abs(float(estimated_intrinsics.fy) - float(ref.fy)) / float(ref.fy)
+        drifts = [d for d in (fx_drift_rel, fy_drift_rel) if d is not None]
+        if drifts:
+            max_drift_rel = max(drifts)
+            drift_warning = max_drift_rel > drift_warn_threshold
+
+    return {
+        "input_intrinsics": input_intrinsics.to_dict() if input_intrinsics is not None else None,
+        "estimated_intrinsics": (
+            estimated_intrinsics.to_dict() if estimated_intrinsics is not None else None
+        ),
+        "output_intrinsics_path": output_intrinsics_path,
+        "focal_drift_fx_rel": fx_drift_rel,
+        "focal_drift_fy_rel": fy_drift_rel,
+        "focal_drift_max_rel": max_drift_rel,
+        "focal_drift_warn_threshold": float(drift_warn_threshold),
+        "focal_drift_warning": drift_warning,
+        "scale_alignment": scale_alignment,
+    }
+
+
+def _load_known_intrinsics(
+    input_intrinsics_path: str | None = None,
+    input_intrinsics_folder: str | None = None,
+) -> CameraIntrinsics | None:
+    if input_intrinsics_path is not None:
+        return CameraIntrinsics.load(input_intrinsics_path)
+    if input_intrinsics_folder is not None and os.path.isdir(input_intrinsics_folder):
+        json_files = sorted(Path(input_intrinsics_folder).glob("*.json"))
+        if json_files:
+            loaded = [CameraIntrinsics.load(str(p)) for p in json_files]
+            return CameraIntrinsics(
+                fx=float(np.median([k.fx for k in loaded])),
+                fy=float(np.median([k.fy for k in loaded])),
+                cx=float(np.median([k.cx for k in loaded])),
+                cy=float(np.median([k.cy for k in loaded])),
+                width=int(loaded[0].width),
+                height=int(loaded[0].height),
+            )
+    return None
+
+
+def _make_known_intrinsics_processor(known_intrinsics: CameraIntrinsics):
+    """Build a ViPE StreamProcessor injecting known pinhole intrinsics onto each frame."""
+    import torch
+
+    try:
+        from vipe.streams.base import StreamProcessor
+    except Exception:
+        StreamProcessor = object  # type: ignore[misc,assignment]
+
+    try:
+        from vipe.utils.cameras import CameraType
+
+        pinhole_type = CameraType.PINHOLE
+    except Exception:
+        pinhole_type = None
+
+    class _KnownIntrinsicsProcessor(StreamProcessor):  # type: ignore[misc]
+        def __init__(self, intr: CameraIntrinsics) -> None:
+            self._intr = intr
+
+        def update_attributes(self, attributes):
+            return attributes
+
+        def __call__(self, frame_idx: int, frame):
+            del frame_idx
+            frame_hw = frame.size() if hasattr(frame, "size") and callable(frame.size) else (
+                self._intr.height,
+                self._intr.width,
+            )
+            scaled = _scale_intrinsics_to_hw(self._intr, (int(frame_hw[0]), int(frame_hw[1])))
+            frame.intrinsics = torch.tensor(
+                [scaled.fx, scaled.fy, scaled.cx, scaled.cy],
+                dtype=torch.float32,
+            )
+            if pinhole_type is not None:
+                frame.camera_type = pinhole_type
+            return frame
+
+    return _KnownIntrinsicsProcessor(known_intrinsics)
 
 
 def write_slam_outputs(
@@ -156,13 +438,28 @@ def write_slam_outputs(
     if depth_folder is not None and vipe_depths is not None:
         os.makedirs(depth_folder, exist_ok=True)
         for frame_idx, depth in zip(frame_indices, vipe_depths):
-            out_depth = np.asarray(depth, dtype=np.float32) * float(scale)
-            if source_hw is not None and out_depth.shape[:2] != source_hw:
+            raw_depth = np.asarray(depth, dtype=np.float32) * float(scale)
+            valid = np.isfinite(raw_depth) & (raw_depth > 0.0)
+            safe_depth = np.where(valid, raw_depth, 0.0).astype(np.float32)
+            if source_hw is not None and safe_depth.shape[:2] != source_hw:
                 tgt_h, tgt_w = source_hw
-                out_depth = cv2.resize(out_depth, (tgt_w, tgt_h), interpolation=cv2.INTER_LINEAR)
-            out_depth = np.where(np.isfinite(out_depth) & (out_depth > 0), out_depth, 0.0).astype(
-                np.float32
-            )
+                safe_depth = cv2.resize(
+                    safe_depth, (tgt_w, tgt_h), interpolation=cv2.INTER_LINEAR
+                )
+                valid = (
+                    cv2.resize(
+                        valid.astype(np.uint8),
+                        (tgt_w, tgt_h),
+                        interpolation=cv2.INTER_NEAREST,
+                    )
+                    > 0
+                )
+            # DepthImage encodes +inf as uint16 0 (invalid) and 0.0 as 65535 (0 m).
+            out_depth = np.where(
+                valid & np.isfinite(safe_depth) & (safe_depth > 0.0),
+                safe_depth,
+                np.inf,
+            ).astype(np.float32)
             DepthImage(depth=out_depth).to_pil_image().save(
                 os.path.join(depth_folder, f"{frame_idx:06d}.png")
             )
@@ -186,7 +483,11 @@ def run_vipe4d_stream(
     poses_folder: str,
     *,
     weights_path: str | None = None,
+    input_intrinsics_path: str | None = None,
+    input_intrinsics_folder: str | None = None,
+    output_intrinsics_path: str | None = None,
     align_to_depth_folder: str | None = None,
+    static_masks_dir: str | None = None,
     depth_folder: str | None = None,
     trajectory_path: str | None = None,
     artifacts_dir: str | None = None,
@@ -197,7 +498,7 @@ def run_vipe4d_stream(
     buffer_size: int = 1536,
     fallback: bool = True,
     save_tracks: bool = False,
-) -> None:
+) -> dict[str, Any]:
     """Run NVIDIA ViPE4D on a ``vipe.streams.base.VideoStream`` and export outputs."""
     import torch
     from vipe.config import parse_typed_config
@@ -209,7 +510,25 @@ def run_vipe4d_stream(
         os.makedirs(torch_hub_dir, exist_ok=True)
         torch.hub.set_dir(torch_hub_dir)
 
-    cached_stream = ProcessedVideoStream(video_stream, []).cache(desc="Reading input stream")
+    known_intrinsics = _load_known_intrinsics(
+        input_intrinsics_path=input_intrinsics_path,
+        input_intrinsics_folder=input_intrinsics_folder,
+    )
+    processors = (
+        [_make_known_intrinsics_processor(known_intrinsics)]
+        if known_intrinsics is not None
+        else []
+    )
+    if known_intrinsics is not None:
+        print(
+            f"[vipe4d] injecting known pinhole intrinsics "
+            f"(fx={known_intrinsics.fx:.2f}, fy={known_intrinsics.fy:.2f}, "
+            f"cx={known_intrinsics.cx:.2f}, cy={known_intrinsics.cy:.2f})"
+        )
+
+    cached_stream = ProcessedVideoStream(video_stream, processors).cache(
+        desc="Reading input stream"
+    )
     if len(cached_stream) < 2:
         raise RuntimeError(f"ViPE4D requires at least 2 frames, got {len(cached_stream)}")
 
@@ -247,40 +566,81 @@ def run_vipe4d_stream(
             raise RuntimeError("ViPE4D pipeline produced no output stream")
         output_stream = result.output_streams[0]
 
-        frame_indices: list[int] = []
+        raw_frame_indices: list[int] = []
         poses_list: list[np.ndarray] = []
         vipe_depths: list[np.ndarray] = []
         static_masks: list[np.ndarray | None] = []
+        est_intrinsics_list: list[CameraIntrinsics] = []
 
         for frame in output_stream:
             if frame.pose is None:
                 raise RuntimeError(f"ViPE4D produced no pose for frame {frame.raw_frame_idx}")
-            frame_indices.append(int(frame_idx_resolver(int(frame.raw_frame_idx))))
+            raw_frame_indices.append(int(frame.raw_frame_idx))
             poses_list.append(frame.pose.matrix().detach().cpu().numpy().astype(np.float64))
             if frame.metric_depth is not None:
                 vipe_depths.append(frame.metric_depth.detach().cpu().numpy().astype(np.float32))
             else:
-                vipe_depths.append(np.zeros(frame.size(), dtype=np.float32))
+                vipe_depths.append(np.full(frame.size(), np.inf, dtype=np.float32))
             if frame.mask is not None:
                 static_masks.append(frame.mask.detach().cpu().numpy().astype(bool))
             else:
                 static_masks.append(None)
+            frame_intr = _extract_frame_intrinsics(frame, source_hw=source_hw)
+            if frame_intr is not None:
+                est_intrinsics_list.append(frame_intr)
+
+        if hasattr(frame_idx_resolver, "resolve_all"):
+            frame_indices = [int(i) for i in frame_idx_resolver.resolve_all(raw_frame_indices)]
+        else:
+            frame_indices = [int(frame_idx_resolver(raw_idx)) for raw_idx in raw_frame_indices]
+
+        estimated_intrinsics: CameraIntrinsics | None = None
+        if est_intrinsics_list:
+            estimated_intrinsics = CameraIntrinsics(
+                fx=float(np.median([k.fx for k in est_intrinsics_list])),
+                fy=float(np.median([k.fy for k in est_intrinsics_list])),
+                cx=float(np.median([k.cx for k in est_intrinsics_list])),
+                cy=float(np.median([k.cy for k in est_intrinsics_list])),
+                width=int(est_intrinsics_list[0].width),
+                height=int(est_intrinsics_list[0].height),
+            )
 
         c2w = np.stack(poses_list, axis=0)
         scale = 1.0
+        scale_info: dict[str, Any] = {
+            "requested": align_to_depth_folder is not None,
+            "scale_aligned": False,
+            "scale": 1.0,
+            "valid_frames": 0,
+            "total_frames": len(frame_indices),
+            "used_external_static_masks": static_masks_dir is not None,
+            "reason": None if align_to_depth_folder is None else "not_run",
+        }
         if align_to_depth_folder is not None:
-            scale = solve_global_scale(
+            scale, detailed = solve_global_scale_detailed(
                 frame_indices=frame_indices,
                 vipe_depths=vipe_depths,
                 static_masks=static_masks,
                 ref_depth_loader=_depth_loader(align_to_depth_folder),
+                external_static_mask_loader=_static_mask_loader(static_masks_dir),
             )
-            if scale != 1.0:
-                print(
-                    f"[vipe4d] applying global scale {scale:.6f} from reference depth "
-                    f"(static-masked)"
+            scale_info.update(detailed)
+            if not detailed["scale_aligned"]:
+                msg = (
+                    f"[vipe4d] WARNING: global scale alignment requested against "
+                    f"{align_to_depth_folder} but failed ({detailed['reason']}); "
+                    f"leaving scale=1.0 (scale_aligned=False)."
                 )
-            c2w = apply_translation_scale(c2w, scale)
+                logger.warning(msg)
+                warnings.warn(msg, RuntimeWarning, stacklevel=2)
+                print(msg)
+            else:
+                if scale != 1.0:
+                    print(
+                        f"[vipe4d] applying global scale {scale:.6f} from reference depth "
+                        f"({detailed['valid_frames']}/{detailed['total_frames']} frames, static-masked)"
+                    )
+                c2w = apply_translation_scale(c2w, scale)
 
         write_slam_outputs(
             frame_indices=frame_indices,
@@ -292,7 +652,38 @@ def run_vipe4d_stream(
             source_hw=source_hw,
             scale=scale,
         )
+
+        export_intrinsics = estimated_intrinsics or known_intrinsics
+        if output_intrinsics_path is not None and export_intrinsics is not None:
+            os.makedirs(
+                os.path.dirname(os.path.abspath(output_intrinsics_path)) or ".",
+                exist_ok=True,
+            )
+            export_intrinsics.save(output_intrinsics_path)
+            print(f"[vipe4d] wrote intrinsics to {output_intrinsics_path}")
+
+        report = build_intrinsics_report(
+            known_intrinsics,
+            estimated_intrinsics,
+            output_intrinsics_path=output_intrinsics_path,
+            scale_alignment=scale_info,
+        )
+        if report["focal_drift_warning"]:
+            msg = (
+                f"[vipe4d] WARNING: estimated focal length drifted by "
+                f"{report['focal_drift_max_rel'] * 100.0:.2f}% from input intrinsics "
+                f"(fx_rel={report['focal_drift_fx_rel']}, fy_rel={report['focal_drift_fy_rel']})."
+            )
+            logger.warning(msg)
+            warnings.warn(msg, RuntimeWarning, stacklevel=2)
+            print(msg)
+
+        report_path = os.path.join(poses_folder, "slam_intrinsics_report.json")
+        with open(report_path, "w") as f:
+            json.dump(report, f, indent=2)
+
         print(f"[vipe4d] wrote {len(frame_indices)} poses to {poses_folder}")
+        return report
     finally:
         if tmp_ctx is not None:
             tmp_ctx.cleanup()

@@ -615,6 +615,8 @@ def reconstruct_stages(config: E2EConfig) -> list[Stage]:
             argv.extend(("--gw_iterations", str(int(parameters["gw_iterations"]))))
         if bool(parameters.get("gw_use_pam", False)):
             argv.append("--gw_use_pam")
+        if bool(parameters.get("gw_difix_enhance", False)):
+            argv.append("--gw_difix_enhance")
     argv.append("--export_threejs_result")
     if bool(parameters.get("dev", False)):
         argv.append("--dev")
@@ -736,6 +738,41 @@ def simfoundry_stages(
     return stages
 
 
+def _bundle_static_collision_mesh(config: E2EConfig) -> Path | None:
+    """Resolve the active static collision mesh from manifest.json, never stale disk files."""
+    bundle = config.host_path("bundle")
+    manifest_path = bundle / "manifest.json"
+    if manifest_path.is_file():
+        try:
+            manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            manifest = {}
+        static_scene = manifest.get("static_scene")
+        if not isinstance(static_scene, dict):
+            return None
+        rel = static_scene.get("collision_mesh")
+        if not rel or not isinstance(rel, str):
+            return None
+        candidate = (bundle / rel).resolve()
+        return candidate if candidate.is_file() else None
+    # Legacy/minimal test bundles without manifest.json
+    fallback = bundle / "scene_collision_mesh.obj"
+    return fallback if fallback.is_file() else None
+
+
+def _vega_placement_path(config: E2EConfig) -> Path | None:
+    """Return authoritative placement.json if present, else the legacy Vega IK .npz sidecar."""
+    qa_dir = config.run_root / "vega_retarget_qa"
+    placement_json = qa_dir / "placement.json"
+    if placement_json.is_file():
+        return placement_json
+    sequence = config.workflow["sequence_id"]
+    ik_npz = qa_dir / f"{sequence}_vega_sharpa_ik.npz"
+    if ik_npz.is_file():
+        return ik_npz
+    return None
+
+
 def _virtuoso_scene(config: E2EConfig) -> tuple[list[str], tuple[Path, ...]]:
     active = config.stage("simfoundry")
     if active.get("enabled"):
@@ -743,8 +780,83 @@ def _virtuoso_scene(config: E2EConfig) -> tuple[list[str], tuple[Path, ...]]:
         if active["signature"] != simfoundry_signature(config):
             raise ValueError("SimFoundry scene, reconstruction or placement changed. Recompile with --force.")
         return ["--simfoundry-scene", str(paths[-1])], paths
-    mesh = config.host_path("bundle") / "scene_collision_mesh.obj"
-    return (["--static-scene-mesh", str(mesh)], (mesh,)) if mesh.is_file() else ([], ())
+    mesh = _bundle_static_collision_mesh(config)
+    if mesh is None:
+        return [], ()
+    args = ["--static-scene-mesh", str(mesh)]
+    inputs: list[Path] = [mesh]
+    placement = _vega_placement_path(config)
+    if placement is not None:
+        args.extend(("--static-scene-placement", str(placement)))
+        inputs.append(placement)
+    return args, tuple(inputs)
+
+
+def isaac_scene_usd_stage(config: E2EConfig) -> Stage | None:
+    """Optional Isaac Lab unified scene USD generation via v2d_dataset.usd_export."""
+    sf_active = bool(config.stage("simfoundry").get("enabled"))
+    static_mesh = _bundle_static_collision_mesh(config)
+    if not sf_active and static_mesh is None:
+        return None
+    bundle = config.host_path("bundle")
+    sequence = str(config.workflow["sequence_id"])
+    qa_dir = config.run_root / "vega_retarget_qa"
+    placement = qa_dir / "placement.json"
+    ik_npz = qa_dir / f"{sequence}_vega_sharpa_ik.npz"
+    simfoundry_npz = config.run_root / "simfoundry" / "fixed_scene.npz"
+    out_usd = config.run_root / "isaac_scene.usd"
+    export_code = (
+        "from pathlib import Path; "
+        "import importlib; "
+        "mod = None\n"
+        "for name in ('v2d_dataset.usd_export', 'v2d.dataset.usd_export'):\n"
+        "    try:\n"
+        "        mod = importlib.import_module(name)\n"
+        "        break\n"
+        "    except ModuleNotFoundError:\n"
+        "        pass\n"
+        "if mod is None or not hasattr(mod, 'export_isaac_usd'):\n"
+        "    print('[skip] isaac_scene.usd export (optional v2d_dataset.usd_export not installed)')\n"
+        "else:\n"
+        "    import inspect\n"
+        f"    bundle_dir = Path({str(bundle)!r})\n"
+        f"    out_path = Path({str(out_usd)!r})\n"
+        f"    pl = Path({str(placement)!r})\n"
+        f"    if not pl.is_file(): pl = Path({str(ik_npz)!r})\n"
+        f"    sf = Path({str(simfoundry_npz)!r}) if {sf_active!r} else None\n"
+        "    fn = mod.export_isaac_usd\n"
+        "    sig = inspect.signature(fn)\n"
+        "    kwargs = {}\n"
+        "    for k, v in (('placement_path', pl if pl.is_file() else None), ('simfoundry_scene', sf)):\n"
+        "        if v is not None and (k in sig.parameters or any(p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values())):\n"
+        "            kwargs[k] = v\n"
+        "    fn(bundle_dir, out_path, **kwargs)\n"
+        "    print(f'Wrote Isaac scene USD: {out_path}')\n"
+    )
+    python_exe: str | Path = (
+        _uv_env_python(config, "v2d_host")
+        if config.runtime_backend == "uv"
+        else sys.executable
+    )
+    inputs: list[Path] = [bundle]
+    if sf_active:
+        inputs.append(simfoundry_npz)
+    elif static_mesh is not None:
+        inputs.append(static_mesh)
+    return Stage(
+        "scene.export_isaac_usd",
+        (
+            _command(
+                (python_exe, "-c", export_code),
+                cwd=REPO_ROOT,
+                label="export unified Isaac Lab scene USD when v2d_dataset is installed",
+                env=_uv_runtime_env(config) if config.runtime_backend == "uv" else None,
+            ),
+        ),
+        inputs=tuple(inputs),
+        outputs=(),
+        description="emit optional unified isaac_scene.usd aligned to the Vega robot world",
+    )
 
 
 def _rollout_scene_inputs(config: E2EConfig) -> tuple[Path, ...]:
@@ -822,7 +934,12 @@ def _embodiments(value: str) -> tuple[str, ...]:
     return (value,)
 
 
-def retarget_stages(config: E2EConfig, embodiment: str) -> list[Stage]:
+def retarget_stages(
+    config: E2EConfig,
+    embodiment: str,
+    *,
+    force: bool = False,
+) -> list[Stage]:
     """Build retargeting stages for the selected embodiment."""
     selected = _embodiments(embodiment)
     workflow = config.workflow
@@ -903,6 +1020,7 @@ def retarget_stages(config: E2EConfig, embodiment: str) -> list[Stage]:
                         "--sequence_id",
                         sequence,
                         "--save",
+                        *(("--overwrite_object_assets",) if force else ()),
                     ),
                     cwd=RECONSTRUCTION_ROOT,
                     label="load the reconstructed MANO and object data",
@@ -984,6 +1102,7 @@ def retarget_stages(config: E2EConfig, embodiment: str) -> list[Stage]:
             processed_runtime,
             "--artifact_dir",
             run_root_runtime / "vega_retarget_qa",
+            *(("--reuse_object_assets",) if "floating" in selected else ()),
             "--save",
             "--video",
         ]
@@ -1008,6 +1127,9 @@ def retarget_stages(config: E2EConfig, embodiment: str) -> list[Stage]:
                 description="retarget the reconstruction to the Vega whole-body embodiment",
             )
         )
+        usd_stage = isaac_scene_usd_stage(config)
+        if usd_stage is not None:
+            commands.append(usd_stage)
     return commands
 
 
@@ -1027,18 +1149,28 @@ def simulate_stages(
         if backend == "virtuoso":
             if name != "vega":
                 raise ValueError("virtuoso requires --embodiment vega")
+            fps = int(config.workflow["fps"])
             scene_args, scene_inputs = _virtuoso_scene(config)
-            scene_kw = ""
-            if scene_args:
-                field = "simfoundry_scene" if scene_args[0] == "--simfoundry-scene" else "static_collision_mesh"
-                scene_kw = f", {field}={scene_args[1]!r}"
+            scene_kwargs: list[str] = []
+            idx = 0
+            while idx < len(scene_args):
+                flag = scene_args[idx]
+                val = scene_args[idx + 1]
+                if flag == "--simfoundry-scene":
+                    scene_kwargs.append(f"simfoundry_scene={val!r}")
+                elif flag == "--static-scene-mesh":
+                    scene_kwargs.append(f"static_collision_mesh={val!r}")
+                elif flag == "--static-scene-placement":
+                    scene_kwargs.append(f"static_collision_placement={val!r}")
+                idx += 2
+            scene_kw = (", " + ", ".join(scene_kwargs)) if scene_kwargs else ""
             smoke_code = (
                 "import numpy as np; "
                 "from virtuoso.schema import SimConfig; "
                 "from virtuoso.sim.mujoco_warp import MuJoCoWarpBackend; "
                 "from virtuoso.tasks import load_motion_v1_task; "
-                f"t = load_motion_v1_task({str(motion_host)!r}, fps=20, contract_path={str(config.host_path('embodiment_contract'))!r}{scene_kw}); "
-                "sim = MuJoCoWarpBackend(t, SimConfig(device='cuda:0', num_envs=1)); "
+                f"t = load_motion_v1_task({str(motion_host)!r}, fps={fps}, contract_path={str(config.host_path('embodiment_contract'))!r}{scene_kw}); "
+                f"sim = MuJoCoWarpBackend(t, SimConfig(device='cuda:0', num_envs=1, fps={fps})); "
                 "s, _ = sim.reset(first=True); "
                 "sim.step(np.zeros_like(s.q)); sim.step(np.zeros_like(s.q)); sim.close(); print('Virtuoso sim OK')"
             )
@@ -1155,6 +1287,7 @@ def train_expert_stages(
 
         if backend == "virtuoso":
             output_host = output_host / "virtuoso"
+            fps = int(config.workflow["fps"])
             argv: list[str | Path] = [
                 "scripts/train.py",
                 "--parquet",
@@ -1163,6 +1296,8 @@ def train_expert_stages(
                 output_host,
                 "--contract",
                 config.host_path("embodiment_contract"),
+                "--fps",
+                str(fps),
                 "--num-envs",
                 str(num_envs),
                 "--iterations",
@@ -1348,6 +1483,8 @@ def _rollout_command(
             config.host_path("embodiment_contract"),
             "--export-dir",
             export_dir,
+            "--fps",
+            str(int(workflow["fps"])),
             "--num-envs",
             str(min(num_envs, 32)),
             "--num-episodes",

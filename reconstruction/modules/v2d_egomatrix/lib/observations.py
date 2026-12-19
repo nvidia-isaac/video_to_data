@@ -48,35 +48,72 @@ def mano_vertices(hand, rec):
 
 
 def estimate_scale(root: Path, model):
-    """Robust median of per-frame log ratios on visible MANO raster samples."""
+    """Robust median of per-frame log ratios on unoccluded visible MANO raster samples."""
     intr = CameraIntrinsics.load(str(root / "intrinsics_stable.json"))
+    hand_tracks = tracks(root)
+    obj_track = None
+    obj_track_path = root / "object_track.json"
+    if obj_track_path.is_file():
+        try:
+            obj_track = str(int(json.loads(obj_track_path.read_text())["object_id"]))
+        except (OSError, ValueError, KeyError, json.JSONDecodeError):
+            obj_track = None
+
     ratios = []
-    for side, track in tracks(root).items():
-        hand = None
-        for path in sorted((root / "vidihand" / track).glob("[0-9]*.json")):
-            name = path.stem + ".png"
+    for side, track in hand_tracks.items():
+        frame_paths = sorted((root / "vidihand" / track).glob("[0-9]*.json"))
+        if not frame_paths:
+            continue
+        # Use temporal median betas across the track rather than freezing frame-0 betas.
+        beta_samples = []
+        records = []
+        for path in frame_paths:
             rec = json.loads(path.read_text())
-            params = rec["mano"]
-            if hand is None:
-                hand = Mano(model, params["betas"], side, "cpu")
+            records.append((path, rec))
+            betas = rec.get("mano", {}).get("betas")
+            if betas is not None:
+                beta_samples.append(np.asarray(betas, dtype=np.float64).reshape(10))
+        if not beta_samples:
+            continue
+        median_betas = np.median(np.stack(beta_samples, axis=0), axis=0)
+        hand = Mano(model, median_betas, side, "cpu")
+        other_tracks = [tid for s, tid in hand_tracks.items() if s != side]
+        if obj_track is not None:
+            other_tracks.append(obj_track)
+
+        for path, rec in records:
+            name = path.stem + ".png"
+            depth_path = root / "depth" / name
+            if not depth_path.is_file():
+                continue
             v = mano_vertices(hand, rec)
             if not np.isfinite(v).all() or v[:, 2].min() <= 0:
                 continue
-            depth = load_depth(root / "depth" / name)
+            depth = load_depth(depth_path)
+            h_d, w_d = depth.shape[:2]
+            sx = float(w_d) / float(intr.width) if intr.width > 0 else 1.0
+            sy = float(h_d) / float(intr.height) if intr.height > 0 else 1.0
+            fx, fy, cx, cy = intr.fx * sx, intr.fy * sy, intr.cx * sx, intr.cy * sy
+
             keep = (
-                mask(root / "masks" / track / name, depth.shape) & np.isfinite(depth) & (depth > 0)
+                mask(root / "masks" / track / name, depth.shape)
+                & np.isfinite(depth)
+                & (depth > 0)
             )
+            # Exclude pixels occluded by the held object or other hand so depth
+            # ratios are not biased by foreground object surfaces.
+            for other_tid in other_tracks:
+                keep &= ~mask(root / "masks" / other_tid / name, depth.shape)
+
             y, x = np.nonzero(keep)
             if len(x) < 16:
                 continue
             indices = np.linspace(0, len(x) - 1, min(len(x), 1024), dtype=int)
             x, y = x[indices], y[indices]
             # Unnormalized direction gives optical-axis depth, not ray length.
-            rays = np.column_stack(
-                ((x - intr.cx) / intr.fx, (y - intr.cy) / intr.fy, np.ones(len(x)))
-            )
+            rays = np.column_stack(((x - cx) / fx, (y - cy) / fy, np.ones(len(x))))
             mesh = Surface(v, array(hand.faces))
-            _, z, _ = mesh.tree.intersect_ray_first(mesh.v, mesh.f, np.zeros_like(rays), rays)
+            _, z, _ = mesh.ray_first(np.zeros_like(rays), rays)
             valid = np.isfinite(z) & (z > 0)
             if valid.sum() >= 16:
                 ratios.append(np.median(np.log(z[valid]) - np.log(depth[y[valid], x[valid]])))
@@ -103,17 +140,28 @@ def project(points, k):
 
 
 def contact_evidence(hand, obj, pixels):
-    """Distance to both observed masks, scaled to a 640px image width."""
-    if not hand.any() or not obj.any():
+    """Distance to both observed masks, scaled to a 640px image width.
+
+    When the hand is completely occluded behind the object in 2D (``not hand.any()``)
+    yet projected MANO vertices overlap the visible object silhouette, preserve
+    partial proximity evidence instead of unconditionally killing back-of-object grasps.
+    """
+    if not obj.any():
         return 0.0, np.zeros(len(pixels), bool)
-    h, w = hand.shape
+    h, w = obj.shape
     radius = max(3.0, w * 12 / 640)
     dist = ndimage.distance_transform_edt(~obj)
-    proximity = np.clip(1 - (dist[hand].min() - 1) / radius, 0, 1)
     x, y = pixels.round().astype(int).T
     ok = (x >= 0) & (x < w) & (y >= 0) & (y < h)
-    y, x = y.clip(0, h - 1), x.clip(0, w - 1)
-    near = ok & (dist[y, x] <= radius) & (ndimage.distance_transform_edt(~hand)[y, x] <= radius)
+    yc, xc = y.clip(0, h - 1), x.clip(0, w - 1)
+    if not hand.any():
+        behind_obj = ok & (dist[yc, xc] <= radius)
+        if not behind_obj.any():
+            return 0.0, behind_obj
+        # Conservative proximity score for 2D-occluded back-of-object hand grasp.
+        return float(np.clip(0.55 * (1.0 - dist[yc[behind_obj], xc[behind_obj]].min() / radius), 0.25, 0.55)), behind_obj
+    proximity = float(np.clip(1 - (dist[hand].min() - 1) / radius, 0, 1))
+    near = ok & (dist[yc, xc] <= radius) & (ndimage.distance_transform_edt(~hand)[yc, xc] <= radius)
     return proximity, near
 
 

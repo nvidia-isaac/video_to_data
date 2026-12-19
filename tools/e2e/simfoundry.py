@@ -61,7 +61,23 @@ def _canonical_camera(scene: Path, frame: int | None) -> tuple[np.ndarray, int]:
     return _rigid(np.load(camera, allow_pickle=False), "SimFoundry camera"), frame
 
 
+def _load_placement_file(placement: Path) -> tuple[np.ndarray, float]:
+    path = Path(placement).expanduser().resolve()
+    if path.suffix.lower() == ".json":
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        place = _rigid(payload["T_place"], "Vega placement")
+        robot_scale = float(payload.get("scene_scale", 1.0))
+        return place, robot_scale
+    with np.load(path, allow_pickle=False) as qa:
+        place = _rigid(qa["T_place"], "Vega placement")
+        robot_scale = float(qa["scene_scale"].item())
+        return place, robot_scale
+
+
 def _registration(scene, result, placement, frame, scale):
+    scene = Path(scene).expanduser()
+    result = Path(result).expanduser()
+    placement = Path(placement).expanduser()
     automatic = frame is None
     sf, frame = _canonical_camera(scene, frame)
     with np.load(result, allow_pickle=False) as data:
@@ -73,11 +89,11 @@ def _registration(scene, result, placement, frame, scale):
         if not 0 <= frame < len(valid) or not valid[frame]:
             raise ValueError(f"invalid Human2Sim camera at frame {frame}")
         bundle = _rigid(data["camera_to_world_transform"][frame], "bundle camera")
-        if "gravity_alignment_applied" in data and not data["gravity_alignment_applied"].item():
+        if "gravity_alignment_applied" in data and not bool(
+            np.asarray(data["gravity_alignment_applied"]).item()
+        ):
             raise ValueError("expected the gravity-aligned reconstruction")
-    with np.load(placement, allow_pickle=False) as qa:
-        place = _rigid(qa["T_place"], "Vega placement")
-        robot_scale = float(qa["scene_scale"].item())
+    place, robot_scale = _load_placement_file(placement)
     if not (np.isfinite([robot_scale, scale]).all() and min(scale, robot_scale) > 0):
         raise ValueError("scene scales must be finite and positive")
     # Column vectors. Scale around the shared camera, then scale the entire
@@ -158,6 +174,7 @@ def _convex_piece(vertices):
 
 
 def inventory(scene: Path) -> dict:
+    scene = Path(scene).expanduser()
     entries = json.loads((scene / "s11_sim/scene_objects_info.json").read_text())
     named = {item["name"]: item for item in entries.values()}
     if not named or len(named) != len(entries):
@@ -176,6 +193,10 @@ def compile_scene(
     scale=1.0,
     table_bounds=None,
 ):
+    scene = Path(scene).expanduser()
+    result = Path(result).expanduser()
+    placement = Path(placement).expanduser()
+    output = Path(output).expanduser()
     objects = inventory(scene)
     if not fixed or not set(fixed) <= objects.keys() or len(fixed) != len(set(fixed)):
         raise ValueError(f"select unique --fixed object names from {sorted(objects)}")

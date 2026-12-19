@@ -227,17 +227,17 @@ def export_threejs(bundle_dir: Path, mano_assets_root: Path | None) -> None:
     cmd = [
         sys.executable,
         "modules/v2d_pipelines/export_result_threejs_scene.py",
-        "--result-dir",
+        "--result_dir",
         str(bundle_dir.resolve()),
-        "--depth-dir",
+        "--depth_dir",
         str(no_depth_dir),
-        "--output-dir",
+        "--output_dir",
         str((bundle_dir / "threejs_scene").resolve()),
-        "--max-depth-points",
+        "--max_depth_points",
         "0",
     ]
     if mano_assets_root is not None:
-        cmd.extend(["--mano-assets-root", str(mano_assets_root.resolve())])
+        cmd.extend(["--mano_assets_root", str(mano_assets_root.resolve())])
     subprocess.run(cmd, cwd=reconstruction_root, check=True)
 
 

@@ -180,6 +180,8 @@ def main() -> None:
     print(f"footprint after:  {after[0] * 100:.1f} x {after[1] * 100:.1f} cm")
 
     for key in WORLD_TRANSFORM_KEYS:
+        if key not in data:
+            continue
         transforms = data[key].astype(np.float64)
         transforms[:, :3, :3] = np.einsum(
             "ij,njk->nik", correction, transforms[:, :3, :3]
@@ -187,19 +189,79 @@ def main() -> None:
         transforms[:, :3, 3] = (correction @ transforms[:, :3, 3].T).T
         data[key] = transforms.astype(np.float32)
 
-    alignment = data["gravity_alignment_transform"].astype(np.float64)
-    alignment[:3, :3] = correction @ alignment[:3, :3]
-    alignment[:3, 3] = correction @ alignment[:3, 3]
-    data["gravity_alignment_transform"] = alignment.astype(np.float32)
+    if "gravity_alignment_transform" in data:
+        alignment = data["gravity_alignment_transform"].astype(np.float64)
+        alignment[:3, :3] = correction @ alignment[:3, :3]
+        alignment[:3, 3] = correction @ alignment[:3, 3]
+        data["gravity_alignment_transform"] = alignment.astype(np.float32)
 
     args.dst.mkdir(parents=True, exist_ok=True)
     np.savez(args.dst / "result.npz", **data)
-    for name in ("mesh.obj", "material.mtl", "material_0.png", "README.md"):
-        source_file = args.src / name
-        if source_file.exists():
-            shutil.copy2(source_file, args.dst / name)
+
+    # Copy all bundle sidecars (mesh, materials, textures, contacts.npz, static scene assets, etc.).
+    for src_item in sorted(args.src.iterdir()):
+        if src_item.name in {"result.npz", "manifest.json", "threejs_scene"}:
+            continue
+        dst_item = args.dst / src_item.name
+        if src_item.is_dir():
+            if dst_item.exists():
+                shutil.rmtree(dst_item)
+            shutil.copytree(src_item, dst_item)
+        elif src_item.is_file():
+            shutil.copy2(src_item, dst_item)
 
     manifest = json.loads((args.src / "manifest.json").read_text())
+
+    # Rigidly rotate all world-space static scene assets (scene_mesh.ply/.obj,
+    # scene_gaussians.ply, scene_collision_mesh.obj) by the exact same correction.
+    correction_4x4 = np.eye(4, dtype=np.float64)
+    correction_4x4[:3, :3] = correction
+    transformed_static_assets: list[str] = []
+    if isinstance(manifest.get("static_scene"), dict):
+        from v2d.common.result_bundle import _transform_static_scene_assets  # noqa: PLC0415
+
+        transformed_static_assets = _transform_static_scene_assets(
+            str(args.dst),
+            manifest,
+            correction_4x4,
+        )
+        if "gravity_alignment_transform" in data:
+            manifest["static_scene"]["alignment_transform"] = data[
+                "gravity_alignment_transform"
+            ].tolist()
+        manifest["static_scene"]["transformed_assets"] = sorted(
+            set(manifest["static_scene"].get("transformed_assets", []))
+            | set(transformed_static_assets)
+        )
+    else:
+        # Also catch static scene files present on disk even if manifest lacked static_scene.
+        fallback_static = {
+            key: fname
+            for key, fname in (
+                ("mesh_ply", "scene_mesh.ply"),
+                ("mesh_obj", "scene_mesh.obj"),
+                ("gaussians_ply", "scene_gaussians.ply"),
+                ("collision_mesh", "scene_collision_mesh.obj"),
+            )
+            if (args.dst / fname).is_file()
+        }
+        if fallback_static:
+            from v2d.common.result_bundle import _transform_static_scene_assets  # noqa: PLC0415
+
+            transformed_static_assets = _transform_static_scene_assets(
+                str(args.dst),
+                {"static_scene": fallback_static},
+                correction_4x4,
+            )
+
+    manifest["keys"] = sorted(data.keys())
+    if (
+        isinstance(manifest.get("gravity_alignment"), dict)
+        and "gravity_alignment_transform" in data
+    ):
+        manifest["gravity_alignment"]["alignment_transform"] = data[
+            "gravity_alignment_transform"
+        ].tolist()
     manifest["world_leveling_correction"] = {
         "applied": True,
         "source_result_dir": str(args.src),
@@ -210,14 +272,16 @@ def main() -> None:
         "canonical_dims_m": extents[order].tolist(),
         "contact_footprint_before_m": list(before),
         "contact_footprint_after_m": list(after),
+        "transformed_static_assets": transformed_static_assets,
         "rationale": (
             "GeoCalib left a constant residual tilt: the object's resting face was "
             f"{angle:.2f} deg off horizontal across all frames, including while the box "
             "was airborne, which identifies it as a world-frame error rather than "
-            "object motion. Applied to every *_to_world transform; camera-relative "
-            "quantities are unchanged."
+            "object motion. Applied to every *_to_world transform and world-space static "
+            "scene asset; camera-relative quantities are unchanged."
         ),
-        "keys_rotated": list(WORLD_TRANSFORM_KEYS) + ["gravity_alignment_transform"],
+        "keys_rotated": [k for k in WORLD_TRANSFORM_KEYS if k in data]
+        + (["gravity_alignment_transform"] if "gravity_alignment_transform" in data else []),
     }
     (args.dst / "manifest.json").write_text(json.dumps(manifest, indent=2))
     print(f"wrote {args.dst}")

@@ -26,7 +26,9 @@ def video_to_slam(
     weights_path: str | None = None,
     input_intrinsics_path: str | None = None,
     input_intrinsics_folder: str | None = None,
+    output_intrinsics_path: str | None = None,
     align_to_depth_folder: str | None = None,
+    static_masks_dir: str | None = None,
     depth_folder: str | None = None,
     trajectory_path: str | None = None,
     artifacts_dir: str | None = None,
@@ -38,7 +40,8 @@ def video_to_slam(
     fallback: bool = True,
     save_tracks: bool = False,
 ) -> None:
-    del input_intrinsics_path, input_intrinsics_folder  # ViPE4D estimates & refines intrinsics jointly.
+    if stride < 1:
+        raise ValueError(f"stride must be >= 1, got {stride}")
     from vipe.streams.raw_mp4_stream import RawMp4Stream
 
     vcap = cv2.VideoCapture(video_path)
@@ -58,7 +61,11 @@ def video_to_slam(
         frame_idx_resolver=lambda raw_idx: raw_idx,
         poses_folder=poses_folder,
         weights_path=weights_path,
+        input_intrinsics_path=input_intrinsics_path,
+        input_intrinsics_folder=input_intrinsics_folder,
+        output_intrinsics_path=output_intrinsics_path,
         align_to_depth_folder=align_to_depth_folder,
+        static_masks_dir=static_masks_dir,
         depth_folder=depth_folder,
         trajectory_path=trajectory_path,
         artifacts_dir=artifacts_dir,
@@ -80,9 +87,19 @@ def main() -> None:
     parser.add_argument("--input_intrinsics_path", default=None)
     parser.add_argument("--input_intrinsics_folder", default=None)
     parser.add_argument(
+        "--output_intrinsics_path",
+        default=None,
+        help="Optional output: estimated/used pinhole CameraIntrinsics JSON.",
+    )
+    parser.add_argument(
         "--align_to_depth_folder",
         default=None,
         help="Per-frame metric depth used post-hoc for static-masked scale alignment.",
+    )
+    parser.add_argument(
+        "--static_masks_dir",
+        default=None,
+        help="Optional per-frame external static mask PNGs (>0 = static) for scale alignment.",
     )
     parser.add_argument(
         "--depth_folder",
@@ -114,7 +131,9 @@ def main() -> None:
         weights_path=args.weights_path,
         input_intrinsics_path=args.input_intrinsics_path,
         input_intrinsics_folder=args.input_intrinsics_folder,
+        output_intrinsics_path=args.output_intrinsics_path,
         align_to_depth_folder=args.align_to_depth_folder,
+        static_masks_dir=args.static_masks_dir,
         depth_folder=args.depth_folder,
         trajectory_path=args.trajectory_path,
         artifacts_dir=args.artifacts_dir,

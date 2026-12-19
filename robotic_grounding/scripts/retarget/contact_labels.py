@@ -19,6 +19,8 @@ from pathlib import Path
 import numpy as np
 import trimesh
 import trimesh.proximity
+import trimesh.triangles
+from scipy.spatial import cKDTree
 from scipy.spatial.transform import Rotation
 
 # Number of FK probes per hand side (task-frame origins near the fingertips + MPs).
@@ -77,28 +79,40 @@ def deflicker(active: np.ndarray, min_consecutive: int) -> np.ndarray:
     return out
 
 
-def manipulation_window(object_pos: np.ndarray) -> tuple[int, int] | None:
+def manipulation_window(
+    object_pos: np.ndarray,
+    *,
+    fps: float = 30.0,
+) -> tuple[int, int] | None:
     """Inclusive ``[lo, hi]`` frame bracket of sustained object motion, padded.
 
     Finds the first and last frames the object is being moved (short-window displacement
     signal) and pads by the pre/post windows to include the grasp-close lead-in and release
-    trail-out. Returns ``None`` if the object never moves (caller keeps contacts ungated).
+    trail-out. Frame windows are scaled from their 30 Hz reference values so physical
+    durations stay constant across frame rates. Returns ``None`` if the object never moves
+    (caller keeps contacts ungated).
 
     Args:
         object_pos: Object positions (T, 3).
+        fps: Frame rate of ``object_pos`` in Hz (default 30.0).
 
     Returns:
         ``(lo, hi)`` inclusive frame indices, or ``None`` when no sustained motion is found.
     """
-    window = DISPLACEMENT_WINDOW_FRAMES
+    if not np.isfinite(fps) or fps <= 0.0:
+        raise ValueError(f"fps must be positive and finite, got {fps}")
+    scale = float(fps) / 30.0
+    window = max(1, int(round(DISPLACEMENT_WINDOW_FRAMES * scale)))
+    pre = max(0, int(round(PRE_DISPLACEMENT_WINDOW_FRAMES * scale)))
+    post = max(0, int(round(POST_DISPLACEMENT_WINDOW_FRAMES * scale)))
+    if len(object_pos) <= window:
+        return None
     disp = np.linalg.norm(object_pos[window:] - object_pos[:-window], axis=-1)
     moved = np.nonzero(disp > DISPLACEMENT_THRESHOLD_M)[0]
     if moved.size == 0:
         return None
-    lo = max(0, int(moved[0]) + window - PRE_DISPLACEMENT_WINDOW_FRAMES)
-    hi = min(
-        len(object_pos) - 1, int(moved[-1]) + window + POST_DISPLACEMENT_WINDOW_FRAMES
-    )
+    lo = max(0, int(moved[0]) + window - pre)
+    hi = min(len(object_pos) - 1, int(moved[-1]) + window + post)
     return lo, hi
 
 
@@ -159,8 +173,32 @@ def compute_contacts(
     mesh = trimesh.load(str(obj_path), force="mesh", process=False)
     if not isinstance(mesh, trimesh.Trimesh) or len(mesh.faces) == 0:
         raise ValueError(f"failed to load object mesh: {obj_path}")
-    query = trimesh.proximity.ProximityQuery(mesh)
+    use_kdtree = len(mesh.faces) > 20_000
+    if use_kdtree:
+        tri_tree = cKDTree(np.asarray(mesh.triangles_center, dtype=np.float64))
+        triangles_all = np.asarray(mesh.triangles, dtype=np.float64)
+        query = None
+    else:
+        tri_tree = None
+        triangles_all = None
+        query = trimesh.proximity.ProximityQuery(mesh)
     face_normals = np.asarray(mesh.face_normals, dtype=np.float64)
+
+    def _query_surface(pts: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+        if not use_kdtree:
+            return query.on_surface(pts)
+        k = min(16, len(mesh.faces))
+        _, cand = tri_tree.query(pts, k=k, workers=-1)
+        if cand.ndim == 1:
+            cand = cand[:, None]
+        n = len(pts)
+        cand_tris = triangles_all[cand].reshape(n * k, 3, 3)
+        rep_pts = np.repeat(pts, k, axis=0)
+        cand_closest = trimesh.triangles.closest_point(cand_tris, rep_pts).reshape(n, k, 3)
+        cand_dist = np.linalg.norm(cand_closest - pts[:, None, :], axis=-1)
+        best = np.argmin(cand_dist, axis=1)
+        rows = np.arange(n)
+        return cand_closest[rows, best], cand_dist[rows, best], cand[rows, best]
 
     num_frames = probes_w.shape[0]
     rot = Rotation.from_quat(object_wxyz, scalar_first=True).as_matrix()  # (T, 3, 3)
@@ -182,7 +220,7 @@ def compute_contacts(
         side_probes_w = probes_w[:, slots, :]  # (T, 11, 3)
         rel = side_probes_w - object_pos[:, None, :]
         probes_obj = np.einsum("tji,tcj->tci", rot, rel)  # R^T @ rel
-        closest_obj, dist, tri_ids = query.on_surface(probes_obj.reshape(-1, 3))
+        closest_obj, dist, tri_ids = _query_surface(probes_obj.reshape(-1, 3))
         closest_obj = closest_obj.reshape(num_frames, PROBES_PER_SIDE, 3)
         dist = dist.reshape(num_frames, PROBES_PER_SIDE)
         tri_ids = tri_ids.reshape(num_frames, PROBES_PER_SIDE)

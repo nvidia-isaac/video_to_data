@@ -199,6 +199,22 @@ def test_bootstapir_cpu_sequence(tmp_path):
         assert Rotation.from_matrix(actual[:3, :3].T @ r).magnitude() < np.deg2rad(6)
 
 
+def test_surface_raycast_handles_dense_submillimeter_triangles():
+    # High-resolution GenIA meshes have sub-millimeter triangles (||e1 x e2|| < 1e-6),
+    # which libigl's raw Moller-Trumbore kernel rejects unless scaled before raycasting.
+    mesh = trimesh.creation.icosphere(subdivisions=5, radius=0.05)
+    surface = Surface(mesh.vertices, mesh.faces)
+    assert np.median(surface.area) < 1e-6
+    origins = np.array([[0.0, 0.0, -0.3]])
+    dirs = np.array([[0.0, 0.0, 1.0]])
+    faces, z, _ = surface.ray_first(origins, dirs)
+    assert faces[0] >= 0 and z[0] == pytest.approx(0.25, abs=1e-3)
+    hits = list(surface.intersections(np.array([0.0, 0.0, -0.3]), np.array([[0.0, 0.0, 0.0]])))
+    assert len(hits) == 2
+    assert hits[0][2] == pytest.approx(-0.05, abs=1e-3)
+    assert hits[1][2] == pytest.approx(0.05, abs=1e-3)
+
+
 def test_missing_object_references_do_not_teleport_to_identity():
     from v2d.common.interaction import object_reference
 

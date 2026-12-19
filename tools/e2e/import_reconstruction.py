@@ -32,6 +32,11 @@ def import_bundle(source: Path, destination: Path) -> str:
     source = validate_input_path("reconstruction_bundle", source)
     destination = destination.expanduser().resolve()
 
+    if destination != source and destination.is_relative_to(source):
+        raise BundleImportError(
+            f"reconstruction destination cannot be inside source bundle: {destination} inside {source}"
+        )
+
     if destination.exists():
         validate_input_path("reconstruction_bundle", destination)
         if _content_fingerprint(source) == _content_fingerprint(destination):

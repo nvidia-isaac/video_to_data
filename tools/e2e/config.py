@@ -481,7 +481,10 @@ def update_stage_config(
     }
     if inputs:
         for name, value in inputs.items():
-            data["inputs"][name] = str(validate_input_path(name, value))
+            if value is None:
+                data["inputs"].pop(name, None)
+            else:
+                data["inputs"][name] = str(validate_input_path(name, value))
     if runtime:
         for key, value in runtime.items():
             if value is None:

@@ -806,12 +806,13 @@ class DatasetLoaderBase(ABC):
                                     hand_link_contact_positions,
                                     object_points,
                                     object_normals,
+                                    hand_link_contact_part_ids=hand_link_contact_part_ids,
                                 )
                             )
 
                             if args.visualize and viser_server is not None:
                                 for link_idx in range(NUM_MANO_LINKS):
-                                    if object_contact_positions[link_idx].norm() < 1e-3:
+                                    if hand_link_contact_part_ids[link_idx] == 0:
                                         continue
                                     hand_link_name = list(MANO_HAND_LINKS.keys())[
                                         link_idx

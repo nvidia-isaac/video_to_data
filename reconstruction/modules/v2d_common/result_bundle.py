@@ -69,8 +69,98 @@ def _quat_wxyz_mul(q1: np.ndarray, q2: np.ndarray) -> np.ndarray:
     )
 
 
-def _transform_obj_in_place(obj_path: str, transform: np.ndarray) -> None:
-    """Apply a rigid 4x4 transform to OBJ ``v`` and ``vn`` records in place."""
+def _rotate_sh_f_rest_fallback(f_rest: np.ndarray, R: np.ndarray) -> np.ndarray:
+    """Exact Wigner-D real SH rotation for channel-major 3DGS ``f_rest`` (degrees 1-3)."""
+    try:
+        from v2d_dataset.sh_rotation import rotate_sh_f_rest as _ext_rot  # noqa: PLC0415
+        return _ext_rot(f_rest, R)
+    except Exception:
+        pass
+
+    arr = np.asarray(f_rest)
+    orig_dtype = arr.dtype
+    squeeze = arr.ndim == 1
+    arr2d = arr[None, :] if squeeze else arr
+    n, total = arr2d.shape
+    if total == 0 or total % 3 != 0:
+        return arr.copy()
+    k = total // 3
+    deg_map = {3: 1, 8: 2, 15: 3}
+    if k not in deg_map:
+        return arr.copy()
+    max_deg = deg_map[k]
+    R_arr = np.asarray(R, dtype=np.float64).reshape(3, 3)
+
+    # Quasi-uniform probe directions on S^2 for exact projection D^(l)(R) = P_l(R) @ P_l^+.
+    idx = np.arange(24, dtype=np.float64) + 0.5
+    zz = 1.0 - 2.0 * idx / 24.0
+    rr = np.sqrt(np.maximum(0.0, 1.0 - zz * zz))
+    th = np.pi * (3.0 - np.sqrt(5.0)) * idx
+    dirs = np.stack([rr * np.cos(th), rr * np.sin(th), zz], axis=-1)
+    dirs /= np.linalg.norm(dirs, axis=-1, keepdims=True)
+    rot_dirs = dirs @ R_arr.T
+
+    def _band(l: int, d: np.ndarray) -> np.ndarray:
+        x, y, z = d[:, 0], d[:, 1], d[:, 2]
+        if l == 1:
+            c1 = 0.4886025119029199
+            return np.stack([-c1 * y, c1 * z, -c1 * x], axis=-1)
+        xx, yy, z2 = x * x, y * y, z * z
+        if l == 2:
+            return np.stack([
+                1.0925484305920792 * x * y,
+                -1.0925484305920792 * y * z,
+                0.31539156525252005 * (2.0 * z2 - xx - yy),
+                -1.0925484305920792 * x * z,
+                0.5462742152960396 * (xx - yy),
+            ], axis=-1)
+        return np.stack([
+            -0.5900435899266435 * y * (3.0 * xx - yy),
+            2.890611442640554 * x * y * z,
+            -0.4570457994644658 * y * (4.0 * z2 - xx - yy),
+            0.3731763325901154 * z * (2.0 * z2 - 3.0 * xx - 3.0 * yy),
+            -0.4570457994644658 * x * (4.0 * z2 - xx - yy),
+            1.445305721320277 * z * (xx - yy),
+            -0.5900435899266435 * x * (xx - 3.0 * yy),
+        ], axis=-1)
+
+    D = np.zeros((k, k), dtype=np.float64)
+    off = 0
+    for l in range(1, max_deg + 1):
+        sz = 2 * l + 1
+        P = _band(l, dirs).T
+        P_rot = _band(l, rot_dirs).T
+        D[off : off + sz, off : off + sz] = P_rot @ np.linalg.pinv(P)
+        off += sz
+
+    reshaped = arr2d.astype(np.float64, copy=False).reshape(n, 3, k)
+    out = (reshaped @ D.T).reshape(n, total)
+    if np.issubdtype(orig_dtype, np.floating):
+        out = out.astype(orig_dtype)
+    return out[0] if squeeze else out
+
+
+def _f_rest_property_names(prop_names: set[str]) -> list[str]:
+    """Return ordered ``f_rest_0..f_rest_{M-1}`` names if a valid SH band set is present."""
+    indexed: list[tuple[int, str]] = []
+    for name in prop_names:
+        if name.startswith("f_rest_"):
+            suffix = name[len("f_rest_") :]
+            if suffix.isdigit():
+                indexed.append((int(suffix), name))
+    if not indexed:
+        return []
+    indexed.sort(key=lambda pair: pair[0])
+    count = len(indexed)
+    if [i for i, _ in indexed] != list(range(count)):
+        return []
+    if count not in (9, 24, 45):
+        return []
+    return [name for _, name in indexed]
+
+
+def _transform_obj_to_path(obj_path: str, dst_path: str, transform: np.ndarray) -> None:
+    """Apply a rigid 4x4 transform to OBJ ``v`` and ``vn`` records into ``dst_path``."""
     R = np.asarray(transform[:3, :3], dtype=np.float64)
     t = np.asarray(transform[:3, 3], dtype=np.float64)
     out_lines: list[str] = []
@@ -101,20 +191,26 @@ def _transform_obj_in_place(obj_path: str, transform: np.ndarray) -> None:
                     continue
             out_lines.append(line)
 
-    tmp_path = obj_path + ".gravity_tmp"
-    with open(tmp_path, "w", encoding="utf-8") as f:
+    with open(dst_path, "w", encoding="utf-8") as f:
         f.writelines(out_lines)
+
+
+def _transform_obj_in_place(obj_path: str, transform: np.ndarray) -> None:
+    """Apply a rigid 4x4 transform to OBJ ``v`` and ``vn`` records in place."""
+    tmp_path = obj_path + ".gravity_tmp"
+    _transform_obj_to_path(obj_path, tmp_path, transform)
     os.replace(tmp_path, obj_path)
 
 
-def _transform_ply_in_place(ply_path: str, transform: np.ndarray) -> None:
-    """Apply a rigid 4x4 transform to a PLY mesh or 3DGS point cloud in place.
+def _transform_ply_to_path(ply_path: str, dst_path: str, transform: np.ndarray) -> None:
+    """Apply a rigid 4x4 transform to a PLY mesh or 3DGS point cloud into ``dst_path``.
 
     Supports ``ascii``, ``binary_little_endian``, and ``binary_big_endian`` PLY
-    files without external dependencies. Transforms vertex positions ``(x, y, z)``,
-    normals ``(nx, ny, nz)`` if present, and Gaussian orientation quaternions
-    ``(rot_0, rot_1, rot_2, rot_3)`` (wxyz) if present, preserving faces and all
-    other properties verbatim.
+    files (including PLYs with elements declared before ``element vertex``).
+    Transforms vertex positions ``(x, y, z)``, normals ``(nx, ny, nz)``,
+    Gaussian orientation quaternions ``(rot_0..rot_3)`` (wxyz), AND higher-order
+    3DGS spherical harmonics ``f_rest_0..f_rest_{M-1}`` via exact real Wigner-D
+    matrices (degrees 1-3).
     """
     R = np.asarray(transform[:3, :3], dtype=np.float64)
     t = np.asarray(transform[:3, 3], dtype=np.float64)
@@ -133,9 +229,8 @@ def _transform_ply_in_place(ply_path: str, transform: np.ndarray) -> None:
         body = f.read()
 
     fmt = None
-    in_vertex = False
-    vertex_count = 0
-    vertex_props: list[tuple[str, str]] = []
+    elements: list[dict] = []
+    cur_elem: dict | None = None
     for raw_line in header_lines:
         text = raw_line.decode("ascii", errors="strict").strip()
         parts = text.split()
@@ -144,32 +239,66 @@ def _transform_ply_in_place(ply_path: str, transform: np.ndarray) -> None:
         if parts[0] == "format" and len(parts) >= 2:
             fmt = parts[1]
         elif parts[0] == "element" and len(parts) >= 3:
-            in_vertex = parts[1] == "vertex"
-            if in_vertex:
-                vertex_count = int(parts[2])
-        elif parts[0] == "property" and in_vertex:
+            cur_elem = {"name": parts[1], "count": int(parts[2]), "props": []}
+            elements.append(cur_elem)
+        elif parts[0] == "property" and cur_elem is not None:
             if parts[1] == "list":
-                raise ValueError(f"Unsupported list property on PLY vertex element: {text}")
-            vertex_props.append((parts[2], parts[1]))
+                cur_elem["props"].append(("list", parts[2], parts[3], parts[4]))
+            else:
+                cur_elem["props"].append(("scalar", parts[1], parts[2]))
+
+    vertex_elem_idx = next((i for i, e in enumerate(elements) if e["name"] == "vertex"), None)
+    if vertex_elem_idx is None:
+        shutil.copy2(ply_path, dst_path)
+        return
+    vertex_elem = elements[vertex_elem_idx]
+    vertex_count = int(vertex_elem["count"])
+    vertex_props: list[tuple[str, str]] = []
+    for prop in vertex_elem["props"]:
+        if prop[0] == "list":
+            raise ValueError(f"Unsupported list property on PLY vertex element: {prop}")
+        vertex_props.append((prop[2], prop[1]))
 
     prop_names = {name for name, _ in vertex_props}
     if vertex_count == 0 or not {"x", "y", "z"}.issubset(prop_names):
+        shutil.copy2(ply_path, dst_path)
         return
 
+    sh_rest_names = _f_rest_property_names(prop_names)
     header_bytes = b"".join(header_lines)
-    tmp_path = ply_path + ".gravity_tmp"
 
     if fmt in {"binary_little_endian", "binary_big_endian"}:
         endian = "<" if fmt == "binary_little_endian" else ">"
+        # Skip any elements declared before `element vertex`.
+        prefix_bytes_len = 0
+        for elem in elements[:vertex_elem_idx]:
+            elem_count = int(elem["count"])
+            if all(p[0] == "scalar" for p in elem["props"]):
+                row_size = sum(np.dtype(endian + _PLY_SCALAR_DTYPES[p[1]]).itemsize for p in elem["props"])
+                prefix_bytes_len += elem_count * row_size
+            else:
+                cursor = prefix_bytes_len
+                for _ in range(elem_count):
+                    for prop in elem["props"]:
+                        if prop[0] == "scalar":
+                            cursor += np.dtype(endian + _PLY_SCALAR_DTYPES[prop[1]]).itemsize
+                        else:
+                            cnt_dt = np.dtype(endian + _PLY_SCALAR_DTYPES[prop[1]])
+                            val_dt = np.dtype(endian + _PLY_SCALAR_DTYPES[prop[2]])
+                            n_items = int(np.frombuffer(body[cursor : cursor + cnt_dt.itemsize], dtype=cnt_dt)[0])
+                            cursor += cnt_dt.itemsize + n_items * val_dt.itemsize
+                prefix_bytes_len = cursor
+
         fields = [(name, endian + _PLY_SCALAR_DTYPES[ptype]) for name, ptype in vertex_props]
         dtype = np.dtype(fields)
         vertex_bytes_len = vertex_count * dtype.itemsize
-        if len(body) < vertex_bytes_len:
+        if len(body) < prefix_bytes_len + vertex_bytes_len:
             raise ValueError(
-                f"Truncated binary PLY {ply_path}: expected {vertex_bytes_len} vertex bytes, got {len(body)}"
+                f"Truncated binary PLY {ply_path}: expected {prefix_bytes_len + vertex_bytes_len} bytes, got {len(body)}"
             )
-        verts = np.frombuffer(body[:vertex_bytes_len], dtype=dtype).copy()
-        remainder = body[vertex_bytes_len:]
+        prefix = body[:prefix_bytes_len]
+        verts = np.frombuffer(body[prefix_bytes_len : prefix_bytes_len + vertex_bytes_len], dtype=dtype).copy()
+        remainder = body[prefix_bytes_len + vertex_bytes_len :]
 
         xyz = np.stack([verts["x"], verts["y"], verts["z"]], axis=-1).astype(np.float64)
         xyz_t = (xyz @ R.T) + t
@@ -203,11 +332,17 @@ def _transform_ply_in_place(ply_path: str, transform: np.ndarray) -> None:
                 for i, key in enumerate(("rot_0", "rot_1", "rot_2", "rot_3")):
                     verts[key] = quats_out[:, i].astype(verts[key].dtype)
 
-        with open(tmp_path, "wb") as f:
+        if sh_rest_names:
+            f_rest = np.stack([verts[name] for name in sh_rest_names], axis=-1).astype(np.float64)
+            f_rest_rot = _rotate_sh_f_rest_fallback(f_rest, R)
+            for i, name in enumerate(sh_rest_names):
+                verts[name] = f_rest_rot[:, i].astype(verts[name].dtype)
+
+        with open(dst_path, "wb") as f:
             f.write(header_bytes)
+            f.write(prefix)
             f.write(verts.tobytes())
             f.write(remainder)
-        os.replace(tmp_path, ply_path)
         return
 
     if fmt == "ascii":
@@ -216,9 +351,11 @@ def _transform_ply_in_place(ply_path: str, transform: np.ndarray) -> None:
         ix, iy, iz = idx_map["x"], idx_map["y"], idx_map["z"]
         has_normals = {"nx", "ny", "nz"}.issubset(idx_map)
         has_rot = {"rot_0", "rot_1", "rot_2", "rot_3"}.issubset(idx_map)
+        sh_indices = [idx_map[name] for name in sh_rest_names] if sh_rest_names else []
+        row_offset = sum(int(e["count"]) for e in elements[:vertex_elem_idx])
 
         out_lines = list(text_lines)
-        for row_idx in range(min(vertex_count, len(text_lines))):
+        for row_idx in range(row_offset, min(row_offset + vertex_count, len(text_lines))):
             tokens = text_lines[row_idx].strip().split()
             if len(tokens) < len(vertex_props):
                 continue
@@ -248,15 +385,63 @@ def _transform_ply_in_place(ply_path: str, transform: np.ndarray) -> None:
                     qr /= max(float(np.linalg.norm(qr)), 1e-12)
                     for i_tok, val in zip(ir, qr):
                         tokens[i_tok] = _format_obj_float(val)
+            if sh_indices:
+                sh_vec = np.array([float(tokens[i]) for i in sh_indices], dtype=np.float64)
+                sh_rot = _rotate_sh_f_rest_fallback(sh_vec, R)
+                for i_tok, val in zip(sh_indices, sh_rot):
+                    tokens[i_tok] = _format_obj_float(val)
             out_lines[row_idx] = " ".join(tokens) + "\n"
 
-        with open(tmp_path, "wb") as f:
+        with open(dst_path, "wb") as f:
             f.write(header_bytes)
             f.write("".join(out_lines).encode("ascii"))
-        os.replace(tmp_path, ply_path)
         return
 
     raise ValueError(f"Unsupported PLY format {fmt!r} in {ply_path}")
+
+
+def _transform_ply_in_place(ply_path: str | os.PathLike[str], transform: np.ndarray) -> None:
+    """Apply a rigid 4x4 transform (including Wigner-D SH rotation) to a PLY file in place."""
+    ply_str = os.fspath(ply_path)
+    tmp_path = ply_str + ".gravity_tmp"
+    _transform_ply_to_path(ply_str, tmp_path, transform)
+    os.replace(tmp_path, ply_str)
+
+
+def _stage_static_scene_asset_transforms(
+    result_dir: str,
+    manifest: dict,
+    transform_delta: np.ndarray,
+) -> list[tuple[str, str, str]]:
+    """Transform world-space static scene assets into temporary staged files before commit."""
+    static_scene = manifest.get("static_scene")
+    if not isinstance(static_scene, dict):
+        return []
+    staged: list[tuple[str, str, str]] = []
+    seen_paths: set[str] = set()
+    try:
+        for key in ("mesh_ply", "mesh_obj", "gaussians_ply", "collision_mesh"):
+            rel = static_scene.get(key)
+            if not rel or not isinstance(rel, str):
+                continue
+            full = os.path.abspath(os.path.join(result_dir, rel))
+            if full in seen_paths or not os.path.isfile(full):
+                continue
+            seen_paths.add(full)
+            ext = os.path.splitext(full)[1].lower()
+            tmp_path = full + ".gravity_tmp"
+            if ext == ".obj":
+                _transform_obj_to_path(full, tmp_path, transform_delta)
+                staged.append((rel, tmp_path, full))
+            elif ext == ".ply":
+                _transform_ply_to_path(full, tmp_path, transform_delta)
+                staged.append((rel, tmp_path, full))
+    except Exception:
+        for _, tmp_path, _ in staged:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+        raise
+    return staged
 
 
 def _transform_static_scene_assets(
@@ -265,26 +450,11 @@ def _transform_static_scene_assets(
     transform_delta: np.ndarray,
 ) -> list[str]:
     """Rigidly transform any world-space static scene assets inside ``result_dir``."""
-    static_scene = manifest.get("static_scene")
-    if not isinstance(static_scene, dict):
-        return []
+    staged = _stage_static_scene_asset_transforms(result_dir, manifest, transform_delta)
     transformed: list[str] = []
-    seen_paths: set[str] = set()
-    for key in ("mesh_ply", "mesh_obj", "gaussians_ply", "collision_mesh"):
-        rel = static_scene.get(key)
-        if not rel or not isinstance(rel, str):
-            continue
-        full = os.path.abspath(os.path.join(result_dir, rel))
-        if full in seen_paths or not os.path.isfile(full):
-            continue
-        seen_paths.add(full)
-        ext = os.path.splitext(full)[1].lower()
-        if ext == ".obj":
-            _transform_obj_in_place(full, transform_delta)
-            transformed.append(rel)
-        elif ext == ".ply":
-            _transform_ply_in_place(full, transform_delta)
-            transformed.append(rel)
+    for rel, tmp_path, full in staged:
+        os.replace(tmp_path, full)
+        transformed.append(rel)
     return transformed
 
 
@@ -545,23 +715,28 @@ def _target_gravity_vector(target: str) -> np.ndarray:
     return _GRAVITY_TARGETS[target].copy()
 
 
-def _iter_geocalib_gravity_samples(calibration_path: str) -> list[tuple[int, np.ndarray]]:
+def _iter_geocalib_gravity_samples(calibration_path: str) -> list[tuple[int, np.ndarray, float | None]]:
     with open(calibration_path) as f:
         calibration = json.load(f)
 
-    samples: list[tuple[int, np.ndarray]] = []
+    samples: list[tuple[int, np.ndarray, float | None]] = []
     for sample in calibration.get("samples", []):
         gravity = sample.get("gravity", {})
         vec = gravity.get("vector_camera")
         if vec is None:
             continue
-        samples.append((int(sample.get("frame_index", 0)), _normalize(np.asarray(vec))))
+        unc = gravity.get("uncertainty")
+        unc_val = float(unc) if (unc is not None and np.isfinite(float(unc)) and float(unc) >= 0.0) else None
+        samples.append((int(sample.get("frame_index", 0)), _normalize(np.asarray(vec)), unc_val))
 
     if not samples:
-        vec = calibration.get("gravity", {}).get("vector_camera")
+        gravity = calibration.get("gravity", {})
+        vec = gravity.get("vector_camera")
         if vec is None:
             raise ValueError(f"No GeoCalib gravity vector in {calibration_path}")
-        samples.append((0, _normalize(np.asarray(vec))))
+        unc = gravity.get("uncertainty")
+        unc_val = float(unc) if (unc is not None and np.isfinite(float(unc)) and float(unc) >= 0.0) else None
+        samples.append((0, _normalize(np.asarray(vec)), unc_val))
     return samples
 
 
@@ -574,6 +749,21 @@ def _geocalib_gravity_to_opencv_camera(gravity_camera: np.ndarray) -> np.ndarray
     Y-only flip gets level cameras right but leaves pitched-camera Z inverted.
     """
     return _normalize(-np.asarray(gravity_camera, dtype=np.float64))
+
+
+def _robust_unit_mean(vectors: np.ndarray, weights: np.ndarray) -> np.ndarray:
+    """Uncertainty-weighted Huber/IRLS spherical mean of unit 3-vectors."""
+    w = np.asarray(weights, dtype=np.float64)
+    w = np.where(np.isfinite(w) & (w > 0.0), w, 1.0)
+    mean = _normalize(np.sum(vectors * w[:, None], axis=0))
+    if len(vectors) >= 3:
+        delta = np.deg2rad(5.0)
+        for _ in range(5):
+            dots = np.clip(vectors @ mean, -1.0, 1.0)
+            angles = np.arccos(dots)
+            huber = np.where(angles <= delta, 1.0, delta / np.maximum(angles, 1e-8))
+            mean = _normalize(np.sum(vectors * (w * huber)[:, None], axis=0))
+    return mean
 
 
 def _estimate_world_gravity_and_forward_from_result(
@@ -589,13 +779,15 @@ def _estimate_world_gravity_and_forward_from_result(
     frame_indices: list[int] = []
     gravity_world_samples: list[np.ndarray] = []
     forward_world_samples: list[np.ndarray] = []
-    for frame_idx, gravity_camera_raw in _iter_geocalib_gravity_samples(geocalib_calibration_path):
+    sample_weights: list[float] = []
+    for frame_idx, gravity_camera_raw, unc in _iter_geocalib_gravity_samples(geocalib_calibration_path):
         if not (0 <= frame_idx < c2w.shape[0]) or not bool(camera_valid[frame_idx]):
             continue
         R_c2w = _proper_rotation(c2w[frame_idx, :3, :3])
         gravity_camera = _geocalib_gravity_to_opencv_camera(gravity_camera_raw)
         gravity_world_samples.append(_normalize(R_c2w @ gravity_camera))
         forward_world_samples.append(_normalize(R_c2w @ np.array([0.0, 0.0, 1.0], dtype=np.float64)))
+        sample_weights.append(1.0 / (unc * unc + 1e-4) if unc is not None else 1.0)
         frame_indices.append(frame_idx)
 
     if not gravity_world_samples:
@@ -603,7 +795,9 @@ def _estimate_world_gravity_and_forward_from_result(
             "No GeoCalib gravity samples overlapped valid camera poses in result.npz"
         )
 
-    gravity_world = _normalize(np.mean(np.stack(gravity_world_samples, axis=0), axis=0))
+    g_stack = np.stack(gravity_world_samples, axis=0)
+    w_arr = np.asarray(sample_weights, dtype=np.float64)
+    gravity_world = _robust_unit_mean(g_stack, w_arr)
     forward_world = _normalize(np.mean(np.stack(forward_world_samples, axis=0), axis=0))
     return (
         gravity_world,
@@ -626,8 +820,10 @@ def _z_up_alignment_from_gravity_and_forward(
     y_forward = np.asarray(forward_world, dtype=np.float64)
     y_forward = y_forward - float(np.dot(y_forward, z_up)) * z_up
     if np.linalg.norm(y_forward) < 1e-8:
-        y_forward = np.array([0.0, 1.0, 0.0], dtype=np.float64)
-        y_forward = y_forward - float(np.dot(y_forward, z_up)) * z_up
+        # Pick the canonical basis axis least aligned with z_up (avoids pole crash when z_up // [0,1,0]).
+        basis_axes = np.eye(3, dtype=np.float64)
+        fallback = basis_axes[int(np.argmin(np.abs(z_up)))]
+        y_forward = fallback - float(np.dot(fallback, z_up)) * z_up
     y_forward = _normalize(y_forward)
     x_right = _normalize(np.cross(y_forward, z_up))
     y_forward = _normalize(np.cross(z_up, x_right))
@@ -771,23 +967,39 @@ def gravity_align_result_bundle(
     arrays_out["gravity_target_world"] = target_gravity.astype(np.float32)
     arrays_out["gravity_alignment_applied"] = np.array(True)
 
-    tmp_npz = os.path.join(result_dir, "result.gravity_tmp.npz")
-    np.savez(tmp_npz, **arrays_out)
-    os.replace(tmp_npz, result_npz)
-
     manifest = {}
     if os.path.exists(manifest_path):
         with open(manifest_path) as f:
             manifest = json.load(f)
 
-    # World-space static scene assets (meshes and 3D Gaussians) must receive the
-    # exact same rigid alignment delta as world-frame camera/object/hand poses.
+    # Atomic gravity alignment: stage all static-scene asset transforms AND the
+    # updated result.npz to temporary files BEFORE committing any replacement so
+    # an I/O or OOM error on a large PLY never leaves result.npz ahead of assets.
     A_delta = A.astype(np.float64)
     if old_alignment is not None:
         A_delta = A_delta @ np.linalg.inv(old_alignment.astype(np.float64))
-    transformed_static_assets = _transform_static_scene_assets(result_dir, manifest, A_delta)
+    staged_static_assets = _stage_static_scene_asset_transforms(result_dir, manifest, A_delta)
+
+    tmp_npz = os.path.join(result_dir, "result.gravity_tmp.npz")
+    try:
+        np.savez(tmp_npz, **arrays_out)
+    except Exception:
+        for _, tmp_asset, _ in staged_static_assets:
+            if os.path.exists(tmp_asset):
+                os.remove(tmp_asset)
+        if os.path.exists(tmp_npz):
+            os.remove(tmp_npz)
+        raise
+
+    transformed_static_assets: list[str] = []
+    for rel, tmp_asset, full_asset in staged_static_assets:
+        os.replace(tmp_asset, full_asset)
+        transformed_static_assets.append(rel)
+    os.replace(tmp_npz, result_npz)
+
     if isinstance(manifest.get("static_scene"), dict):
         manifest["static_scene"]["gravity_aligned"] = True
+        manifest["static_scene"]["sh_rotated_with_wigner_d"] = True
         manifest["static_scene"]["alignment_transform"] = A.tolist()
         manifest["static_scene"]["transformed_assets"] = transformed_static_assets
 
@@ -805,6 +1017,7 @@ def gravity_align_result_bundle(
         "sample_camera_forward_vectors_world": forward_world_samples,
         "method": expected_method,
         "geocalib_up_vector_negated_to_gravity": True,
+        "sh_rotated_with_wigner_d": True,
         "old_alignment_transform": old_alignment.tolist() if old_alignment is not None else None,
         **alignment_details,
     }
@@ -816,8 +1029,10 @@ def gravity_align_result_bundle(
             "z_axis": "up",
             "gravity_axis": "negative_z",
         }
-    with open(manifest_path, "w") as f:
+    tmp_manifest = manifest_path + ".gravity_tmp"
+    with open(tmp_manifest, "w") as f:
         json.dump(manifest, f, indent=2)
+    os.replace(tmp_manifest, manifest_path)
 
     print(
         "  Gravity-aligned result bundle "
@@ -915,6 +1130,19 @@ def _copy_mesh_assets(
                     )
                 else:
                     obj_lines.append(line)
+            elif apply_vertex_scale and line.startswith("vn "):
+                parts = line.strip().split()
+                if len(parts) >= 4:
+                    # Inverse-transpose transform for vertex normals under anisotropic scale.
+                    n = np.asarray(parts[1:4], dtype=np.float64) / mesh_scale
+                    n_norm = float(np.linalg.norm(n))
+                    if n_norm > 1e-12:
+                        n = n / n_norm
+                    obj_lines.append(
+                        "vn " + " ".join(_format_obj_float(v) for v in n) + "\n"
+                    )
+                else:
+                    obj_lines.append(line)
             else:
                 obj_lines.append(line)
 
@@ -999,6 +1227,11 @@ def write_result_bundle(
     scene_obj_path: str | None = None,
     scene_gaussians_path: str | None = None,
     scene_collision_mesh_path: str | None = None,
+    object_gaussians_path: str | None = None,
+    object_glb_path: str | None = None,
+    fps: float | None = None,
+    timestamps_path: str | None = None,
+    tracking_mode: list[str] | None = None,
     source_manifest: dict | None = None,
 ) -> str:
     """Write ``result.npz`` + mesh assets and return the NPZ path."""
@@ -1043,12 +1276,37 @@ def write_result_bundle(
     )
 
     os.makedirs(result_dir, exist_ok=True)
+    # Remove any stale optional scene/object assets from prior runs in this directory.
+    for stale_name in (
+        "scene_mesh.ply",
+        "scene_mesh.obj",
+        "scene_gaussians.ply",
+        "scene_collision_mesh.obj",
+        "scene_collision_mesh.ply",
+        "object_gaussians.ply",
+        "mesh.glb",
+    ):
+        stale_path = os.path.join(result_dir, stale_name)
+        if os.path.isfile(stale_path):
+            os.remove(stale_path)
+
     mesh_manifest = _copy_mesh_assets(
         mesh_path,
         result_dir,
         dest_name="mesh.obj",
         vertex_scale=object_mesh_vertex_scale,
     )
+    if object_glb_path and os.path.isfile(object_glb_path):
+        glb_dst = os.path.join(result_dir, "mesh.glb")
+        if os.path.abspath(object_glb_path) != os.path.abspath(glb_dst):
+            shutil.copy2(object_glb_path, glb_dst)
+        mesh_manifest["glb"] = "mesh.glb"
+    if object_gaussians_path and os.path.isfile(object_gaussians_path):
+        ply_dst = os.path.join(result_dir, "object_gaussians.ply")
+        if os.path.abspath(object_gaussians_path) != os.path.abspath(ply_dst):
+            shutil.copy2(object_gaussians_path, ply_dst)
+        mesh_manifest["gaussians_ply"] = "object_gaussians.ply"
+
     static_scene_manifest = _copy_static_scene_assets(
         result_dir,
         scene_mesh_path=scene_mesh_path,
@@ -1056,9 +1314,31 @@ def write_result_bundle(
         scene_gaussians_path=scene_gaussians_path,
         scene_collision_mesh_path=scene_collision_mesh_path,
     )
+    extra_npz: dict[str, np.ndarray] = {}
+    if fps is not None and np.isfinite(float(fps)) and float(fps) > 0:
+        extra_npz["fps"] = np.float32(fps)
+    if tracking_mode is not None and len(tracking_mode) == n_frames:
+        mode_map = {"visual": 0, "observed": 0, "reacquired": 1, "hand": 2, "hold": 3, "interpolated": 4, "missing": 5}
+        extra_npz["object_tracking_status"] = np.asarray(
+            [mode_map.get(str(m), 5) for m in tracking_mode], dtype=np.uint8
+        )
+    if timestamps_path and os.path.isfile(timestamps_path):
+        try:
+            with open(timestamps_path) as tf:
+                ts_meta = json.load(tf)
+            ts_frames = ts_meta.get("frames", [])
+            if len(ts_frames) >= n_frames:
+                extra_npz["frame_timestamps_sec"] = np.asarray(
+                    [float(ts_frames[i].get("pts_sec", i / float(fps or 30.0))) for i in range(n_frames)],
+                    dtype=np.float64,
+                )
+        except (OSError, json.JSONDecodeError, ValueError):
+            pass
+
     result_npz = os.path.join(result_dir, "result.npz")
+    tmp_npz = os.path.join(result_dir, "result.write_tmp.npz")
     np.savez(
-        result_npz,
+        tmp_npz,
         camera_to_world_transform=camera_to_world_transform,
         camera_is_valid=camera_is_valid,
         camera_intrinsics=camera_intrinsics,
@@ -1082,7 +1362,9 @@ def write_result_bundle(
         hand_right_finger_pose=right["finger_pose"],
         hand_right_scale=right["scale"],
         hand_right_is_valid=right["is_valid"],
+        **extra_npz,
     )
+    os.replace(tmp_npz, result_npz)
 
     with np.load(result_npz) as npz:
         result_keys = sorted(npz.files)
@@ -1090,6 +1372,7 @@ def write_result_bundle(
     manifest = {
         "schema_version": 1,
         "n_frames": n_frames,
+        **({"fps": float(fps)} if (fps is not None and np.isfinite(float(fps)) and float(fps) > 0) else {}),
         "result_npz": "result.npz",
         "camera_pose_convention": "camera_to_world",
         "mesh": mesh_manifest,
@@ -1112,12 +1395,17 @@ def write_result_bundle(
             "scene_obj_path": scene_obj_path,
             "scene_gaussians_path": scene_gaussians_path,
             "scene_collision_mesh_path": scene_collision_mesh_path,
+            "object_gaussians_path": object_gaussians_path,
+            "object_glb_path": object_glb_path,
+            "timestamps_path": timestamps_path,
             **(source_manifest or {}),
         },
         "keys": result_keys,
     }
-    with open(os.path.join(result_dir, "manifest.json"), "w") as f:
+    tmp_manifest = os.path.join(result_dir, "manifest.write_tmp.json")
+    with open(tmp_manifest, "w") as f:
         json.dump(manifest, f, indent=2)
+    os.replace(tmp_manifest, os.path.join(result_dir, "manifest.json"))
 
     return result_npz
 

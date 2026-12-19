@@ -11,6 +11,7 @@ from __future__ import annotations
 import argparse
 import os
 from collections.abc import Iterator
+from pathlib import Path
 from typing import Any
 
 import numpy as np
@@ -24,15 +25,39 @@ from v2d.depth_pro2.lib._depth_pro2 import (
     DEFAULT_WINDOW,
     build_intrinsics,
     load_depth_pro2,
-    resolve_input_f_px,
+    resolve_input_intrinsics,
     sanitize_depth,
     unproject_depth,
     validity_mask,
 )
 
+_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".bmp", ".tiff", ".tif", ".webp"}
+
 
 def _iter_video_frames(video_path: str) -> Iterator[np.ndarray]:
-    """Decode RGB uint8 ``(H, W, 3)`` upright video frames lazily via PyAV."""
+    """Decode RGB uint8 ``(H, W, 3)`` upright frames from an MP4 or canonical frames dir."""
+    if os.path.isdir(video_path):
+        frame_files = sorted(
+            p for p in Path(video_path).iterdir()
+            if p.is_file() and p.suffix.lower() in _IMAGE_EXTS
+        )
+        if not frame_files:
+            raise FileNotFoundError(f"No frame images found in {video_path}")
+        expected_hw: tuple[int, int] | None = None
+        for path in frame_files:
+            with Image.open(path) as im:
+                rgb = np.asarray(im.convert("RGB"), dtype=np.uint8)
+            hw = (rgb.shape[0], rgb.shape[1])
+            if expected_hw is None:
+                expected_hw = hw
+            elif hw != expected_hw:
+                raise ValueError(
+                    f"Mismatched frame size in {video_path}: {path.name} is "
+                    f"{hw[1]}x{hw[0]}, expected {expected_hw[1]}x{expected_hw[0]}"
+                )
+            yield rgb
+        return
+
     import av
     from depth_pro_2 import upright
 
@@ -91,9 +116,14 @@ def video_to_depth(
         raise RuntimeError(f"No video frames decoded from {video_path}")
 
     height, width = first_rgb.shape[:2]
-    f_px_in, principal_point = resolve_input_f_px(input_intrinsics_path, width, height)
+    f_px_in, fy_px_in, principal_point = resolve_input_intrinsics(
+        input_intrinsics_path, width, height
+    )
     if f_px_in is not None:
-        print(f"  Using known f_px={f_px_in:.2f} px from {input_intrinsics_path}")
+        print(
+            f"  Using known intrinsics fx={f_px_in:.2f}, fy={fy_px_in:.2f} px "
+            f"from {input_intrinsics_path}"
+        )
 
     model, transform = load_depth_pro2(
         weights_path=weights_path,
@@ -128,11 +158,20 @@ def video_to_depth(
 
             depth_np = sanitize_depth(depth_t.float().cpu().numpy())
             f_px_val = float(f_px_t.item()) if hasattr(f_px_t, "item") else float(f_px_t)
+            if f_px_in is not None and fy_px_in is not None and f_px_in > 0.0:
+                fy_out = (
+                    fy_px_in
+                    if abs(f_px_val - f_px_in) <= 1e-3 * max(1.0, abs(f_px_in))
+                    else f_px_val * (fy_px_in / f_px_in)
+                )
+            else:
+                fy_out = None
             intrinsics = build_intrinsics(
                 f_px=f_px_val,
                 width=width,
                 height=height,
                 principal_point=principal_point,
+                fy_px=fy_out,
             )
 
             DepthImage(depth=depth_np).to_pil_image().save(

@@ -1,0 +1,32 @@
+{
+  "world_to_robot": [
+    [
+      1.0,
+      0.0,
+      0.0,
+      0.55
+    ],
+    [
+      0.0,
+      1.0,
+      0.0,
+      0.0
+    ],
+    [
+      0.0,
+      0.0,
+      1.0,
+      0.75
+    ],
+    [
+      0.0,
+      0.0,
+      0.0,
+      1.0
+    ]
+  ],
+  "scene_scale": 1.0,
+  "table_height_m": 0.75,
+  "robot_name": "g1_dual_arm",
+  "notes": "Default tabletop workspace placement for Human2Sim Sample Pack"
+}

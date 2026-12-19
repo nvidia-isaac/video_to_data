@@ -67,6 +67,14 @@ def rollout_batch(
         state = step.state
         t = t + active.astype(np.int32)
 
+    # When max_steps < num_frames, environments that complete the full requested
+    # horizon without early termination succeeded over that horizon.
+    for env_i in np.nonzero(active)[0]:
+        if len(joints[env_i]) == horizon:
+            eligible[env_i] = True
+            reasons[env_i] = "timeout"
+            active[env_i] = False
+
     episodes: list[dict[str, Any]] = []
     for env_i in range(n):
         j_arr = np.stack(joints[env_i], axis=0)

@@ -14,7 +14,7 @@ from v2d.depth_pro2.lib._depth_pro2 import (
     DEFAULT_MODEL_PRESET,
     build_intrinsics,
     load_depth_pro2,
-    resolve_input_f_px,
+    resolve_input_intrinsics,
     sanitize_depth,
     unproject_depth,
     validity_mask,
@@ -42,9 +42,14 @@ def image_to_depth(
         rgb = np.asarray(img, dtype=np.uint8)
 
     height, width = rgb.shape[:2]
-    f_px_in, principal_point = resolve_input_f_px(input_intrinsics_path, width, height)
+    f_px_in, fy_px_in, principal_point = resolve_input_intrinsics(
+        input_intrinsics_path, width, height
+    )
     if f_px_in is not None:
-        print(f"  Using known f_px={f_px_in:.2f} px from {input_intrinsics_path}")
+        print(
+            f"  Using known intrinsics fx={f_px_in:.2f}, fy={fy_px_in:.2f} px "
+            f"from {input_intrinsics_path}"
+        )
 
     model, transform = load_depth_pro2(
         weights_path=weights_path,
@@ -66,11 +71,20 @@ def image_to_depth(
 
     depth_np = sanitize_depth(depth_t.float().cpu().numpy())
     f_px_val = float(f_px_t.item()) if hasattr(f_px_t, "item") else float(f_px_t)
+    if f_px_in is not None and fy_px_in is not None and f_px_in > 0.0:
+        fy_out = (
+            fy_px_in
+            if abs(f_px_val - f_px_in) <= 1e-3 * max(1.0, abs(f_px_in))
+            else f_px_val * (fy_px_in / f_px_in)
+        )
+    else:
+        fy_out = None
     intrinsics = build_intrinsics(
         f_px=f_px_val,
         width=width,
         height=height,
         principal_point=principal_point,
+        fy_px=fy_out,
     )
 
     os.makedirs(os.path.dirname(os.path.abspath(depth_path)), exist_ok=True)

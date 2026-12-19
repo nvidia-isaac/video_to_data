@@ -424,6 +424,69 @@ def test_pcs_prompt_splits_forward_and_backward_sessions_for_nonzero_ref_frame()
     assert closed == ["s1", "s2"]
 
 
+def test_tracker_prompts_prepopulate_cached_frame_outputs():
+    stubs, _Prompt, _, _Point = _make_video_to_masks_stubs()
+    vtm = _load_module("test_sam3_tracker_cache", SAM3_LIB_DIR / "video_to_masks.py", stubs)
+
+    class FakeMultiplexPredictor:
+        def __init__(self):
+            self._sessions: dict[str, dict] = {}
+            self._counter = 0
+
+        def start_session(self, resource_path):
+            self._counter += 1
+            sid = f"s{self._counter}"
+            self._sessions[sid] = {
+                "state": {"num_frames": 4, "cached_frame_outputs": {}},
+            }
+            return {"session_id": sid}
+
+        def _get_session(self, session_id):
+            return self._sessions[session_id]
+
+        def add_prompt(self, *, session_id, frame_idx, points, point_labels, obj_id, rel_coordinates=True):
+            cached = self._sessions[session_id]["state"]["cached_frame_outputs"]
+            if frame_idx not in cached:
+                return {"frame_index": frame_idx, "outputs": {"out_obj_ids": np.array([]), "out_binary_masks": np.zeros((0, 4, 4), dtype=bool)}}
+            return {
+                "frame_index": frame_idx,
+                "outputs": {
+                    "out_obj_ids": np.array([obj_id]),
+                    "out_binary_masks": np.ones((1, 4, 4), dtype=bool),
+                },
+            }
+
+        def propagate_in_video(self, *, session_id, propagation_direction="forward", start_frame_idx=0, **_kwargs):
+            cached = self._sessions[session_id]["state"]["cached_frame_outputs"]
+            frames = range(start_frame_idx, 4) if propagation_direction == "forward" else range(start_frame_idx, -1, -1)
+            for fidx in frames:
+                if fidx not in cached:
+                    yield {"frame_index": fidx, "outputs": {"out_obj_ids": np.array([]), "out_binary_masks": np.zeros((0, 4, 4), dtype=bool)}}
+                else:
+                    yield {
+                        "frame_index": fidx,
+                        "outputs": {
+                            "out_obj_ids": np.array([2]),
+                            "out_binary_masks": np.ones((1, 4, 4), dtype=bool),
+                        },
+                    }
+
+        def close_session(self, session_id):
+            self._sessions.pop(session_id, None)
+            return {"is_success": True}
+
+    prompt = _Prompt(frame_index=2, object_id=2, points=[_Point(1.0, 2.0)], point_labels=[1])
+    out = vtm._run_tracker_prompts(
+        predictor=FakeMultiplexPredictor(),
+        resource="clip.mp4",
+        prompts_path="prompts.json",
+        prompts=[prompt],
+        width=4,
+        height=4,
+    )
+    assert set(out[2].keys()) == {0, 1, 2, 3}
+
+
 def test_container_uv_alias_routes_v2d_sam2_to_v2d_sam3(tmp_path: Path, monkeypatch):
     container = _load_module("test_v2d_docker_container", MODULES_DIR / "v2d_docker" / "container.py")
     sam3_py = tmp_path / "v2d_sam3" / "bin" / "python"

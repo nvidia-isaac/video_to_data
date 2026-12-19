@@ -491,7 +491,7 @@ build_v2d_task_library_loader() {
   local PY="$ENVS/v2d_task_library_loader/bin/python"
   uv_install_torch "$PY" "torch==2.7.0+cu128"
   uv_install_pkgs "$PY" \
-    "numpy<2" "scipy>=1.13,<2" opencv-python-headless deprecation trimesh pyarrow tqdm
+    "numpy<2" "scipy>=1.13,<2" opencv-python-headless deprecation trimesh "pyarrow<20" tqdm viser PyYAML rtree
   uv_install_manotorch "$PY"
   uv pip install --python "$PY" --no-deps \
     -e "$MODS/v2d_common" \

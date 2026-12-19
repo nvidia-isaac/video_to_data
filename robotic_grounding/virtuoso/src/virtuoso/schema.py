@@ -87,6 +87,7 @@ class SceneSpec:
     """Static scene geometry and ground-support configuration."""
 
     static_collision_mesh: Path | None = None
+    static_collision_placement: Path | None = None
     ground_plane: bool = True
     ground_at_object_start: bool = True
     contact_friction: float = 1.0
@@ -322,6 +323,9 @@ def compute_reference_control_hash(
         "sim": sim_cfg.dynamics_dict(),
         "scene": {
             "static_collision_mesh": str(scene.static_collision_mesh) if scene.static_collision_mesh else None,
+            "static_collision_placement": (
+                str(scene.static_collision_placement) if scene.static_collision_placement else None
+            ),
             "ground_plane": scene.ground_plane,
             "ground_at_object_start": scene.ground_at_object_start,
             "contact_friction": scene.contact_friction,
@@ -330,6 +334,12 @@ def compute_reference_control_hash(
         "objects": list(object_names),
     }
     digest.update(json.dumps(payload, sort_keys=True).encode("utf-8"))
+    if scene.static_collision_mesh is not None:
+        digest.update(b"static-collision-mesh-v1")
+        digest.update(scene.static_collision_mesh.read_bytes())
+    if scene.static_collision_placement is not None:
+        digest.update(b"static-collision-placement-v1")
+        digest.update(scene.static_collision_placement.read_bytes())
     if scene.simfoundry_scene is not None:
         # Preserve old hashes for legacy tasks. Bind new policies to scene
         # contents, even when an archive gets replaced at the same path.

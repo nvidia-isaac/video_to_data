@@ -12,12 +12,15 @@ from __future__ import annotations
 import argparse
 import json
 import os
+from pathlib import Path
 
 import cv2
 import numpy as np
 import torch
 
 from v2d.geocalib.lib._geocalib import aggregate_calibrations, predict_calibration
+
+_IMAGE_EXTS = {".png", ".jpg", ".jpeg", ".bmp", ".tiff", ".tif", ".webp"}
 
 
 def _sample_frame_indices(total: int, num_samples: int) -> list[int]:
@@ -34,6 +37,92 @@ def _frame_to_tensor(frame_bgr: np.ndarray) -> torch.Tensor:
     return t
 
 
+def _frame_index_from_path(path: Path, fallback_idx: int) -> int:
+    try:
+        return int(path.stem)
+    except ValueError:
+        return int(fallback_idx)
+
+
+def _count_frames_sequential(video_path: str) -> int:
+    cap = cv2.VideoCapture(video_path)
+    count = 0
+    try:
+        while True:
+            ok, _ = cap.read()
+            if not ok:
+                break
+            count += 1
+    finally:
+        cap.release()
+    return count
+
+
+def _sample_frames_from_dir(
+    frames_dir: str,
+    num_samples: int,
+) -> list[tuple[int, np.ndarray]]:
+    files = sorted(
+        p for p in Path(frames_dir).iterdir()
+        if p.is_file() and p.suffix.lower() in _IMAGE_EXTS
+    )
+    if not files:
+        raise FileNotFoundError(f"No frame images found in {frames_dir}")
+    sample_positions = _sample_frame_indices(len(files), num_samples)
+    sampled: list[tuple[int, np.ndarray]] = []
+    for pos in sample_positions:
+        path = files[pos]
+        frame = cv2.imread(str(path), cv2.IMREAD_COLOR)
+        if frame is None:
+            continue
+        frame_idx = _frame_index_from_path(path, pos)
+        sampled.append((frame_idx, frame))
+    return sampled
+
+
+def _sample_frames_from_video(
+    video_path: str,
+    num_samples: int,
+) -> list[tuple[int, np.ndarray]]:
+    sampled: list[tuple[int, np.ndarray]] = []
+    cap = cv2.VideoCapture(video_path)
+    try:
+        total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+        if total > 0:
+            sample_indices = _sample_frame_indices(total, num_samples)
+            for idx in sample_indices:
+                cap.set(cv2.CAP_PROP_POS_FRAMES, idx)
+                ok, frame = cap.read()
+                if ok:
+                    sampled.append((int(idx), frame))
+    finally:
+        cap.release()
+
+    if sampled:
+        return sampled
+
+    # Fallback for videos with CAP_PROP_FRAME_COUNT <= 0 or broken seeking.
+    seq_total = _count_frames_sequential(video_path)
+    if seq_total <= 0:
+        return []
+    sample_indices = _sample_frame_indices(seq_total, num_samples)
+    target_set = set(sample_indices)
+    max_idx = max(sample_indices)
+    cap = cv2.VideoCapture(video_path)
+    try:
+        idx = 0
+        while idx <= max_idx:
+            ok, frame = cap.read()
+            if not ok:
+                break
+            if idx in target_set:
+                sampled.append((int(idx), frame))
+            idx += 1
+    finally:
+        cap.release()
+    return sampled
+
+
 def video_to_calibration(
     video_path: str,
     intrinsics_path: str,
@@ -46,32 +135,27 @@ def video_to_calibration(
     num_samples: int = 8,
     device: str | None = None,
 ) -> None:
-    cap = cv2.VideoCapture(video_path)
+    if os.path.isdir(video_path):
+        sampled_frames = _sample_frames_from_dir(video_path, num_samples)
+    else:
+        sampled_frames = _sample_frames_from_video(video_path, num_samples)
+
     records: list[dict] = []
-    try:
-        total = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
-        sample_indices = _sample_frame_indices(total, num_samples)
-        for idx in sample_indices:
-            cap.set(cv2.CAP_PROP_POS_FRAMES, idx)
-            ok, frame = cap.read()
-            if not ok:
-                continue
-            intr, dist, extra = predict_calibration(
-                _frame_to_tensor(frame),
-                weights_path=weights_path,
-                weights=weights,
-                camera_model=camera_model,
-                device=device,
-            )
-            records.append({
-                "frame_index": int(idx),
-                "intrinsics": intr.to_dict(),
-                "distortion": dist.to_dict(),
-                **extra,
-            })
-            print(f"  sampled frame {idx} ({len(records)}/{len(sample_indices)})")
-    finally:
-        cap.release()
+    for idx, frame in sampled_frames:
+        intr, dist, extra = predict_calibration(
+            _frame_to_tensor(frame),
+            weights_path=weights_path,
+            weights=weights,
+            camera_model=camera_model,
+            device=device,
+        )
+        records.append({
+            "frame_index": int(idx),
+            "intrinsics": intr.to_dict(),
+            "distortion": dist.to_dict(),
+            **extra,
+        })
+        print(f"  sampled frame {idx} ({len(records)}/{len(sampled_frames)})")
 
     if not records:
         raise RuntimeError(f"Could not read any frames from {video_path}")

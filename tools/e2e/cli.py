@@ -166,7 +166,7 @@ def build_parser() -> argparse.ArgumentParser:
     setup.add_argument("--gpu", type=_nonnegative_int)
     setup.add_argument(
         "--skip-reconstruction",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
         default=None,
         help="skip reconstruction package, image/venv, and weight setup",
     )
@@ -189,14 +189,21 @@ def build_parser() -> argparse.ArgumentParser:
         "--simfoundry-repo", type=Path,
         help="also run this SimFoundry checkout through stage 12 (may send frames to remote VLMs)",
     )
-    reconstruct.add_argument(
+    mesh_group = reconstruct.add_mutually_exclusive_group()
+    mesh_group.add_argument(
         "--object-mesh",
         type=Path,
         help="optional external object mesh OBJ to use instead of GenIA generation",
     )
+    mesh_group.add_argument(
+        "--clear-object-mesh",
+        action="store_true",
+        default=False,
+        help="clear a previously saved --object-mesh so GenIA mesh generation runs again",
+    )
     reconstruct.add_argument(
         "--skip-object-scale-estimation",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
         default=None,
         help="trust --object-mesh scale directly instead of estimating scale with Point2Pose and metric depth",
     )
@@ -227,7 +234,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     reconstruct.add_argument(
         "--run-static-scene",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
         default=None,
         help="reconstruct the static background scene mesh and oriented Gaussians with Gaussian Wrapping",
     )
@@ -245,13 +252,19 @@ def build_parser() -> argparse.ArgumentParser:
     )
     reconstruct.add_argument(
         "--gw-use-pam",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
         default=None,
         help="enable Primal Adaptive Meshing refinement in Gaussian Wrapping",
     )
     reconstruct.add_argument(
+        "--gw-difix-enhance",
+        action=argparse.BooleanOptionalAction,
+        default=None,
+        help="enhance Gaussian Wrapping textures with DIFIX3D+ when supported",
+    )
+    reconstruct.add_argument(
         "--dev",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
         default=None,
         help="mount local reconstruction module sources in the worker containers",
     )
@@ -370,7 +383,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     evaluate.add_argument(
         "--non-headless",
-        action="store_true",
+        action=argparse.BooleanOptionalAction,
         default=None,
         help="show the Isaac Sim window during closed-loop evaluation",
     )
@@ -434,7 +447,7 @@ def _configure(
     stage: str,
     parameters: dict[str, Any],
     *,
-    inputs: dict[str, Path] | None = None,
+    inputs: dict[str, Path | None] | None = None,
     runtime: dict[str, Any] | None = None,
     workflow: dict[str, Any] | None = None,
 ) -> E2EConfig:
@@ -779,19 +792,27 @@ def main(argv: Sequence[str] | None = None) -> int:
         elif args.command == "reconstruct":
             video = _input_value(args, config, "reconstruct", "video")
             prompt = config.workflow["object_prompt"]
-            object_mesh_raw = _stage_value(args, config, "reconstruct", "object_mesh")
-            if object_mesh_raw is None and config.has_input("object_mesh"):
-                object_mesh_raw = config.input_path("object_mesh")
-            object_mesh = Path(object_mesh_raw) if object_mesh_raw is not None else None
-            skip_object_scale_estimation = bool(
-                _stage_value(
-                    args,
-                    config,
-                    "reconstruct",
-                    "skip_object_scale_estimation",
-                    default=False,
+            if args.clear_object_mesh:
+                object_mesh = None
+                skip_object_scale_estimation = bool(
+                    args.skip_object_scale_estimation
+                    if args.skip_object_scale_estimation is not None
+                    else False
                 )
-            )
+            else:
+                object_mesh_raw = _stage_value(args, config, "reconstruct", "object_mesh")
+                if object_mesh_raw is None and config.has_input("object_mesh"):
+                    object_mesh_raw = config.input_path("object_mesh")
+                object_mesh = Path(object_mesh_raw) if object_mesh_raw is not None else None
+                skip_object_scale_estimation = bool(
+                    _stage_value(
+                        args,
+                        config,
+                        "reconstruct",
+                        "skip_object_scale_estimation",
+                        default=False,
+                    )
+                )
             if skip_object_scale_estimation and object_mesh is None:
                 raise ConfigError(
                     "--skip-object-scale-estimation requires --object-mesh"
@@ -843,6 +864,15 @@ def main(argv: Sequence[str] | None = None) -> int:
                     default=False,
                 )
             )
+            gw_difix_enhance = bool(
+                _stage_value(
+                    args,
+                    config,
+                    "reconstruct",
+                    "gw_difix_enhance",
+                    default=False,
+                )
+            )
             dev = bool(_stage_value(args, config, "reconstruct", "dev", default=False))
             parameters = {
                 "video": video,
@@ -852,15 +882,15 @@ def main(argv: Sequence[str] | None = None) -> int:
                 "skip_object_scale_estimation": skip_object_scale_estimation,
                 "run_gsplat_refinement": run_gsplat_refinement,
                 "run_static_scene": run_static_scene,
+                "gw_use_pam": gw_use_pam,
+                "gw_difix_enhance": gw_difix_enhance,
                 "dev": dev,
             }
             if gw_rasterizer is not None:
                 parameters["gw_rasterizer"] = gw_rasterizer
             if gw_iterations is not None:
                 parameters["gw_iterations"] = gw_iterations
-            if gw_use_pam:
-                parameters["gw_use_pam"] = True
-            recon_inputs: dict[str, Path] = {"video": video}
+            recon_inputs: dict[str, Path | None] = {"video": video}
             if not run_gsplat_refinement:
                 for name, default in (("egomatrix_coarse_steps", 45), ("egomatrix_local_steps", 1000)):
                     parameters[name] = _stage_value(args, config, "reconstruct", name, default=default)
@@ -871,6 +901,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             if object_mesh is not None:
                 parameters["object_mesh"] = object_mesh
                 recon_inputs["object_mesh"] = object_mesh
+            elif args.clear_object_mesh:
+                recon_inputs["object_mesh"] = None
             config = _configure(
                 args,
                 config,
@@ -954,7 +986,9 @@ def main(argv: Sequence[str] | None = None) -> int:
                 {"sequence_id": sequence, "embodiment": embodiment},
                 workflow={"sequence_id": sequence},
             )
-            _runner(args, config).run_many(retarget_stages(config, embodiment))
+            _runner(args, config).run_many(
+                retarget_stages(config, embodiment, force=args.force)
+            )
         elif args.command == "simulate":
             embodiment = _stage_value(
                 args, config, "simulate", "embodiment", default="vega"

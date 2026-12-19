@@ -271,9 +271,11 @@ def stage_genia_scene(
                 }
             )
 
+        sx = float(width) / float(intrinsics.width) if intrinsics.width > 0 else 1.0
+        sy = float(height) / float(intrinsics.height) if intrinsics.height > 0 else 1.0
         K = [
-            [float(intrinsics.fx), 0.0, float(intrinsics.cx)],
-            [0.0, float(intrinsics.fy), float(intrinsics.cy)],
+            [float(intrinsics.fx) * sx, 0.0, float(intrinsics.cx) * sx],
+            [0.0, float(intrinsics.fy) * sy, float(intrinsics.cy) * sy],
             [0.0, 0.0, 1.0],
         ]
         cameras_payload = {
@@ -679,6 +681,10 @@ def reconstruct_object(
 
         loaded_mesh = trimesh.load(str(raw_mesh_path))
         _export_mesh(loaded_mesh, mesh_path)
+        # Preserve native PBR GLB alongside OBJ so metallic/roughness/normal maps are never lost.
+        if Path(mesh_path).suffix.lower() != ".glb":
+            sidecar_glb = Path(mesh_path).with_suffix(".glb")
+            _export_mesh(loaded_mesh, sidecar_glb)
 
         Path(transform_path).parent.mkdir(parents=True, exist_ok=True)
         transform.save(transform_path)

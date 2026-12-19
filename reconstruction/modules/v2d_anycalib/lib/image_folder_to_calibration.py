@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import shutil
 from pathlib import Path
 
 import cv2
@@ -54,8 +55,17 @@ def image_folder_to_calibration(
     sample_indices = _select_sample_indices(len(files), num_samples)
 
     calibrations = []
+    expected_hw: tuple[int, int] | None = None
     for k, idx in enumerate(sample_indices, start=1):
         image = np.asarray(Image.open(files[idx]).convert("RGB"))
+        hw = (image.shape[0], image.shape[1])
+        if expected_hw is None:
+            expected_hw = hw
+        elif hw != expected_hw:
+            raise ValueError(
+                f"Mismatched image dimensions in {image_folder}: "
+                f"{files[idx].name} has shape {hw[1]}x{hw[0]}, expected {expected_hw[1]}x{expected_hw[0]}"
+            )
         calibrations.append(predict_calibration(
             image, weights_path=weights_path, cam_id=cam_id, model_id=model_id,
         ))
@@ -71,17 +81,36 @@ def image_folder_to_calibration(
     print(f"Saved distortion ({distortion.model}) → {distortion_path}")
 
     if undistorted_folder is not None:
-        map1, map2, new_intrinsics = build_undistort_maps(intrinsics, distortion, balance=balance)
         os.makedirs(undistorted_folder, exist_ok=True)
-        for path in files:
-            bgr = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
-            if bgr is None:
-                print(f"  skipping unreadable {path.name}")
-                continue
-            rectified = cv2.remap(bgr, map1, map2, interpolation=cv2.INTER_LINEAR,
-                                  borderMode=cv2.BORDER_CONSTANT)
-            cv2.imwrite(os.path.join(undistorted_folder, path.name), rectified)
-        print(f"Saved {len(files)} undistorted images → {undistorted_folder}")
+        if distortion.model == "pinhole":
+            new_intrinsics = intrinsics
+            for path in files:
+                with Image.open(path) as im:
+                    w, h = im.size
+                if (w, h) != (intrinsics.width, intrinsics.height):
+                    raise ValueError(
+                        f"Mismatched image dimensions in {image_folder}: "
+                        f"{path.name} is {w}x{h}, expected {intrinsics.width}x{intrinsics.height}"
+                    )
+                shutil.copy2(str(path), os.path.join(undistorted_folder, path.name))
+            print(f"Pinhole camera — copied {len(files)} images → {undistorted_folder}")
+        else:
+            map1, map2, new_intrinsics = build_undistort_maps(intrinsics, distortion, balance=balance)
+            for path in files:
+                bgr = cv2.imread(str(path), cv2.IMREAD_UNCHANGED)
+                if bgr is None:
+                    print(f"  skipping unreadable {path.name}")
+                    continue
+                if bgr.shape[:2] != (intrinsics.height, intrinsics.width):
+                    raise ValueError(
+                        f"Mismatched image dimensions in {image_folder}: "
+                        f"{path.name} is {bgr.shape[1]}x{bgr.shape[0]}, "
+                        f"expected {intrinsics.width}x{intrinsics.height}"
+                    )
+                rectified = cv2.remap(bgr, map1, map2, interpolation=cv2.INTER_LINEAR,
+                                      borderMode=cv2.BORDER_CONSTANT)
+                cv2.imwrite(os.path.join(undistorted_folder, path.name), rectified)
+            print(f"Saved {len(files)} undistorted images → {undistorted_folder}")
         if undistorted_intrinsics_path is not None:
             os.makedirs(os.path.dirname(os.path.abspath(undistorted_intrinsics_path)), exist_ok=True)
             new_intrinsics.save(undistorted_intrinsics_path)

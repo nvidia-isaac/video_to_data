@@ -87,6 +87,37 @@ EGO_URDF_DIR = EGO_DATASET_DIR / "processed"
 LOADED_SAVE_DIR = get_dataset_config("ego_recon").loaded_data_dir
 EGO_FPS = 30.0
 
+
+def _resolve_bundle_fps(result_dir: Path, default: float = EGO_FPS) -> float:
+    """Read real source video FPS from manifest.json or dataset.json (fallback 30.0)."""
+    candidates = [
+        result_dir / "manifest.json",
+        result_dir / "dataset.json",
+        result_dir.with_name(f"{result_dir.name}.h2s") / "dataset.json",
+    ]
+    for path in candidates:
+        if not path.is_file():
+            continue
+        try:
+            meta = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        for raw in (
+            meta.get("fps"),
+            meta.get("video_fps"),
+            (meta.get("sources") or {}).get("fps") if isinstance(meta.get("sources"), dict) else None,
+            (meta.get("video") or {}).get("fps") if isinstance(meta.get("video"), dict) else None,
+        ):
+            if raw is None:
+                continue
+            try:
+                val = float(raw)
+                if np.isfinite(val) and val > 0.0:
+                    return val
+            except (TypeError, ValueError):
+                continue
+    return float(default)
+
 # result/ bundle layout relative to a clip directory.
 _RESULT_SUBPATH = Path("outputs") / "result"
 _RESULT_NPZ = "result.npz"
@@ -105,6 +136,7 @@ class EgoReconSequenceSource:
     npz_path: Path
     mesh_path: Path
     object_scale: float
+    fps: float = EGO_FPS
 
 
 class EgoReconDatasetLoader(DatasetLoaderBase):
@@ -119,6 +151,7 @@ class EgoReconDatasetLoader(DatasetLoaderBase):
         self._object_scale_cache: dict[str, float] = {}
         # Per-sequence world ground-alignment SE(3): (R_align (3,3), t_align (3,)).
         self._align_cache: dict[str, tuple[np.ndarray, np.ndarray]] = {}
+        self._current_fps: float = EGO_FPS
 
     # ------------------------------------------------------------------ helpers
     def _ensure_mano(self) -> MANO:
@@ -275,6 +308,8 @@ class EgoReconDatasetLoader(DatasetLoaderBase):
             except (KeyError, ValueError, OSError):
                 pass
             sequence_id = sequence_name if sequence_name else clip_dir.name
+            bundle_fps = _resolve_bundle_fps(result_dir, default=EGO_FPS)
+            self._current_fps = bundle_fps
             out.append(
                 SequenceInfo(
                     sequence_id=sequence_id,
@@ -286,6 +321,7 @@ class EgoReconDatasetLoader(DatasetLoaderBase):
                         npz_path=npz_path,
                         mesh_path=mesh_path,
                         object_scale=object_scale,
+                        fps=bundle_fps,
                     ),
                 )
             )
@@ -297,6 +333,7 @@ class EgoReconDatasetLoader(DatasetLoaderBase):
         """Read result.npz hand params and re-pose them to the world frame."""
         src: EgoReconSequenceSource = sequence_info.source
         self._object_scale_cache[sequence_info.sequence_id] = src.object_scale
+        self._current_fps = float(getattr(src, "fps", EGO_FPS))
 
         npz = np.load(src.npz_path)
         cam2world = npz["camera_to_world_transform"].astype(np.float64)  # (N,4,4)
@@ -360,7 +397,7 @@ class EgoReconDatasetLoader(DatasetLoaderBase):
                 trans_world,
             )
 
-            if out["stable_contacts"] is not None:
+            if f"hand_{side}_is_valid" in npz.files and "camera_is_valid" in npz.files:
                 fill_hand_gaps(
                     npz[f"hand_{side}_is_valid"] & npz["camera_is_valid"],
                     trans_world, global_orient_world, finger_pose,
@@ -480,8 +517,8 @@ class EgoReconDatasetLoader(DatasetLoaderBase):
         return {"flat_hand_mean": True, "center_idx": None}
 
     def get_fps(self) -> float:
-        """Ego clip frame rate (source video is 30 fps)."""
-        return EGO_FPS
+        """Ego clip frame rate resolved from manifest.json / dataset.json (fallback 30 fps)."""
+        return float(self._current_fps)
 
     @staticmethod
     def _mesh_signature(path: Path, scale: float) -> tuple[int, tuple[float, ...]]:
@@ -551,7 +588,8 @@ class EgoReconDatasetLoader(DatasetLoaderBase):
         target = Path(self._args.mesh_dir) / f"{sequence_info.object_body_names[0]}.obj"
         scale = float(src.object_scale)
         clip_sig = self._mesh_signature(src.mesh_path, scale)
-        if target.exists():
+        overwrite = bool(getattr(self._args, "overwrite_object_assets", False))
+        if target.exists() and not overwrite:
             tgt_sig = self._mesh_signature(target, 1.0)
             if tgt_sig[0] != clip_sig[0] or not np.allclose(
                 tgt_sig[1], clip_sig[1], atol=1e-3
@@ -563,7 +601,8 @@ class EgoReconDatasetLoader(DatasetLoaderBase):
                     f"Reusing --object_name {sequence_info.object_name!r} across "
                     f"different reconstructions mis-aligns the object (alignment uses "
                     f"the clip mesh; sim renders this asset). Use a distinct "
-                    f"--object_name (one per reconstruction)."
+                    f"--object_name (one per reconstruction), or pass "
+                    f"--overwrite_object_assets to replace it."
                 )
             return target  # already installed and consistent
         self._write_object_asset(src, target, scale)
@@ -649,6 +688,13 @@ def parse_args() -> argparse.Namespace:
         help="Extra rotation (degrees) about world +z applied to the aligned scene "
         "(object + hands + support). Use to correct an arbitrary-yaw heading left by "
         "gravity alignment, e.g. -90 to undo a -90 deg offset.",
+    )
+    parser.add_argument(
+        "--overwrite_object_assets",
+        action="store_true",
+        default=False,
+        help="Overwrite an existing object mesh asset in --mesh_dir even when its "
+        "geometry signature differs (useful when forcing a retarget after mesh changes).",
     )
     return parser.parse_args()
 

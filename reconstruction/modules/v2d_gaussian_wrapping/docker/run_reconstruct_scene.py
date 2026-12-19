@@ -61,6 +61,9 @@ def run_reconstruct_scene(
     target_collision_faces: int = 50000,
     white_background: bool = False,
     data_device: str = "cpu",
+    difix_enhance: bool = False,
+    difix_model_id: str = "nvidia/difix_ref",
+    difix_num_views: int = 12,
     gaussian_wrapping_root: str | None = None,
     keep_workdir: bool = True,
     dev: bool = False,
@@ -119,6 +122,9 @@ def run_reconstruct_scene(
         "target_collision_faces": target_collision_faces,
         "white_background": white_background,
         "data_device": data_device,
+        "difix_enhance": difix_enhance,
+        "difix_model_id": difix_model_id,
+        "difix_num_views": difix_num_views,
         "no_keep_workdir": not keep_workdir,
     }
     env: dict[str, str] | None = None
@@ -185,6 +191,9 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--target_collision_faces", type=int, default=50000)
     p.add_argument("--white_background", action="store_true", default=False)
     p.add_argument("--data_device", type=str, default="cpu", choices=("cpu", "cuda"))
+    p.add_argument("--difix_enhance", action="store_true", default=False)
+    p.add_argument("--difix_model_id", type=str, default="nvidia/difix_ref")
+    p.add_argument("--difix_num_views", type=int, default=12)
     p.add_argument("--gaussian_wrapping_root", type=str, default=None)
     p.add_argument("--no_keep_workdir", action="store_true", default=False)
     p.add_argument("--dev", action="store_true", default=False)
@@ -232,6 +241,9 @@ if __name__ == "__main__":
         target_collision_faces=args.target_collision_faces,
         white_background=args.white_background,
         data_device=args.data_device,
+        difix_enhance=args.difix_enhance,
+        difix_model_id=args.difix_model_id,
+        difix_num_views=args.difix_num_views,
         gaussian_wrapping_root=args.gaussian_wrapping_root,
         keep_workdir=not args.no_keep_workdir,
         dev=args.dev,

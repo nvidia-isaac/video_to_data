@@ -61,8 +61,8 @@ def views(mesh):
         right /= np.linalg.norm(right)
         origin = center - 2.75 * radius * forward
         dirs = rays @ np.stack((right, np.cross(forward, right), forward))
-        faces, z, _ = surface.tree.intersect_ray_first(
-            surface.v, surface.f, np.broadcast_to(origin, dirs.shape).copy(), dirs
+        faces, z, _ = surface.ray_first(
+            np.broadcast_to(origin, dirs.shape), dirs
         )
         hits = (faces >= 0) & np.isfinite(z) & (z > 0)
         if hits.sum() < 32:

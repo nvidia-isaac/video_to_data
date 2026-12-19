@@ -17,7 +17,7 @@ import numpy as np
 _ROBOTIC_ROOT = Path(__file__).resolve().parents[4]
 _DEFAULT_VEGA_URDF_CANDIDATES = (
     _ROBOTIC_ROOT / "flash_chord" / "src" / "flash_chord" / "assets" / "urdfs" / "vega_sharpa" / "v2" / "vega_sharpa_58dof.urdf",
-    _ROBOTIC_ROOT / "source" / "robotic_grounding" / "robotic_grounding" / "assets" / "urdfs" / "vega_sharpa" / "vega_sharpa_reduced_fixed.urdf",
+    _ROBOTIC_ROOT / "source" / "robotic_grounding" / "robotic_grounding" / "assets" / "urdfs" / "vega_sharpa" / "vega_sharpa_reduced.urdf",
 )
 
 _DIGITS = ("thumb", "index", "middle", "ring", "pinky")

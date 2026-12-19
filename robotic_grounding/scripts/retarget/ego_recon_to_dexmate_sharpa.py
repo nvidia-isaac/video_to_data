@@ -25,6 +25,7 @@ Run inside the retarget container (host python lacks pink/pinocchio):
 from __future__ import annotations
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import shutil
@@ -248,6 +249,37 @@ def load_ik_module(path: Path = IK_SCRIPT) -> ModuleType:
 # ---------------------------------------------------------------------------
 
 
+def resolve_bundle_fps(bundle_dir: Path, default: float = 30.0) -> float:
+    """Resolve source video FPS from manifest.json or dataset.json (fallback 30.0)."""
+    candidates = [
+        bundle_dir / "manifest.json",
+        bundle_dir / "dataset.json",
+        bundle_dir.with_name(f"{bundle_dir.name}.h2s") / "dataset.json",
+    ]
+    for path in candidates:
+        if not path.is_file():
+            continue
+        try:
+            meta = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            continue
+        for raw in (
+            meta.get("fps"),
+            meta.get("video_fps"),
+            (meta.get("sources") or {}).get("fps") if isinstance(meta.get("sources"), dict) else None,
+            (meta.get("video") or {}).get("fps") if isinstance(meta.get("video"), dict) else None,
+        ):
+            if raw is None:
+                continue
+            try:
+                val = float(raw)
+                if np.isfinite(val) and val > 0.0:
+                    return val
+            except (TypeError, ValueError):
+                continue
+    return float(default)
+
+
 def load_bundle(
     bundle_dir: Path, frame_start: int, max_frames: int | None, warnings: list[str]
 ) -> dict[str, np.ndarray]:
@@ -274,11 +306,16 @@ def load_bundle(
     if not 0 <= frame_start < end:
         raise ValueError(f"Empty frame range [{frame_start}, {end}) for {total} frames")
     sl = slice(frame_start, end)
+    n_sliced = end - frame_start
 
     data: dict[str, np.ndarray] = {
         "camera_to_world": npz["camera_to_world_transform"][sl].astype(np.float64),
         "object_to_world": npz["object_to_world_transform"][sl].astype(np.float64),
     }
+    if "gravity_alignment_transform" in npz.files:
+        data["gravity_alignment_transform"] = npz["gravity_alignment_transform"].astype(
+            np.float64
+        )
     for side in ("left", "right"):
         data[f"{side}_betas"] = npz[f"hand_{side}_betas"].astype(np.float64)
         data[f"{side}_orient_cam"] = npz[f"hand_{side}_wrist_orient_in_camera"][
@@ -298,8 +335,10 @@ def load_bundle(
     for key in ("camera", "hand_left", "hand_right", "object"):
         mask_key = f"{key}_is_valid"
         if mask_key not in npz.files:
+            data[mask_key] = np.ones(n_sliced, dtype=bool)
             continue
         mask = npz[mask_key][sl].astype(bool)
+        data[mask_key] = mask
         if not mask.all():
             invalid = (np.nonzero(~mask)[0] + frame_start).tolist()
             warnings.append(
@@ -310,6 +349,8 @@ def load_bundle(
     npz.close()
 
     for key, value in data.items():
+        if value.dtype == bool:
+            continue
         if not np.all(np.isfinite(value)):
             raise ValueError(f"Non-finite values in bundle array {key!r}")
     return data
@@ -408,6 +449,11 @@ def reconcile_loaded_world_tracks(
     whole scene to center the object, but it must not rotate it. Remove that common
     translation, preserve metric MANO geometry, and scale only the reconstructed world
     anchors exactly as :func:`hand_world_tracks` does in the legacy direct route.
+
+    Rigid-offset and rotation consistency are validated only on frames where both
+    ``object_is_valid`` and ``camera_is_valid`` are True so interpolated gap-filled
+    frames (e.g. Point2Pose ``missing`` frames) are preserved cleanly instead of
+    triggering false alignment errors.
     """
     raw_object_position = data["object_to_world"][:, :3, 3]
     raw_object_rotation = orthonormalize_rotations(data["object_to_world"][:, :3, :3])
@@ -422,12 +468,34 @@ def reconcile_loaded_world_tracks(
             f"{object_rotation_loaded.shape} != {raw_object_rotation.shape}"
         )
 
-    translation_per_frame = object_position_loaded - raw_object_position
+    num_frames = raw_object_position.shape[0]
+    cam_valid = np.asarray(
+        data.get("camera_is_valid", np.ones(num_frames, dtype=bool)), dtype=bool
+    )
+    obj_valid = np.asarray(
+        data.get("object_is_valid", np.ones(num_frames, dtype=bool)), dtype=bool
+    )
+    valid_mask = obj_valid & cam_valid
+    if not np.any(valid_mask):
+        raise ValueError(
+            "Cannot reconcile loaded world tracks: no frames have both "
+            "object_is_valid=True and camera_is_valid=True."
+        )
+
+    translation_per_frame = (
+        object_position_loaded[valid_mask] - raw_object_position[valid_mask]
+    )
     loader_translation = translation_per_frame.mean(axis=0)
     translation_error = float(
         np.max(np.abs(translation_per_frame - loader_translation))
     )
-    rotation_error = float(np.max(np.abs(object_rotation_loaded - raw_object_rotation)))
+    rotation_error = float(
+        np.max(
+            np.abs(
+                object_rotation_loaded[valid_mask] - raw_object_rotation[valid_mask]
+            )
+        )
+    )
     if (
         translation_error > LOADED_WORLD_ALIGNMENT_TOL
         or rotation_error > LOADED_WORLD_ALIGNMENT_TOL
@@ -441,17 +509,24 @@ def reconcile_loaded_world_tracks(
 
     adjusted_joints: dict[str, np.ndarray] = {}
     for side, joints in joints_by_side.items():
-        anchor = data[f"{side}_wrist_to_world"][:, :3, 3]
-        if joints.shape[0] != anchor.shape[0]:
+        raw_anchor = data[f"{side}_wrist_to_world"][:, :3, 3]
+        if joints.shape[0] != raw_anchor.shape[0]:
             raise ValueError(
                 f"Loaded {side} MANO frames do not match wrist anchors: "
-                f"{joints.shape[0]} != {anchor.shape[0]}"
+                f"{joints.shape[0]} != {raw_anchor.shape[0]}"
             )
-        adjusted_joints[side] = (
-            joints
-            - loader_translation[None, None, :]
-            + (scene_scale - 1.0) * anchor[:, None, :]
+        hand_valid = (
+            np.asarray(
+                data.get(f"hand_{side}_is_valid", np.ones(num_frames, dtype=bool)),
+                dtype=bool,
+            )
+            & cam_valid
         )
+        # On invalid/missing frames, use the loaded interpolated wrist anchor so
+        # stale raw wrist_to_world values never corrupt gap-filled tracks.
+        unshifted = joints - loader_translation[None, None, :]
+        anchor = np.where(hand_valid[:, None], raw_anchor, unshifted[:, 0, :])
+        adjusted_joints[side] = unshifted + (scene_scale - 1.0) * anchor[:, None, :]
 
     scaled_object_position = scene_scale * (
         object_position_loaded - loader_translation[None, :]
@@ -470,20 +545,49 @@ def compute_placement(
     right_wrist_w: np.ndarray,
     yaw_deg: float,
     extra_offset: np.ndarray,
+    *,
+    left_valid: np.ndarray | None = None,
+    right_valid: np.ndarray | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Compute the scene->robot placement [R_place | t_place].
 
-    ``t_place`` maps the mean scene wrist midpoint onto the midpoint of the IK
-    reference-posture wrists, plus an operator-supplied extra offset.
+    Maps the mean valid scene wrist anchor onto the corresponding IK reference
+    posture anchor plus ``extra_offset``. For unimanual clips where one hand is
+    absent/invalid across the clip, only the active hand is used so placement is
+    never pulled toward an absent ``[0, 0, 0]`` hand.
     """
     reference = ik.fk(ik.q_reference, ("left_hand_C_MC", "right_hand_C_MC"))
-    wrist_mid_ref = 0.5 * (
-        np.asarray(reference["left_hand_C_MC"].position, dtype=np.float64)
-        + np.asarray(reference["right_hand_C_MC"].position, dtype=np.float64)
-    )
-    wrist_mid_scene = 0.5 * (left_wrist_w.mean(axis=0) + right_wrist_w.mean(axis=0))
+    ref_left = np.asarray(reference["left_hand_C_MC"].position, dtype=np.float64)
+    ref_right = np.asarray(reference["right_hand_C_MC"].position, dtype=np.float64)
+
+    def _side_mean(wrist: np.ndarray, mask: np.ndarray | None) -> np.ndarray | None:
+        if mask is not None:
+            valid = np.asarray(mask, dtype=bool)
+            if not np.any(valid):
+                return None
+            return wrist[valid].mean(axis=0)
+        if np.linalg.norm(wrist, axis=-1).max(initial=0.0) <= 1e-6:
+            return None
+        return wrist.mean(axis=0)
+
+    left_mean = _side_mean(left_wrist_w, left_valid)
+    right_mean = _side_mean(right_wrist_w, right_valid)
+
+    if left_mean is not None and right_mean is not None:
+        anchor_ref = 0.5 * (ref_left + ref_right)
+        anchor_scene = 0.5 * (left_mean + right_mean)
+    elif left_mean is not None:
+        anchor_ref = ref_left
+        anchor_scene = left_mean
+    elif right_mean is not None:
+        anchor_ref = ref_right
+        anchor_scene = right_mean
+    else:
+        anchor_ref = 0.5 * (ref_left + ref_right)
+        anchor_scene = 0.5 * (left_wrist_w.mean(axis=0) + right_wrist_w.mean(axis=0))
+
     r_place = Rotation.from_euler("z", yaw_deg, degrees=True).as_matrix()
-    t_place = wrist_mid_ref - r_place @ wrist_mid_scene + extra_offset
+    t_place = anchor_ref - r_place @ anchor_scene + extra_offset
     return r_place, t_place
 
 
@@ -766,9 +870,11 @@ def write_scaled_object_assets(
                 fout.write("\n")
                 vertices.append(xyz)
             elif line.startswith("mtllib "):
-                fout.write(
-                    f"mtllib {object_name}_{line.split(maxsplit=1)[1].strip()}\n"
+                mtl_tokens = line.strip().split()[1:]
+                rewritten = " ".join(
+                    f"{object_name}_{Path(tok).name}" for tok in mtl_tokens
                 )
+                fout.write(f"mtllib {rewritten}\n")
             else:
                 fout.write(line)
     if not vertices:
@@ -776,7 +882,11 @@ def write_scaled_object_assets(
     verts = np.asarray(vertices)
 
     mesh_dir = src_mesh.parent
-    textures = sorted(mesh_dir.glob("*.png")) + sorted(mesh_dir.glob("*.jpg"))
+    texture_exts = {".png", ".jpg", ".jpeg", ".webp"}
+    textures = sorted(
+        p for p in mesh_dir.iterdir()
+        if p.is_file() and p.suffix.lower() in texture_exts
+    )
     for texture in textures:
         shutil.copy2(texture, output_root / f"{object_name}_{texture.name}")
     for mtl in sorted(mesh_dir.glob("*.mtl")):
@@ -940,7 +1050,12 @@ def parse_args(argv: list[str] | None = None) -> argparse.Namespace:
         "the object mesh from the other embodiment's copy.",
     )
     parser.add_argument("--mano_to_robot_scale", type=float, default=1.2)
-    parser.add_argument("--source_fps", type=float, default=30.0)
+    parser.add_argument(
+        "--source_fps",
+        type=float,
+        default=None,
+        help="Source video FPS; defaults to manifest.json / dataset.json (fallback 30.0).",
+    )
     parser.add_argument("--target_fps", type=float, default=50.0)
     parser.add_argument("--yaw_deg", type=float, default=180.0)
     parser.add_argument("--extra_offset", type=float, nargs=3, default=[0.0, 0.0, 0.0])
@@ -1032,6 +1147,12 @@ def main(argv: list[str] | None = None) -> int:
     data = load_bundle(bundle_dir, args.frame_start, args.max_frames, warnings)
     num_frames = data["camera_to_world"].shape[0]
     frame_indices = np.arange(args.frame_start, args.frame_start + num_frames)
+    source_fps = (
+        float(args.source_fps)
+        if args.source_fps is not None
+        else resolve_bundle_fps(bundle_dir, default=30.0)
+    )
+    args.source_fps = source_fps
 
     mean_scale_left = float(data["left_scale"].mean())
     mean_scale_right = float(data["right_scale"].mean())
@@ -1142,7 +1263,9 @@ def main(argv: list[str] | None = None) -> int:
     # orthonormalization strips from the pose; recover it and fold it (together with
     # the bundle's explicit object_scale, as in ego_recon_loader) into the mesh
     # vertex scale so the sim object stays consistent with its own trajectory.
-    scale_per_frame = np.cbrt(np.linalg.det(data["object_to_world"][:, :3, :3]))
+    valid_obj = data["object_is_valid"] & data["camera_is_valid"]
+    scale_frames = data["object_to_world"][valid_obj] if valid_obj.any() else data["object_to_world"]
+    scale_per_frame = np.cbrt(np.linalg.det(scale_frames[:, :3, :3]))
     if np.any(scale_per_frame <= 0.0):
         raise ValueError(
             "object_to_world rotation blocks have non-positive determinant"
@@ -1183,6 +1306,8 @@ def main(argv: list[str] | None = None) -> int:
         joints_w["right"][:, 0],
         args.yaw_deg,
         np.asarray(args.extra_offset, dtype=np.float64),
+        left_valid=data["hand_left_is_valid"] & data["camera_is_valid"],
+        right_valid=data["hand_right_is_valid"] & data["camera_is_valid"],
     )
     t_place_matrix = np.eye(4, dtype=np.float64)
     t_place_matrix[:3, :3] = r_place
@@ -1541,7 +1666,9 @@ def main(argv: list[str] | None = None) -> int:
         # A stationary object can already be grasped. Use measured intervals
         # when available, still verifying contact on robot FK probes.
         gate = (
-            contact_labels.manipulation_window(object_position_out)
+            contact_labels.manipulation_window(
+                object_position_out, fps=float(args.target_fps)
+            )
             if hand_gate is None and args.contact_motion_gate
             else None
         )
@@ -1688,6 +1815,30 @@ def main(argv: list[str] | None = None) -> int:
     )
     print(f"wrote diagnostics sidecar -> {sidecar_path}")
     report["sidecar_path"] = str(sidecar_path)
+
+    # --- Authoritative world-to-robot placement contract (shared by Virtuoso, SimFoundry & Isaac Lab USD) ---
+    result_npz_path = bundle_dir / "result.npz"
+    result_sha256 = hashlib.sha256(result_npz_path.read_bytes()).hexdigest()
+    t_align_val = (
+        data["gravity_alignment_transform"].tolist()
+        if "gravity_alignment_transform" in data
+        else None
+    )
+    placement_payload = {
+        "schema_version": 1,
+        "sequence_id": args.sequence_id,
+        "T_place": t_place_matrix.tolist(),
+        "scene_scale": float(scene_scale),
+        "T_align": t_align_val,
+        "source_bundle": str(bundle_dir),
+        "source_result_sha256": result_sha256,
+        "fps": float(args.target_fps),
+        "source_fps": float(args.source_fps),
+    }
+    placement_path = artifact_dir / "placement.json"
+    placement_path.write_text(json.dumps(placement_payload, indent=2, sort_keys=True) + "\n")
+    print(f"wrote placement contract -> {placement_path}")
+    report["placement_path"] = str(placement_path)
 
     report_path = (
         args.report_path

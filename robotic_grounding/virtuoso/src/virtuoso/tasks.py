@@ -104,6 +104,14 @@ _REPO_ASSETS_DIR = _ROBOTIC_ROOT / "source" / "robotic_grounding" / "robotic_gro
 _FLASH_CHORD_ASSETS_DIR = _ROBOTIC_ROOT / "flash_chord" / "src" / "flash_chord" / "assets"
 
 
+_OPTIONAL_CONTACT_COLUMNS = (
+    "hand_contact_active",
+    "hand_object_contact_positions",
+    "hand_object_contact_normals",
+    "hand_object_contact_part_ids",
+)
+
+
 @dataclass(frozen=True)
 class LoadedMotionTask:
     """Resampled host-side motion arrays paired with its declarative TaskSpec."""
@@ -113,6 +121,10 @@ class LoadedMotionTask:
     joint_pos: np.ndarray  # [T, J] ordered according to spec.joint_names
     object_pos: np.ndarray  # [T, O, 3]
     object_quat_wxyz: np.ndarray  # [T, O, 4]
+    hand_contact_active: np.ndarray | None = None  # [T, 2] float32 (left, right)
+    hand_object_contact_positions: np.ndarray | None = None  # [T, 2, P, 3] float32
+    hand_object_contact_normals: np.ndarray | None = None  # [T, 2, P, 3] float32
+    hand_object_contact_part_ids: np.ndarray | None = None  # [T, 2, P] int32
 
 
 def resolve_parquet(path: str | Path) -> Path:
@@ -243,6 +255,32 @@ def _playback_times(
     return src_t, dst_t
 
 
+def _parse_side_time_array(
+    raw: Any,
+    num_frames: int,
+    dtype: np.dtype[Any] | type,
+) -> np.ndarray | None:
+    """Parse a per-side [S, T, ...] or time-first [T, S, ...] contact column into [T, S, ...]."""
+    if raw is None:
+        return None
+    arr = np.asarray(raw, dtype=dtype)
+    if arr.ndim >= 2 and arr.shape[0] == 2 and arr.shape[1] == num_frames:
+        return np.ascontiguousarray(np.swapaxes(arr, 0, 1))
+    if arr.ndim >= 2 and arr.shape[0] == num_frames:
+        return np.ascontiguousarray(arr)
+    return None
+
+
+def _nearest_sample(values: np.ndarray, src_t: np.ndarray, dst_t: np.ndarray) -> np.ndarray:
+    """Nearest-neighbor resample along axis 0 to preserve discrete/masked contact labels."""
+    idx = np.searchsorted(src_t, dst_t, side="left")
+    idx = np.clip(idx, 0, len(src_t) - 1)
+    prev = np.maximum(idx - 1, 0)
+    choose_prev = np.abs(dst_t - src_t[prev]) <= np.abs(src_t[idx] - dst_t)
+    nearest = np.where(choose_prev, prev, idx)
+    return np.ascontiguousarray(values[nearest])
+
+
 def load_contract_info(contract_path: str | Path | None) -> tuple[str, str | None, tuple[str, ...]]:
     """Read joint order and contract digest from an EmbodimentContract JSON if provided."""
     if contract_path is None:
@@ -265,6 +303,7 @@ def load_motion_v1_task(
     motion_speed: float = 0.5,
     contract_path: str | Path | None = None,
     static_collision_mesh: str | Path | None = None,
+    static_collision_placement: str | Path | None = None,
     simfoundry_scene: str | Path | None = None,
     ground_plane: bool = True,
     ground_at_object_start: bool = True,
@@ -279,7 +318,9 @@ def load_motion_v1_task(
         raise ValueError(f"expected single-row motion_v1 parquet, got {pf.metadata.num_rows} rows: {resolved}")
 
     available = set(pf.schema_arrow.names)
-    projected = [col for col in _REQUIRED_COLUMNS if col in available]
+    projected = [
+        col for col in (*_REQUIRED_COLUMNS, *_OPTIONAL_CONTACT_COLUMNS) if col in available
+    ]
     table = pf.read(columns=projected)
     cells: dict[str, Any] = {col: table[col][0].as_py() for col in projected}
     for key, val in _partition_values(resolved).items():
@@ -346,17 +387,60 @@ def load_motion_v1_task(
         for i, (name, urdf) in enumerate(zip(obj_names, raw_urdfs, strict=True))
     )
 
+    hand_contact_active = _parse_side_time_array(
+        cells.get("hand_contact_active"), num_frames, np.float32
+    )
+    hand_object_contact_positions = _parse_side_time_array(
+        cells.get("hand_object_contact_positions"), num_frames, np.float32
+    )
+    hand_object_contact_normals = _parse_side_time_array(
+        cells.get("hand_object_contact_normals"), num_frames, np.float32
+    )
+    hand_object_contact_part_ids = _parse_side_time_array(
+        cells.get("hand_object_contact_part_ids"), num_frames, np.int32
+    )
+
     if abs(float(fps) - source_fps) > 1e-6 or abs(float(motion_speed) - 1.0) > 1e-6:
         src_t, dst_t = _playback_times(num_frames, source_fps, float(fps), float(motion_speed))
         joint_pos = _lerp(joint_pos, src_t, dst_t)
         obj_pos = _lerp(obj_pos, src_t, dst_t)
         obj_quat = _slerp_wxyz(obj_quat, src_t, dst_t)
+        if hand_contact_active is not None:
+            hand_contact_active = _nearest_sample(hand_contact_active, src_t, dst_t)
+        if hand_object_contact_positions is not None:
+            hand_object_contact_positions = _nearest_sample(
+                hand_object_contact_positions, src_t, dst_t
+            )
+        if hand_object_contact_normals is not None:
+            hand_object_contact_normals = _nearest_sample(
+                hand_object_contact_normals, src_t, dst_t
+            )
+        if hand_object_contact_part_ids is not None:
+            hand_object_contact_part_ids = _nearest_sample(
+                hand_object_contact_part_ids, src_t, dst_t
+            )
 
     start, end = frame_window
     stop = None if end < 0 else end
     joint_pos = np.ascontiguousarray(joint_pos[start:stop], dtype=np.float32)
     obj_pos = np.ascontiguousarray(obj_pos[start:stop], dtype=np.float32)
     obj_quat = np.ascontiguousarray(obj_quat[start:stop], dtype=np.float32)
+    if hand_contact_active is not None:
+        hand_contact_active = np.ascontiguousarray(
+            hand_contact_active[start:stop], dtype=np.float32
+        )
+    if hand_object_contact_positions is not None:
+        hand_object_contact_positions = np.ascontiguousarray(
+            hand_object_contact_positions[start:stop], dtype=np.float32
+        )
+    if hand_object_contact_normals is not None:
+        hand_object_contact_normals = np.ascontiguousarray(
+            hand_object_contact_normals[start:stop], dtype=np.float32
+        )
+    if hand_object_contact_part_ids is not None:
+        hand_object_contact_part_ids = np.ascontiguousarray(
+            hand_object_contact_part_ids[start:stop], dtype=np.int32
+        )
     if joint_pos.shape[0] < 2:
         raise ValueError(f"motion task requires at least 2 frames after slicing, got {joint_pos.shape[0]}")
 
@@ -368,6 +452,21 @@ def load_motion_v1_task(
     if static_mesh_path is not None and not static_mesh_path.is_file():
         raise FileNotFoundError(f"static collision mesh not found: {static_mesh_path}")
 
+    static_placement_path = (
+        Path(static_collision_placement).expanduser().resolve()
+        if static_collision_placement is not None
+        else None
+    )
+    if static_placement_path is not None:
+        if not static_placement_path.is_file():
+            raise FileNotFoundError(
+                f"static collision placement not found: {static_placement_path}"
+            )
+        if static_mesh_path is None:
+            raise ValueError(
+                "static_collision_placement requires static_collision_mesh"
+            )
+
     sf_path = Path(simfoundry_scene).expanduser().resolve() if simfoundry_scene is not None else None
     if sf_path is not None:
         if static_mesh_path is not None:
@@ -377,6 +476,7 @@ def load_motion_v1_task(
     use_default_ground = static_mesh_path is None and sf_path is None
     scene = SceneSpec(
         static_collision_mesh=static_mesh_path,
+        static_collision_placement=static_placement_path,
         simfoundry_scene=sf_path,
         ground_plane=ground_plane and use_default_ground,
         ground_at_object_start=ground_at_object_start and use_default_ground,
@@ -403,4 +503,8 @@ def load_motion_v1_task(
         joint_pos=joint_pos,
         object_pos=obj_pos,
         object_quat_wxyz=obj_quat,
+        hand_contact_active=hand_contact_active,
+        hand_object_contact_positions=hand_object_contact_positions,
+        hand_object_contact_normals=hand_object_contact_normals,
+        hand_object_contact_part_ids=hand_object_contact_part_ids,
     )

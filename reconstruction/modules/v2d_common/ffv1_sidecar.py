@@ -56,7 +56,10 @@ def _fraction(value: Any) -> Fraction:
     if isinstance(value, Fraction):
         return value
     if isinstance(value, (float, np.floating)):
-        return Fraction(str(float(value))).limit_denominator(1_000_000)
+        fval = float(value)
+        if not np.isfinite(fval):
+            raise ValueError(f"FFV1 frame rate must be finite, got {value!r}")
+        return Fraction(str(fval)).limit_denominator(1_000_000)
     return Fraction(int(value))
 
 
@@ -350,7 +353,7 @@ def transcode_h5_to_ffv1_sidecar(
             stems = (
                 json.loads(_text(stems_attr))
                 if stems_attr is not None
-                else [f"{index:06d}" for index in range(n_frames)]
+                else [f"{index:06d}" for index in range(source_frames)]
             )
             if len(stems) != source_frames or not all(
                 isinstance(stem, str) for stem in stems
@@ -360,7 +363,13 @@ def transcode_h5_to_ffv1_sidecar(
             if reindex_stems:
                 stems = [f"{index:06d}" for index in range(n_frames)]
             source_fps = source.attrs.get("fps")
-            rate = _fraction(fps or source_fps or 30)
+            if fps is not None:
+                raw_fps = fps
+            elif source_fps is not None:
+                raw_fps = source_fps
+            else:
+                raw_fps = 30
+            rate = _fraction(raw_fps)
             if rate <= 0:
                 raise ValueError("FFV1 frame rate must be positive")
 

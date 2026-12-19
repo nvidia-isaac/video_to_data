@@ -14,6 +14,8 @@ from __future__ import annotations
 import copy
 import dataclasses
 import json
+import tempfile
+import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
 
@@ -100,6 +102,108 @@ def _quat_angle_wxyz(q1: np.ndarray, q2: np.ndarray) -> np.ndarray:
     return (2.0 * np.arccos(np.clip(dot, 0.0, 1.0))).astype(np.float32)
 
 
+_HIGH_RES_FACE_LIMIT = 25_000
+
+
+def _cluster_decimate_mesh(
+    verts: np.ndarray,
+    faces: np.ndarray,
+    *,
+    grid_bins: int = 48,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Fast pure-NumPy vertex-grid clustering for high-res (>25k face) reconstructed meshes."""
+    bounds_min = verts.min(axis=0)
+    extent = float(np.max(verts.max(axis=0) - bounds_min))
+    if extent <= 0.0:
+        return verts, faces
+    pitch = extent / float(grid_bins)
+    grid_idx = np.floor((verts - bounds_min) / pitch).astype(np.int64)
+    _, unique_idx, inv = np.unique(grid_idx, axis=0, return_index=True, return_inverse=True)
+    f_clustered = inv[faces]
+    valid = (
+        (f_clustered[:, 0] != f_clustered[:, 1])
+        & (f_clustered[:, 1] != f_clustered[:, 2])
+        & (f_clustered[:, 2] != f_clustered[:, 0])
+    )
+    f_clustered = f_clustered[valid].astype(np.int32)
+    if len(f_clustered) < 4:
+        return verts, faces
+    v_clustered = np.zeros((len(unique_idx), 3), dtype=np.float64)
+    counts = np.bincount(inv, minlength=len(unique_idx))
+    for axis in range(3):
+        v_clustered[:, axis] = np.bincount(inv, weights=verts[:, axis], minlength=len(unique_idx)) / counts
+    return v_clustered, f_clustered
+
+
+def _add_object_urdf(obj_builder: newton.ModelBuilder, urdf_path: Path) -> None:
+    """Import an object URDF, pre-simplifying high-resolution (>25k face) mesh files.
+
+    High-resolution GenIA meshes (400k-700k faces) cause Newton's URDF mesh
+    inertia/hull loader and CoACD to exhaust host RAM (>150 GiB). When any mesh
+    referenced by the URDF exceeds ``_HIGH_RES_FACE_LIMIT`` faces, write a
+    clustered temporary copy before invoking ``add_urdf``.
+    """
+    tree = ET.parse(urdf_path)
+    root = tree.getroot()
+    urdf_dir = urdf_path.parent
+    mesh_elems = list(root.iter("mesh"))
+    oversized: dict[Path, trimesh.Trimesh] = {}
+    for elem in mesh_elems:
+        filename = elem.get("filename")
+        if not filename or filename.startswith("package://"):
+            continue
+        candidate = Path(filename)
+        if not candidate.is_absolute():
+            candidate = (urdf_dir / candidate).resolve()
+        if candidate in oversized or not candidate.is_file():
+            continue
+        loaded = trimesh.load(str(candidate), force="mesh", process=False)
+        if isinstance(loaded, trimesh.Trimesh) and len(loaded.faces) > _HIGH_RES_FACE_LIMIT:
+            oversized[candidate] = loaded
+
+    if not oversized:
+        obj_builder.add_urdf(
+            source=str(urdf_path),
+            floating=True,
+            collapse_fixed_joints=True,
+            enable_self_collisions=False,
+            ignore_inertial_definitions=False,
+        )
+        return
+
+    with tempfile.TemporaryDirectory(prefix="virtuoso_urdf_") as tmp:
+        tmp_dir = Path(tmp)
+        remapped: dict[Path, Path] = {}
+        for idx, (src_path, mesh) in enumerate(oversized.items()):
+            v_dec, f_dec = _cluster_decimate_mesh(
+                np.asarray(mesh.vertices, dtype=np.float64),
+                np.asarray(mesh.faces, dtype=np.int32),
+            )
+            dst_mesh = tmp_dir / f"mesh_{idx}.obj"
+            trimesh.Trimesh(v_dec, f_dec, process=False).export(dst_mesh)
+            remapped[src_path] = dst_mesh
+        for elem in mesh_elems:
+            filename = elem.get("filename")
+            if not filename or filename.startswith("package://"):
+                continue
+            candidate = Path(filename)
+            if not candidate.is_absolute():
+                candidate = (urdf_dir / candidate).resolve()
+            if candidate in remapped:
+                elem.set("filename", str(remapped[candidate]))
+            elif candidate.is_file():
+                elem.set("filename", str(candidate))
+        tmp_urdf = tmp_dir / urdf_path.name
+        tree.write(tmp_urdf, encoding="utf-8", xml_declaration=True)
+        obj_builder.add_urdf(
+            source=str(tmp_urdf),
+            floating=True,
+            collapse_fixed_joints=True,
+            enable_self_collisions=False,
+            ignore_inertial_definitions=False,
+        )
+
+
 def _decompose_object_mesh(
     builder: newton.ModelBuilder,
     shape_start: int,
@@ -119,7 +223,15 @@ def _decompose_object_mesh(
         src = builder.shape_source[s]
         verts = np.asarray(src.vertices, dtype=np.float64)
         faces = np.asarray(src.indices, dtype=np.int32).reshape(-1, 3)
-        parts = coacd.run_coacd(coacd.Mesh(verts, faces))
+        if len(faces) > _HIGH_RES_FACE_LIMIT:
+            verts, faces = _cluster_decimate_mesh(verts, faces)
+            parts = coacd.run_coacd(
+                coacd.Mesh(verts, faces),
+                preprocess_resolution=30,
+                max_convex_hull=16,
+            )
+        else:
+            parts = coacd.run_coacd(coacd.Mesh(verts, faces))
         body = builder.shape_body[s]
         xform = builder.shape_transform[s]
         scale = builder.shape_scale[s]
@@ -174,19 +286,48 @@ def _object_lowest_world_z(
     return lowest
 
 
+def _load_static_scene_placement(placement_path: Path) -> tuple[np.ndarray, float]:
+    """Load world-to-robot (T_place, scene_scale) from placement.json or *_vega_sharpa_ik.npz."""
+    path = Path(placement_path)
+    if path.suffix.lower() == ".json":
+        payload = json.loads(path.read_text(encoding="utf-8"))
+        t_place = np.asarray(payload["T_place"], dtype=np.float64)
+        scene_scale = float(payload.get("scene_scale", 1.0))
+    else:
+        with np.load(path, allow_pickle=False) as qa:
+            t_place = np.asarray(qa["T_place"], dtype=np.float64)
+            scene_scale = float(np.asarray(qa["scene_scale"]).item())
+    if (
+        t_place.shape != (4, 4)
+        or not np.isfinite(t_place).all()
+        or not np.allclose(t_place[3], [0.0, 0.0, 0.0, 1.0], atol=1e-5)
+        or not np.allclose(t_place[:3, :3].T @ t_place[:3, :3], np.eye(3), atol=1e-4)
+        or np.linalg.det(t_place[:3, :3]) < 0.0
+    ):
+        raise ValueError(f"invalid rigid T_place in {path}")
+    if not np.isfinite(scene_scale) or scene_scale <= 0.0:
+        raise ValueError(f"invalid scene_scale={scene_scale} in {path}")
+    return t_place, scene_scale
+
+
 def _add_static_scene_mesh(
     builder: newton.ModelBuilder,
     mesh_path: Path,
     contact_friction: float,
+    placement_path: Path | None = None,
 ) -> None:
     loaded = trimesh.load(str(mesh_path), force="mesh")
     if isinstance(loaded, trimesh.Scene):
         loaded = loaded.dump(concatenate=True)
-    verts = np.asarray(loaded.vertices, dtype=np.float32)
+    verts = np.asarray(loaded.vertices, dtype=np.float64)
     faces = np.asarray(loaded.faces, dtype=np.int32).reshape(-1)
     if verts.size == 0 or faces.size == 0:
         raise ValueError(f"static collision mesh is empty: {mesh_path}")
-    mesh = newton.Mesh(verts, faces, compute_inertia=False)
+    if placement_path is not None:
+        t_place, scene_scale = _load_static_scene_placement(placement_path)
+        transform = t_place @ np.diag([scene_scale, scene_scale, scene_scale, 1.0])
+        verts = (verts @ transform[:3, :3].T) + transform[:3, 3]
+    mesh = newton.Mesh(verts.astype(np.float32), faces, compute_inertia=False)
     cfg = dataclasses.replace(
         builder.default_shape_cfg,
         mu=float(contact_friction),
@@ -288,13 +429,7 @@ class MuJoCoWarpBackend:
         obj_builder.default_shape_cfg = copy.copy(single.default_shape_cfg)
         obj_builder.default_shape_cfg.mu = float(task.spec.scene.contact_friction)
         newton.solvers.SolverMuJoCo.register_custom_attributes(obj_builder)
-        obj_builder.add_urdf(
-            source=str(obj_spec.urdf_path),
-            floating=True,
-            collapse_fixed_joints=True,
-            enable_self_collisions=False,
-            ignore_inertial_definitions=False,
-        )
+        _add_object_urdf(obj_builder, Path(obj_spec.urdf_path))
         if obj_spec.convex_decompose:
             _decompose_object_mesh(obj_builder, 0, obj_builder.shape_count)
         if obj_builder.body_count != 1:
@@ -325,7 +460,12 @@ class MuJoCoWarpBackend:
             add_fixed_scene(single, scene_spec.simfoundry_scene, scene_spec.contact_friction)
             self.ground_height = None
         elif scene_spec.static_collision_mesh is not None:
-            _add_static_scene_mesh(single, scene_spec.static_collision_mesh, scene_spec.contact_friction)
+            _add_static_scene_mesh(
+                single,
+                scene_spec.static_collision_mesh,
+                scene_spec.contact_friction,
+                placement_path=scene_spec.static_collision_placement,
+            )
             self.ground_height = None
         elif scene_spec.ground_plane:
             if scene_spec.ground_at_object_start:

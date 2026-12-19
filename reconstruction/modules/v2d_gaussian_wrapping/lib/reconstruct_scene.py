@@ -328,6 +328,7 @@ def build_texture_command(
     iterations: int,
     resolution: int,
     texture_iterations: int,
+    static_masks_dir: Path | None = None,
     python_exe: str = sys.executable,
 ) -> list[str]:
     """Construct the ``gaussian_wrapping/texture_mesh.py`` CLI command."""
@@ -350,6 +351,8 @@ def build_texture_command(
     ]
     if resolution > 0:
         cmd.extend(["-r", str(int(resolution))])
+    if static_masks_dir is not None:
+        cmd.extend(["--static_masks_dir", str(static_masks_dir)])
     return cmd
 
 
@@ -414,14 +417,36 @@ def _load_trimesh(path: Path) -> trimesh.Trimesh:
     return loaded
 
 
+def _filter_floating_collision_components(
+    mesh: trimesh.Trimesh,
+    min_component_ratio: float = 0.01,
+) -> trimesh.Trimesh:
+    """Drop tiny disconnected floater debris before exporting a static collision mesh."""
+    if len(mesh.faces) < 64:
+        return mesh
+    try:
+        parts = mesh.split(only_watertight=False)
+        if len(parts) <= 1:
+            return mesh
+        max_faces = max(len(p.faces) for p in parts)
+        min_faces = max(12, int(max_faces * float(min_component_ratio)))
+        kept = [p for p in parts if len(p.faces) >= min_faces]
+        if kept and len(kept) < len(parts):
+            return trimesh.util.concatenate(kept)
+    except Exception:
+        pass
+    return mesh
+
+
 def _decimate_mesh_for_collision(
     mesh: trimesh.Trimesh,
     target_faces: int,
 ) -> trimesh.Trimesh:
-    """Produce a lightweight static collision mesh via quadric decimation."""
-    n_faces = int(len(mesh.faces))
+    """Produce a lightweight static collision mesh via component filtering + quadric decimation."""
+    cleaned = _filter_floating_collision_components(mesh)
+    n_faces = int(len(cleaned.faces))
     if target_faces <= 0 or n_faces <= target_faces:
-        return mesh.copy()
+        return cleaned.copy()
 
     # Prefer Open3D quadric decimation (always installed alongside Gaussian Wrapping),
     # with fallback to trimesh fast-simplification / vertex clustering.
@@ -429,8 +454,8 @@ def _decimate_mesh_for_collision(
         import open3d as o3d  # noqa: PLC0415
 
         o3d_mesh = o3d.geometry.TriangleMesh()
-        o3d_mesh.vertices = o3d.utility.Vector3dVector(np.asarray(mesh.vertices, dtype=np.float64))
-        o3d_mesh.triangles = o3d.utility.Vector3iVector(np.asarray(mesh.faces, dtype=np.int32))
+        o3d_mesh.vertices = o3d.utility.Vector3dVector(np.asarray(cleaned.vertices, dtype=np.float64))
+        o3d_mesh.triangles = o3d.utility.Vector3iVector(np.asarray(cleaned.faces, dtype=np.int32))
         simplified = o3d_mesh.simplify_quadric_decimation(int(target_faces))
         simplified.remove_degenerate_triangles()
         simplified.remove_unreferenced_vertices()
@@ -443,13 +468,13 @@ def _decimate_mesh_for_collision(
         pass
 
     try:
-        simplified_tm = mesh.simplify_quadric_decimation(face_count=int(target_faces))
+        simplified_tm = cleaned.simplify_quadric_decimation(face_count=int(target_faces))
         if len(simplified_tm.faces) > 0:
             return simplified_tm
     except Exception:
         pass
 
-    return mesh.copy()
+    return cleaned.copy()
 
 
 def _export_mesh_as_obj(mesh: trimesh.Trimesh, obj_path: Path) -> None:
@@ -506,6 +531,9 @@ def reconstruct_static_scene(
     target_collision_faces: int = 50000,
     white_background: bool = False,
     data_device: str = "cpu",
+    difix_enhance: bool = False,
+    difix_model_id: str = "nvidia/difix_ref",
+    difix_num_views: int = 12,
     gaussian_wrapping_root: str | None = None,
     keep_workdir: bool = True,
 ) -> SceneReconstructionResult:
@@ -632,7 +660,8 @@ def reconstruct_static_scene(
         active_mesh_path = pam_out_mesh
         t_pam = time.monotonic() - t_pam_start
 
-    # Step 3 (optional): Texture / vertex-color refinement.
+    # Step 3 (optional): Texture / vertex-color refinement (with static masks so
+    # dynamic hands/objects are never baked back onto the static scene mesh).
     t_texture = 0.0
     if refine_texture and texture_iterations > 0:
         t_tex_start = time.monotonic()
@@ -645,6 +674,7 @@ def reconstruct_static_scene(
             iterations=iterations,
             resolution=resolution,
             texture_iterations=texture_iterations,
+            static_masks_dir=static_masks_dir,
         )
         _run_subprocess(tex_cmd, cwd=gw_pkg_dir)
         active_mesh_path = _resolve_textured_mesh(model_dir, active_mesh_path, texture_iterations)
@@ -687,6 +717,44 @@ def reconstruct_static_scene(
         if len(mesh.vertices) > 0
         else [[0.0, 0.0, 0.0], [0.0, 0.0, 0.0]]
     )
+    if difix_enhance and colmap_summary is not None:
+        from v2d.gaussian_wrapping.lib.difix_refiner import (  # noqa: PLC0415
+            generate_novel_view_cameras,
+        )
+        # Emit planned novel-view cameras for Difix3D+ single-step diffusion distillation.
+        difix_dir = out_root / "difix_novel_views"
+        difix_dir.mkdir(parents=True, exist_ok=True)
+        if camera_poses_dir and os.path.isdir(camera_poses_dir):
+            from v2d.gaussian_wrapping.lib.colmap_dataset import (  # noqa: PLC0415
+                _index_files_by_frame,
+                _load_pose_c2w,
+            )
+            pose_map = {
+                idx: _load_pose_c2w(p, camera_pose_convention)
+                for idx, p in _index_files_by_frame(camera_poses_dir, (".json",)).items()
+            }
+            novel_views = generate_novel_view_cameras(pose_map, num_views=int(difix_num_views))
+            (difix_dir / "novel_cameras.json").write_text(
+                json.dumps(
+                    {
+                        "model_id": difix_model_id,
+                        "num_views": len(novel_views),
+                        "views": [
+                            {
+                                "view_index": v.view_index,
+                                "ref_frame_index": v.ref_frame_index,
+                                "c2w": v.c2w.tolist(),
+                                "offset_m": list(v.offset_m),
+                                "yaw_deg": v.yaw_deg,
+                                "pitch_deg": v.pitch_deg,
+                            }
+                            for v in novel_views
+                        ],
+                    },
+                    indent=2,
+                )
+            )
+
     manifest_path = out_root / "scene_manifest.json"
     manifest = {
         "method": "gaussian_wrapping",
@@ -804,6 +872,9 @@ def _build_parser() -> argparse.ArgumentParser:
     p.add_argument("--target_collision_faces", type=int, default=50000)
     p.add_argument("--white_background", action="store_true", default=False)
     p.add_argument("--data_device", type=str, default="cpu", choices=("cpu", "cuda"))
+    p.add_argument("--difix_enhance", action="store_true", default=False)
+    p.add_argument("--difix_model_id", type=str, default="nvidia/difix_ref")
+    p.add_argument("--difix_num_views", type=int, default=12)
     p.add_argument("--gaussian_wrapping_root", type=str, default=None)
     p.add_argument("--no_keep_workdir", action="store_true", default=False)
     return p
@@ -850,6 +921,9 @@ def main() -> None:
         target_collision_faces=args.target_collision_faces,
         white_background=args.white_background,
         data_device=args.data_device,
+        difix_enhance=args.difix_enhance,
+        difix_model_id=args.difix_model_id,
+        difix_num_views=args.difix_num_views,
         gaussian_wrapping_root=args.gaussian_wrapping_root,
         keep_workdir=not args.no_keep_workdir,
     )

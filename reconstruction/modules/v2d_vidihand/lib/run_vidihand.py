@@ -37,6 +37,7 @@ import json
 import os
 import shutil
 import sys
+import uuid
 
 _VIDIHAND_ROOT = os.environ.get("VIDIHAND_ROOT", "/opt/vidihand")
 _EXPORT_VERSION = 2
@@ -48,14 +49,35 @@ _DECODES = ("clip", "per_window")
 
 def _link_or_copy(src: str, dst: str) -> None:
     os.makedirs(os.path.dirname(dst), exist_ok=True)
-    if os.path.lexists(dst):
-        if os.path.exists(dst):
+    src_real = os.path.realpath(src)
+    if os.path.islink(dst):
+        if os.path.exists(dst) and os.path.realpath(dst) == src_real:
             return
-        os.unlink(dst)
+    elif os.path.exists(dst):
+        try:
+            if os.path.samefile(src, dst):
+                return
+        except OSError:
+            pass
+
+    tmp_dst = os.path.join(
+        os.path.dirname(dst),
+        f".{os.path.basename(dst)}.{os.getpid()}.{uuid.uuid4().hex}.tmp",
+    )
     try:
-        os.symlink(src, dst)
-    except OSError:
-        shutil.copy2(src, dst)
+        try:
+            os.symlink(src, tmp_dst)
+            os.replace(tmp_dst, dst)
+            return
+        except OSError:
+            if os.path.lexists(tmp_dst):
+                os.unlink(tmp_dst)
+            shutil.copy2(src, tmp_dst)
+            os.replace(tmp_dst, dst)
+    except BaseException:
+        if os.path.lexists(tmp_dst):
+            os.unlink(tmp_dst)
+        raise
 
 
 def _first_existing(candidates: list[str], label: str) -> str:
@@ -162,21 +184,18 @@ def _load_intrinsics(intrinsics_path: str, num_frames: int, intrinsics_dir: str 
 
 def _rotmat_to_axis_angle(R):
     import numpy as np
+    from scipy.spatial.transform import Rotation
 
     R = np.asarray(R, dtype=np.float64)
-    trace = np.einsum("...ii->...", R)
-    cos_theta = np.clip((trace - 1.0) / 2.0, -1.0, 1.0)
-    theta = np.arccos(cos_theta)
-    vec = np.stack([
-        R[..., 2, 1] - R[..., 1, 2],
-        R[..., 0, 2] - R[..., 2, 0],
-        R[..., 1, 0] - R[..., 0, 1],
-    ], axis=-1)
-    sin_theta = np.sin(theta)
-    scale = theta / (2.0 * sin_theta + 1e-12)
-    out = vec * scale[..., None]
-    out = np.where((theta < 1e-7)[..., None], np.zeros_like(out), out)
-    return out
+    if R.ndim < 2 or R.shape[-2:] != (3, 3):
+        raise ValueError(f"Expected rotation matrices with shape (..., 3, 3), got {R.shape}")
+    batch_shape = R.shape[:-2]
+    if not batch_shape:
+        return Rotation.from_matrix(R).as_rotvec()
+    flat = R.reshape(-1, 3, 3)
+    if flat.shape[0] == 0:
+        return np.zeros((*batch_shape, 3), dtype=np.float64)
+    return Rotation.from_matrix(flat).as_rotvec().reshape(*batch_shape, 3)
 
 
 def _bbox_from_joints(joints, K, width: int, height: int, pad: float = 0.15):

@@ -327,8 +327,10 @@ def coarse(scene, steps):
         world = np.zeros((*costs.shape, 12 * (1 + len(scene.hands))))
         for i, (_, items) in enumerate(candidates):
             minimum = min(item[1] for item in items)
+            # 1 mm tolerance allows temporal DP to trade sub-millimeter violation
+            # differences for smooth hand-object trajectories.
             for k, (score, bad, relative, state, _) in enumerate(items):
-                if bad <= minimum + 1e-7:
+                if bad <= minimum + 1e-3:
                     costs[i, k], rel[i, k], world[i, k] = score, relative, state
         hand_valid = np.stack([array(h.valid[first:last]) for h in scene.hands], axis=1)
         path = temporal_path(costs, rel, world, hand_valid)

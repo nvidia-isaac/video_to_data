@@ -266,6 +266,103 @@ def _mask_box_iou(mask: np.ndarray, x0: float, y0: float, x1: float, y1: float) 
     return inter / union if union > 0.0 else 0.0
 
 
+def _cuda_autocast_dtype():
+    is_bf16 = getattr(torch.cuda, "is_bf16_supported", None)
+    if callable(is_bf16) and is_bf16():
+        return getattr(torch, "bfloat16", getattr(torch, "float16", torch.float32))
+    return getattr(torch, "float16", torch.float32)
+
+
+def _get_session_num_frames(predictor, session_id: str) -> int | None:
+    if not hasattr(predictor, "_get_session"):
+        return None
+    session = predictor._get_session(session_id)
+    if not isinstance(session, dict):
+        return None
+    state = session.get("state")
+    if isinstance(state, dict):
+        num_frames = state.get("num_frames")
+        if isinstance(num_frames, int) and num_frames > 0:
+            return num_frames
+    return None
+
+
+def _resource_num_frames(resource: str | list[Image.Image]) -> int | None:
+    if isinstance(resource, list):
+        return len(resource)
+    if os.path.isdir(resource):
+        imgs = [p for p in Path(resource).iterdir() if p.suffix.lower() in _IMAGE_EXTS]
+        return len(imgs) if imgs else None
+    if os.path.isfile(resource) and Path(resource).suffix.lower() in _IMAGE_EXTS:
+        return 1
+    if os.path.isfile(resource):
+        cap = cv2.VideoCapture(resource)
+        try:
+            n = int(cap.get(cv2.CAP_PROP_FRAME_COUNT))
+        finally:
+            cap.release()
+        return n if n > 0 else None
+    return None
+
+
+def _load_prompt_mask(mask_path: Path, width: int, height: int) -> np.ndarray:
+    with Image.open(mask_path) as im:
+        gray = im.convert("L")
+        if gray.size != (width, height):
+            resample = getattr(Image, "Resampling", Image).NEAREST
+            gray = gray.resize((width, height), resample=resample)
+        return np.asarray(gray) > 0
+
+
+def build_static_exclusion_prompts(
+    reference_frame: int,
+    existing_prompts: list | Sam2Prompts,
+    extra_prompts: tuple[str, ...] | list[str] = ("person", "arm", "hand"),
+    *,
+    start_object_id: int | None = None,
+):
+    """Append PCS text prompts for dynamic foreground exclusion (person/arm/hand).
+
+    Skips any text prompt already present (case-insensitive) and assigns fresh
+    non-colliding ``object_id`` values. Preserves input container type
+    (``Sam2Prompts`` vs ``list``).
+    """
+    is_container = isinstance(existing_prompts, Sam2Prompts)
+    base_list = list(existing_prompts.prompts if is_container else existing_prompts)
+
+    existing_texts = {
+        str(p.text).strip().lower()
+        for p in base_list
+        if getattr(p, "text", None)
+    }
+    used_ids = {int(p.object_id) for p in base_list}
+    next_id = (
+        int(start_object_id)
+        if start_object_id is not None
+        else (max(used_ids) + 1 if used_ids else 1)
+    )
+
+    new_dicts: list[dict[str, Any]] = []
+    for raw_text in extra_prompts:
+        text = str(raw_text).strip()
+        if not text or text.lower() in existing_texts:
+            continue
+        while next_id in used_ids:
+            next_id += 1
+        new_dicts.append({
+            "frame_index": int(reference_frame),
+            "object_id": int(next_id),
+            "text": text,
+        })
+        used_ids.add(next_id)
+        existing_texts.add(text.lower())
+        next_id += 1
+
+    added = Sam2Prompts.from_dict({"prompts": new_dicts}).prompts if new_dicts else []
+    combined = base_list + added
+    return Sam2Prompts(prompts=combined) if is_container else combined
+
+
 def _add_multiplex_mask_prompt(
     predictor,
     session_id: str,
@@ -362,7 +459,7 @@ def _add_multiplex_mask_prompt(
         raise ValueError(f"Expected 2D binary mask, got shape {tuple(mask_tensor.shape)}")
 
     new_mask_data = None
-    with torch.autocast(device_type="cuda", dtype=torch.bfloat16):
+    with torch.autocast(device_type="cuda", dtype=_cuda_autocast_dtype()):
         if model.rank == obj_rank:
             _, obj_ids, _, video_res_masks = model.tracker.add_new_masks(
                 inference_state=sam2_state,
@@ -501,6 +598,7 @@ def _run_pcs_prompt(
             )
 
             frames_out: dict[int, np.ndarray] = {prompt.frame_index: seed_mask}
+            session_num_frames = _get_session_num_frames(predictor, session_id)
 
             # Run forward propagation first; SAM 3.1 Multiplex mutates tracker buckets during
             # forward VG propagation, which breaks an in-place reverse pass in the same session.
@@ -527,7 +625,10 @@ def _run_pcs_prompt(
 
         if prompt.frame_index > 0:
             bwd_session_id = _start_session(predictor, resource)
+            bwd_succeeded = False
             try:
+                if session_num_frames is None:
+                    session_num_frames = _get_session_num_frames(predictor, bwd_session_id)
                 if kind == "text":
                     bwd_resp = predictor.add_prompt(
                         session_id=bwd_session_id,
@@ -550,16 +651,19 @@ def _run_pcs_prompt(
                     )
                 bwd_ids, bwd_masks, _ = _extract_frame_masks(bwd_resp["outputs"])
                 if bwd_ids:
-                    if selected_internal_id in bwd_ids:
+                    seed_bool = seed_mask > 0
+                    ious = [
+                        float(np.logical_and(seed_bool, m > 0).sum())
+                        / max(1.0, float(np.logical_or(seed_bool, m > 0).sum()))
+                        for m in bwd_masks
+                    ]
+                    best_bwd_idx = int(np.argmax(ious))
+                    if ious[best_bwd_idx] > 0.0:
+                        bwd_selected_id = bwd_ids[best_bwd_idx]
+                    elif selected_internal_id in bwd_ids:
                         bwd_selected_id = selected_internal_id
                     else:
-                        seed_bool = seed_mask > 0
-                        ious = [
-                            float(np.logical_and(seed_bool, m > 0).sum())
-                            / max(1.0, float(np.logical_or(seed_bool, m > 0).sum()))
-                            for m in bwd_masks
-                        ]
-                        bwd_selected_id = bwd_ids[int(np.argmax(ious))]
+                        bwd_selected_id = bwd_ids[best_bwd_idx]
                     prop_bwd_kwargs = _filter_call_kwargs(
                         predictor.propagate_in_video,
                         dict(
@@ -574,6 +678,7 @@ def _run_pcs_prompt(
                         fidx = int(resp["frame_index"])
                         if fidx == prompt.frame_index:
                             continue
+                        bwd_succeeded = True
                         ids, masks, _ = _extract_frame_masks(resp["outputs"])
                         if bwd_selected_id in ids:
                             idx = ids.index(bwd_selected_id)
@@ -583,12 +688,39 @@ def _run_pcs_prompt(
             finally:
                 predictor.close_session(session_id=bwd_session_id)
 
+            if not bwd_succeeded:
+                for fidx in range(prompt.frame_index):
+                    frames_out.setdefault(fidx, np.zeros((height, width), dtype=np.uint8))
+
+        if session_num_frames is not None:
+            for fidx in range(session_num_frames):
+                frames_out.setdefault(fidx, np.zeros((height, width), dtype=np.uint8))
+
         return frames_out
 
     raise RuntimeError(
         f"SAM 3.1 found no instances for prompt object_id={prompt.object_id} "
         f"(kind={kind}, text={prompt.text!r}) at frame {prompt.frame_index}."
     )
+
+
+def _ensure_cached_frame_outputs(predictor, session_id: str) -> None:
+    """Pre-populate empty cached_frame_outputs slots for PVS-only SAM 3.1 Multiplex sessions.
+
+    Upstream ``Sam3MultiplexTracking._build_sam2_output`` returns ``{}`` whenever
+    ``frame_idx`` is absent from ``inference_state["cached_frame_outputs"]``,
+    which silently drops tracker-only (PVS) masks outside the seed frame.
+    """
+    if not hasattr(predictor, "_get_session"):
+        return
+    state = predictor._get_session(session_id).get("state")
+    if not isinstance(state, dict):
+        return
+    cached = state.get("cached_frame_outputs")
+    num_frames = state.get("num_frames")
+    if isinstance(cached, dict) and isinstance(num_frames, int) and num_frames > 0:
+        for fidx in range(num_frames):
+            cached.setdefault(fidx, {})
 
 
 def _run_tracker_prompts(
@@ -607,14 +739,22 @@ def _run_tracker_prompts(
         by_frame[int(prompt.frame_index)].append(prompt)
 
     for seed_frame, group in sorted(by_frame.items()):
+        group_obj_ids = [int(p.object_id) for p in group]
+        for oid in group_obj_ids:
+            obj_frames.setdefault(oid, {})
+        seen_frames: set[int] = {seed_frame}
+        session_num_frames: int | None = None
         directions = ("forward", "backward") if seed_frame > 0 else ("forward",)
         for direction in directions:
             session_id = _start_session(predictor, resource)
+            _ensure_cached_frame_outputs(predictor, session_id)
+            if session_num_frames is None:
+                session_num_frames = _get_session_num_frames(predictor, session_id)
             try:
                 for prompt in group:
                     if prompt.mask_path:
                         mask_path = _resolve_prompt_mask_path(prompt.mask_path, prompts_path)
-                        mask = np.asarray(Image.open(mask_path).convert("L")) > 0
+                        mask = _load_prompt_mask(mask_path, width=width, height=height)
                         resp = _add_mask_prompt(
                             predictor=predictor,
                             session_id=session_id,
@@ -639,6 +779,9 @@ def _run_tracker_prompts(
                             obj_frames.setdefault(int(oid), {})[seed_frame] = (
                                 (masks[i] > 0).astype(np.uint8) * 255
                             )
+                        obj_frames.setdefault(int(prompt.object_id), {}).setdefault(
+                            seed_frame, np.zeros((height, width), dtype=np.uint8)
+                        )
 
                 prop_kwargs = _filter_call_kwargs(
                     predictor.propagate_in_video,
@@ -652,15 +795,33 @@ def _run_tracker_prompts(
                 )
                 for resp in predictor.propagate_in_video(**prop_kwargs):
                     fidx = int(resp["frame_index"])
+                    seen_frames.add(fidx)
                     if direction == "backward" and fidx == seed_frame:
                         continue
                     ids, masks, _ = _extract_frame_masks(resp["outputs"])
+                    present_ids: set[int] = set()
                     for i, oid in enumerate(ids):
-                        obj_frames.setdefault(int(oid), {})[fidx] = (
+                        oid_int = int(oid)
+                        present_ids.add(oid_int)
+                        obj_frames.setdefault(oid_int, {})[fidx] = (
                             (masks[i] > 0).astype(np.uint8) * 255
                         )
+                    for oid in group_obj_ids:
+                        if oid not in present_ids:
+                            obj_frames[oid].setdefault(
+                                fidx, np.zeros((height, width), dtype=np.uint8)
+                            )
             finally:
                 predictor.close_session(session_id=session_id)
+
+        fill_indices = (
+            range(session_num_frames)
+            if session_num_frames is not None
+            else sorted(seen_frames)
+        )
+        for oid in group_obj_ids:
+            for fidx in fill_indices:
+                obj_frames[oid].setdefault(fidx, np.zeros((height, width), dtype=np.uint8))
 
     return obj_frames
 
@@ -713,8 +874,20 @@ def video_to_masks(
             )
             obj_frames.update(tracker_out)
 
+    total_frames = _resource_num_frames(resource)
+    if total_frames is None and obj_frames:
+        max_fidx = max(
+            (max(fd.keys()) for fd in obj_frames.values() if fd),
+            default=-1,
+        )
+        if max_fidx >= 0:
+            total_frames = max_fidx + 1
+
     masks_path = Path(masks_dir)
     for obj_id, frames_dict in obj_frames.items():
+        if total_frames is not None:
+            for fidx in range(total_frames):
+                frames_dict.setdefault(fidx, np.zeros((height, width), dtype=np.uint8))
         out = masks_path / f"{obj_id}{mask_extension}"
         writer = FrameWriter.from_path(out)
         for fidx in sorted(frames_dict.keys()):

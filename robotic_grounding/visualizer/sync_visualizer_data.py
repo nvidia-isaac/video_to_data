@@ -26,6 +26,7 @@ import shutil
 import signal
 import subprocess
 import sys
+import tempfile
 import threading
 from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
@@ -41,12 +42,12 @@ from rich.progress import (
 # ---------------------------------------------------------------------------
 # Constants
 # ---------------------------------------------------------------------------
-DATASETS = ("arctic", "h2o", "grab", "taco", "dexycb", "hot3d")
+DATASETS = ("arctic", "h2o", "grab", "taco", "dexycb", "hot3d", "oakink2")
 
 LOCAL_DATASETS_DIR = Path(__file__).resolve().parent / "datasets"
 
 # Rich color per dataset (same order as DATASETS)
-_RICH_COLORS = ("cyan", "green", "yellow", "magenta", "blue", "red")
+_RICH_COLORS = ("cyan", "green", "yellow", "magenta", "blue", "red", "bright_cyan")
 
 # Regex to parse a tqdm progress line emitted by osmo
 # Matches: "  17%|███  | 181M/1.06G [00:05<00:22, 42.5MB/s, ...]"
@@ -224,43 +225,73 @@ def sync(
         return 0
 
     LOCAL_DATASETS_DIR.mkdir(parents=True, exist_ok=True)
-    if dest.exists():
-        shutil.rmtree(dest)  # remove so osmo creates dest/ fresh, not dest/dest/
+    tmp_root = Path(tempfile.mkdtemp(prefix=f".sync_{name}_", dir=LOCAL_DATASETS_DIR))
+    staged_cmd = [
+        "osmo",
+        "dataset",
+        "download",
+        _osmo_dataset(name),
+        str(tmp_root),
+        "--regex",
+        regex,
+    ]
 
     task_id = progress.add_task(
         f"[{color}]{name:<7}[/{color}] [dim]starting...[/dim]",
         total=100,
     )
 
-    proc = subprocess.Popen(
-        cmd,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        start_new_session=True,  # own process group → killpg kills all workers
-    )
-    with _procs_lock:
-        _active_procs.append(proc)
+    rc = 1
     try:
-        _stream(proc, name, progress, task_id)
-        rc = proc.wait()
-    finally:
+        proc = subprocess.Popen(
+            staged_cmd,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,  # own process group → killpg kills all workers
+        )
         with _procs_lock:
-            try:
-                _active_procs.remove(proc)
-            except ValueError:
-                pass
+            _active_procs.append(proc)
+        try:
+            _stream(proc, name, progress, task_id)
+            rc = proc.wait()
+        finally:
+            with _procs_lock:
+                try:
+                    _active_procs.remove(proc)
+                except ValueError:
+                    pass
 
-    if rc == 0:
-        progress.update(
-            task_id,
-            completed=100,
-            description=f"[{color}]{name:<7}[/{color}] [green]done[/green]",
-        )
-    elif not _shutdown.is_set():
-        progress.update(
-            task_id,
-            description=f"[{color}]{name:<7}[/{color}] [red]failed (code {rc})[/red]",
-        )
+        if rc == 0 and not _shutdown.is_set():
+            staged_dest = tmp_root / dest.name
+            source_dir = staged_dest if staged_dest.is_dir() else tmp_root
+            backup_dir: Path | None = None
+            try:
+                if dest.exists():
+                    backup_dir = Path(
+                        tempfile.mkdtemp(prefix=f".backup_{name}_", dir=LOCAL_DATASETS_DIR)
+                    )
+                    backup_dir.rmdir()
+                    os.replace(dest, backup_dir)
+                os.replace(source_dir, dest)
+            except BaseException:
+                if backup_dir is not None and backup_dir.exists() and not dest.exists():
+                    os.replace(backup_dir, dest)
+                raise
+            else:
+                if backup_dir is not None:
+                    shutil.rmtree(backup_dir, ignore_errors=True)
+            progress.update(
+                task_id,
+                completed=100,
+                description=f"[{color}]{name:<7}[/{color}] [green]done[/green]",
+            )
+        elif not _shutdown.is_set():
+            progress.update(
+                task_id,
+                description=f"[{color}]{name:<7}[/{color}] [red]failed (code {rc})[/red]",
+            )
+    finally:
+        shutil.rmtree(tmp_root, ignore_errors=True)
     return rc
 
 
@@ -307,7 +338,15 @@ def main() -> None:
     datasets = list(DATASETS) if "all" in args.dataset else args.dataset
 
     jobs_str = args.jobs.upper()
-    n_jobs = len(datasets) if jobs_str == "MAX" else int(args.jobs)
+    if jobs_str == "MAX":
+        n_jobs = max(1, len(datasets))
+    else:
+        try:
+            n_jobs = int(args.jobs)
+        except ValueError as exc:
+            raise SystemExit(f"ERROR: --jobs must be a positive integer or 'MAX', got {args.jobs!r}") from exc
+        if n_jobs < 1:
+            raise SystemExit(f"ERROR: --jobs must be >= 1, got {n_jobs}")
 
     progress = Progress(
         TextColumn("{task.description}", justify="left"),

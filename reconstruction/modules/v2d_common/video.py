@@ -562,10 +562,17 @@ class _VideoSource(FrameSource):
         if not video_path.exists():
             raise FileNotFoundError(f"Video file not found: {video_path}")
         n, w, h = get_video_lwh(video_path)
-        self.n_frames = n
         self.image_size = (w, h)
-        self._stems = [f"{i:06d}" for i in range(n)]
         self._video_path = video_path
+        self._frames_slice = frames_slice
+        if frames_slice is not None:
+            self._indices: list[int] | None = list(range(n))[frames_slice]
+            self.n_frames = len(self._indices)
+            self._stems = [f"{i:06d}" for i in self._indices]
+        else:
+            self._indices = None
+            self.n_frames = n
+            self._stems = [f"{i:06d}" for i in range(n)]
 
     def __getitem__(self, idx: int) -> np.ndarray:
         raise RuntimeError(
@@ -574,12 +581,38 @@ class _VideoSource(FrameSource):
         )
 
     def iter_frames(self) -> Iterator[np.ndarray]:
-        yield from get_video_reader(self._video_path)
+        if self._indices is None:
+            yield from get_video_reader(self._video_path)
+            return
+        if not self._indices:
+            return
+        if self._indices == sorted(set(self._indices)):
+            wanted = iter(self._indices)
+            target = next(wanted, None)
+            for physical, frame in enumerate(get_video_reader(self._video_path)):
+                if target is None:
+                    break
+                if physical == target:
+                    yield frame
+                    target = next(wanted, None)
+            return
+        # Reordered or reversed slice: collect only requested physical frames.
+        needed = set(self._indices)
+        max_idx = max(needed)
+        cached: dict[int, np.ndarray] = {}
+        for physical, frame in enumerate(get_video_reader(self._video_path)):
+            if physical in needed:
+                cached[physical] = frame
+            if physical >= max_idx:
+                break
+        for physical in self._indices:
+            if physical in cached:
+                yield cached[physical]
 
     def iter_batches(self, batch_size: int):
         batch: list[np.ndarray] = []
         batch_start = 0
-        for frame in get_video_reader(self._video_path):
+        for frame in self.iter_frames():
             batch.append(frame)
             if len(batch) == batch_size:
                 yield batch_start, batch
@@ -659,7 +692,7 @@ class FrameWriter:
     # ------------------------------------------------------------------
 
     def close(self) -> None:
-        self._closed = False
+        self._closed = True
 
     def __enter__(self):
         return self
@@ -880,42 +913,54 @@ def tile_videos(
     if len(sources) > tile_shape[0] * tile_shape[1]:
         raise ValueError(f"Too many sources to tile: {len(sources)} > {tile_shape[0] * tile_shape[1]}")
 
-    frame_sources = [
-        s if isinstance(s, FrameSource) else FrameSource.from_path(s)
-        for s in sources
-    ]
+    frame_sources: list[FrameSource] = []
+    owned_sources: list[FrameSource] = []
+    writer = None
+    try:
+        for s in sources:
+            if isinstance(s, FrameSource):
+                frame_sources.append(s)
+            else:
+                fs = FrameSource.from_path(s)
+                frame_sources.append(fs)
+                owned_sources.append(fs)
 
-    frame_counts = [fs.n_frames for fs in frame_sources]
-    if len(set(frame_counts)) > 1:
-        raise ValueError(f"tile_videos sources have unequal frame counts: {frame_counts}")
-    L = frame_counts[0]
-    if output_image_size is not None:
-        W, H = output_image_size
-    else:
-        W, H = frame_sources[0].image_size
+        frame_counts = [fs.n_frames for fs in frame_sources]
+        if len(set(frame_counts)) > 1:
+            raise ValueError(f"tile_videos sources have unequal frame counts: {frame_counts}")
+        L = frame_counts[0]
+        if output_image_size is not None:
+            W, H = output_image_size
+        else:
+            W, H = frame_sources[0].image_size
 
-    W_frame = W * tile_shape[1]
-    H_frame = H * tile_shape[0]
+        W_frame = W * tile_shape[1]
+        H_frame = H * tile_shape[0]
 
-    writer = get_video_writer(output_path, fps=30, crf=17)
-    iterators = [fs.iter_frames() for fs in frame_sources]
-    for l in tqdm(range(L), desc="Tiling videos"):
-        img = np.zeros((H_frame, W_frame, 3), dtype=np.uint8)
-        for i, it in enumerate(iterators):
-            img_tile = next(it)
-            if video_names is not None:
-                (tw, th), _ = cv2.getTextSize(video_names[i], cv2.FONT_HERSHEY_SIMPLEX, 1, 2)
-                cv2.putText(img_tile, video_names[i], (10, th + 10),
+        writer = get_video_writer(output_path, fps=30, crf=17)
+        iterators = [fs.iter_frames() for fs in frame_sources]
+        for l in tqdm(range(L), desc="Tiling videos"):
+            img = np.zeros((H_frame, W_frame, 3), dtype=np.uint8)
+            for i, it in enumerate(iterators):
+                img_tile = next(it)
+                if video_names is not None:
+                    img_tile = np.array(img_tile, copy=True)
+                    (tw, th), _ = cv2.getTextSize(video_names[i], cv2.FONT_HERSHEY_SIMPLEX, 1, 2)
+                    cv2.putText(img_tile, video_names[i], (10, th + 10),
+                                cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 255, 0), 2)
+                if img_tile.shape[:2] != (H, W):
+                    img_tile = cv2.resize(img_tile, (W, H), interpolation=cv2.INTER_AREA)
+                r = i // tile_shape[1]
+                c = i % tile_shape[1]
+                img[r * H: (r + 1) * H, c * W: (c + 1) * W] = img_tile
+            if show_frame_count:
+                frame_text = f"Frame {l}"
+                (tw, th), _ = cv2.getTextSize(frame_text, cv2.FONT_HERSHEY_SIMPLEX, 1, 2)
+                cv2.putText(img, frame_text, (W_frame - tw - 10, th + 10),
                             cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 255, 0), 2)
-            if img_tile.shape[:2] != (H, W):
-                img_tile = cv2.resize(img_tile, (W, H), interpolation=cv2.INTER_AREA)
-            r = i // tile_shape[1]
-            c = i % tile_shape[1]
-            img[r * H: (r + 1) * H, c * W: (c + 1) * W] = img_tile
-        if show_frame_count:
-            frame_text = f"Frame {l}"
-            (tw, th), _ = cv2.getTextSize(frame_text, cv2.FONT_HERSHEY_SIMPLEX, 1, 2)
-            cv2.putText(img, frame_text, (W_frame - tw - 10, th + 10),
-                        cv2.FONT_HERSHEY_SIMPLEX, 1, (0, 255, 0), 2)
-        writer.write_frame(img)
-    writer.close()
+            writer.write_frame(img)
+    finally:
+        if writer is not None:
+            writer.close()
+        for fs in owned_sources:
+            fs.close()

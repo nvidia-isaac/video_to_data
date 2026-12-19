@@ -397,6 +397,16 @@ let loopTimer   = null;
 let loopBlocked = false;
 let lastMax     = null;
 
+function escapeHtml(value) {
+  return String(value ?? '').replace(/[&<>"']/g, ch => ({
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;',
+  }[ch]));
+}
+
 function getOverlay() {
   const wrap = document.getElementById('viser-wrap');
   if (!wrap) return null;
@@ -496,8 +506,8 @@ function buildGallery() {
     card.className = 'ds-card';
     card.innerHTML = `
       <div class="ds-header">
-        <span class="ds-name">${ds.name}</span>
-        <span class="ds-badge">${ds.count} sequences</span>
+        <span class="ds-name">${escapeHtml(ds.name)}</span>
+        <span class="ds-badge">${escapeHtml(ds.count)} sequences</span>
         <svg class="chevron" width="14" height="14" viewBox="0 0 24 24"
              fill="none" stroke="currentColor" stroke-width="2.5">
           <polyline points="6 9 12 15 18 9"/>
@@ -512,7 +522,10 @@ function buildGallery() {
       const btn = document.createElement('button');
       btn.className = 'seq-btn';
       btn.dataset.stem = rec.stem;
-      btn.innerHTML = `<span class="seq-dot"></span>${rec.stem}`;
+      const dot = document.createElement('span');
+      dot.className = 'seq-dot';
+      btn.appendChild(dot);
+      btn.appendChild(document.createTextNode(rec.stem));
       btn.addEventListener('click', () => activate(rec, ds, btn));
       body.appendChild(btn);
     }
@@ -527,17 +540,10 @@ function activate(rec, ds, btn) {
 
   const origin = window.location.origin;
 
-  // Pre-fetch the .viser file immediately — the iframe won't request it for
-  // ~300-500ms (while its JS loads), so this gives the download a head start.
-  // The browser coalesces the iframe's later request with this in-flight fetch.
-  fetch(`${origin}/${rec.viser}`).catch(() => {});
-  const playbackUrl  = `${origin}/${rec.viser}`;
-  const viewerSrc    = `${origin}/${ds.viser_client}/?playbackPath=${encodeURIComponent(playbackUrl)}`;
-
   // Title bar
   const bar = document.getElementById('viewer-bar');
   bar.className = 'show';
-  bar.innerHTML = `<strong>${ds.name}</strong> &nbsp;/&nbsp; ${rec.stem}`;
+  bar.innerHTML = `<strong>${escapeHtml(ds.name)}</strong> &nbsp;/&nbsp; ${escapeHtml(rec.stem)}`;
 
   const viewer = document.getElementById('viewer');
 
@@ -545,17 +551,34 @@ function activate(rec, ds, btn) {
   const empty = document.getElementById('viewer-empty');
   if (empty) empty.remove();
 
-  // Viser iframe — reuse wrapper, just swap src
-  activeViewerSrc = viewerSrc;
+  // Viser iframe — handle missing viser_client gracefully
   let wrap = document.getElementById('viser-wrap');
   if (!wrap) {
     wrap = document.createElement('div');
     wrap.id = 'viser-wrap';
-    wrap.innerHTML = `<iframe id="viser-frame" src="" allow="fullscreen"></iframe>`;
     viewer.insertBefore(wrap, document.getElementById('video-pane'));
   }
-  document.getElementById('viser-frame').src = viewerSrc;
-  startLoopWatcher();
+  if (ds.viser_client) {
+    // Pre-fetch the .viser file immediately — the iframe won't request it for
+    // ~300-500ms (while its JS loads), so this gives the download a head start.
+    // The browser coalesces the iframe's later request with this in-flight fetch.
+    fetch(`${origin}/${rec.viser}`).catch(() => {});
+    const playbackUrl = `${origin}/${rec.viser}`;
+    const viewerSrc   = `${origin}/${ds.viser_client}/?playbackPath=${encodeURIComponent(playbackUrl)}`;
+    activeViewerSrc = viewerSrc;
+    let frame = document.getElementById('viser-frame');
+    if (!frame) {
+      wrap.innerHTML = `<iframe id="viser-frame" src="" allow="fullscreen"></iframe>`;
+      frame = document.getElementById('viser-frame');
+    }
+    frame.src = viewerSrc;
+    startLoopWatcher();
+  } else {
+    activeViewerSrc = null;
+    if (loopWatcher) { clearInterval(loopWatcher); loopWatcher = null; }
+    if (loopTimer)   { clearTimeout(loopTimer); loopTimer = null; }
+    wrap.innerHTML = `<div style="display:flex;align-items:center;justify-content:center;height:100%;color:var(--muted)">No viser-client bundle available for ${escapeHtml(ds.name)}</div>`;
+  }
 
   // Video pane — reuse, swap src
   let vpane = document.getElementById('video-pane');
@@ -565,10 +588,19 @@ function activate(rec, ds, btn) {
     viewer.appendChild(vpane);
   }
   if (rec.mp4) {
-    // Replace video element to force reload
-    vpane.innerHTML = `
-      <div id="video-label">Camera feed &mdash; ${rec.stem}</div>
-      <video src="/${rec.mp4}" autoplay loop muted playsinline controls></video>`;
+    vpane.innerHTML = '';
+    const label = document.createElement('div');
+    label.id = 'video-label';
+    label.textContent = `Camera feed — ${rec.stem}`;
+    const video = document.createElement('video');
+    video.src = `/${encodeURI(rec.mp4)}`;
+    video.autoplay = true;
+    video.loop = true;
+    video.muted = true;
+    video.playsInline = true;
+    video.controls = true;
+    vpane.appendChild(label);
+    vpane.appendChild(video);
   } else {
     vpane.innerHTML = `<span class="no-video">No video available</span>`;
   }
@@ -578,8 +610,12 @@ fetch('/api/datasets')
   .then(r => r.json())
   .then(data => { datasets = data; buildGallery(); })
   .catch(err => {
-    document.getElementById('ds-list').innerHTML =
-      `<span style="color:var(--muted)">Error: ${err.message}</span>`;
+    const span = document.createElement('span');
+    span.style.color = 'var(--muted)';
+    span.textContent = `Error: ${err && err.message ? err.message : err}`;
+    const list = document.getElementById('ds-list');
+    list.innerHTML = '';
+    list.appendChild(span);
   });
 </script>
 </body>
@@ -623,6 +659,19 @@ class Handler(BaseHTTPRequestHandler):
         b'return{targetNode:y.name,updates:{position:y.position,poseUpdateState:"needsUpdate"}};'
     )
 
+    @staticmethod
+    def _resolve_confined(root: Path, rel: str) -> Path | None:
+        """Resolve ``root / rel`` and reject any traversal or symlink escaping ``root``."""
+        root_resolved = root.resolve()
+        candidate = (root_resolved / rel).resolve() if rel else root_resolved
+        if not candidate.is_relative_to(root_resolved):
+            return None
+        if candidate.is_dir():
+            candidate = (candidate / "index.html").resolve()
+            if not candidate.is_relative_to(root_resolved):
+                return None
+        return candidate
+
     def do_GET(self) -> None:
         """Serve gallery HTML, dataset API, and static files."""
         raw_path = unquote(urlparse(self.path).path).lstrip("/")
@@ -637,17 +686,21 @@ class Handler(BaseHTTPRequestHandler):
             self._send_json(discover_datasets())
             return
 
-        # Static files — check _live/ mounts first, then DATA_DIR
-        file_path = None
+        # Static files — check _live/ mounts first, then DATA_DIR (confined strictly)
+        mount_root: Path | None = None
+        rel_path = raw_path
         for prefix, html_dir in _LIVE_MOUNTS.items():
             if raw_path == prefix or raw_path.startswith(prefix + "/"):
-                rel = raw_path[len(prefix) :].lstrip("/")
-                file_path = html_dir / rel if rel else html_dir
+                mount_root = html_dir
+                rel_path = raw_path[len(prefix) :].lstrip("/")
                 break
+        if mount_root is None:
+            mount_root = DATA_DIR
+
+        file_path = self._resolve_confined(mount_root, rel_path)
         if file_path is None:
-            file_path = DATA_DIR / raw_path
-        if file_path.is_dir():
-            file_path = file_path / "index.html"
+            self.send_error(403, "Forbidden")
+            return
         if not file_path.is_file():
             self.send_error(404, f"Not found: {raw_path}")
             return
@@ -717,21 +770,24 @@ class Handler(BaseHTTPRequestHandler):
         # Range request — required for video seeking
         range_hdr = self.headers.get("Range")
         if range_hdr:
-            m = re.match(r"bytes=(\d+)-(\d*)", range_hdr)
-            if m:
-                start = int(m.group(1))
-                end = int(m.group(2)) if m.group(2) else size - 1
-                end = min(end, size - 1)
-                length = end - start + 1
-                self.send_response(206)
-                self.send_header("Content-Type", mime)
-                self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
-                self.send_header("Content-Length", str(length))
-                self.send_header("Accept-Ranges", "bytes")
-                self.send_header("Cache-Control", cache)
+            parsed = self._parse_range(range_hdr, size)
+            if parsed is None:
+                self.send_response(416)
+                self.send_header("Content-Range", f"bytes */{size}")
+                self.send_header("Content-Length", "0")
                 self.end_headers()
-                self._stream(file_path, start, length)
                 return
+            start, end = parsed
+            length = end - start + 1
+            self.send_response(206)
+            self.send_header("Content-Type", mime)
+            self.send_header("Content-Range", f"bytes {start}-{end}/{size}")
+            self.send_header("Content-Length", str(length))
+            self.send_header("Accept-Ranges", "bytes")
+            self.send_header("Cache-Control", cache)
+            self.end_headers()
+            self._stream(file_path, start, length)
+            return
 
         self.send_response(200)
         self.send_header("Content-Type", mime)
@@ -740,6 +796,30 @@ class Handler(BaseHTTPRequestHandler):
         self.send_header("Cache-Control", cache)
         self.end_headers()
         self._stream(file_path, 0, size)
+
+    @staticmethod
+    def _parse_range(range_hdr: str, size: int) -> tuple[int, int] | None:
+        if size <= 0:
+            return None
+        spec = range_hdr.strip()
+        m = re.fullmatch(r"bytes=(\d*)-(\d*)", spec)
+        if not m:
+            return None
+        start_s, end_s = m.group(1), m.group(2)
+        if not start_s and not end_s:
+            return None
+        if not start_s:
+            suffix = int(end_s)
+            if suffix <= 0:
+                return None
+            start = max(0, size - suffix)
+            end = size - 1
+            return start, end
+        start = int(start_s)
+        end = int(end_s) if end_s else size - 1
+        if start >= size or end < start:
+            return None
+        return start, min(end, size - 1)
 
     def _stream(self, file_path: Path, offset: int, length: int) -> None:
         try:

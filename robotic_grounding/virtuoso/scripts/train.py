@@ -20,6 +20,12 @@ def build_parser() -> argparse.ArgumentParser:
     scene = parser.add_mutually_exclusive_group()
     scene.add_argument("--static-scene-mesh", type=Path, help="Optional Stage 1 scene_collision_mesh.obj")
     scene.add_argument("--simfoundry-scene", type=Path, help="Vega fixed_scene.npz from run_e2e.sh simfoundry")
+    parser.add_argument(
+        "--static-scene-placement",
+        type=Path,
+        default=None,
+        help="Optional placement.json or *_vega_sharpa_ik.npz transforming --static-scene-mesh into robot world",
+    )
     parser.add_argument("--device", default="cuda:0", help="Warp device (e.g. cuda:0 or cpu)")
     parser.add_argument("--num-envs", type=int, default=32, help="Parallel MuJoCo-Warp worlds")
     parser.add_argument("--iterations", type=int, default=256, help="Control-step outer iterations")
@@ -55,6 +61,7 @@ def main(argv: list[str] | None = None) -> int:
         motion_speed=args.motion_speed,
         contract_path=args.contract,
         static_collision_mesh=args.static_scene_mesh,
+        static_collision_placement=args.static_scene_placement,
         simfoundry_scene=args.simfoundry_scene,
         convex_decompose=args.decompose_objects,
     )

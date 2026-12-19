@@ -114,6 +114,73 @@ def render(geometry, camera, intrinsics, background, table_z):
     return composite(background, foreground, mask, lit, unlit), mask
 
 
+def _validate_rigid_se3(matrix: np.ndarray, label: str = "Placement") -> np.ndarray:
+    arr = np.asarray(matrix, dtype=np.float64)
+    if (
+        arr.shape != (4, 4)
+        or not np.isfinite(arr).all()
+        or not np.allclose(arr[3], [0, 0, 0, 1])
+        or not np.allclose(arr[:3, :3].T @ arr[:3, :3], np.eye(3), atol=1e-5)
+        or np.linalg.det(arr[:3, :3]) < 0
+    ):
+        raise ValueError(f"{label} must be a rigid SE(3) matrix")
+    return arr
+
+
+def load_placement_spec(placement) -> tuple[np.ndarray, float, str]:
+    """Load an explicit placement transform from placement.json, *_vega_sharpa_ik.npz, .npy, dict, or ndarray.
+
+    Returns ``(matrix, scene_scale, kind)`` where ``kind`` is:
+    - ``"sim_from_world"`` when loaded from ``T_place`` + ``scene_scale`` (placement.json / IK .npz / dict), or
+    - ``"world_from_sim"`` when loaded from a legacy 4x4 ``.npy`` / raw ndarray.
+    """
+    if isinstance(placement, (str, Path)):
+        path = Path(placement).expanduser()
+        suffix = path.suffix.lower()
+        if suffix == ".json":
+            payload = json.loads(path.read_text(encoding="utf-8"))
+            t_place = _validate_rigid_se3(payload["T_place"], "T_place")
+            scale = float(payload.get("scene_scale", 1.0))
+            if not np.isfinite(scale) or scale <= 0.0:
+                raise ValueError(f"scene_scale must be finite and positive, got {scale}")
+            return t_place, scale, "sim_from_world"
+        if suffix == ".npz":
+            with np.load(path, allow_pickle=False) as data:
+                t_place = _validate_rigid_se3(data["T_place"], "T_place")
+                scale = float(np.asarray(data["scene_scale"]).item()) if "scene_scale" in data else 1.0
+            if not np.isfinite(scale) or scale <= 0.0:
+                raise ValueError(f"scene_scale must be finite and positive, got {scale}")
+            return t_place, scale, "sim_from_world"
+        arr = np.load(path, allow_pickle=False)
+        return _validate_rigid_se3(arr, "Placement"), 1.0, "world_from_sim"
+    if isinstance(placement, dict):
+        t_place = _validate_rigid_se3(placement["T_place"], "T_place")
+        scale = float(placement.get("scene_scale", 1.0))
+        if not np.isfinite(scale) or scale <= 0.0:
+            raise ValueError(f"scene_scale must be finite and positive, got {scale}")
+        return t_place, scale, "sim_from_world"
+    return _validate_rigid_se3(placement, "Placement"), 1.0, "world_from_sim"
+
+
+def camera_to_sim_from_placement(
+    cameras: np.ndarray,
+    matrix: np.ndarray,
+    scene_scale: float,
+    kind: str,
+) -> tuple[np.ndarray, np.ndarray]:
+    """Map bundle world cameras into the simulation frame without depending on perturbed object resets."""
+    cams = np.asarray(cameras, dtype=np.float64)
+    if kind == "sim_from_world":
+        scaled_cams = cams.copy()
+        scaled_cams[:, :3, 3] *= float(scene_scale)
+        cam_to_sim = matrix @ scaled_cams
+        world_from_sim = np.diag([1.0 / float(scene_scale)] * 3 + [1.0]) @ np.linalg.inv(matrix)
+        return cam_to_sim, world_from_sim
+    world_from_sim = matrix
+    cam_to_sim = np.linalg.inv(world_from_sim) @ cams
+    return cam_to_sim, world_from_sim
+
+
 def synthesize(
     export_dir,
     bundle,
@@ -124,6 +191,7 @@ def synthesize(
     render_hz=20,
     camera_bundle=None,
     placement=None,
+    scene_scale=1.0,
     masks=None,
     table_z=None,
 ):
@@ -139,15 +207,13 @@ def synthesize(
     rollouts = load_replay_export(export_dir, contract, objects, source_success_only=True)
     if camera_bundle is not None and placement is None:
         raise ValueError("A target camera bundle requires one rigid world_from_sim placement")
+    parsed_placement: tuple[np.ndarray, float, str] | None = None
     if placement is not None:
-        if (
-            placement.shape != (4, 4)
-            or not np.isfinite(placement).all()
-            or not np.allclose(placement[3], [0, 0, 0, 1])
-            or not np.allclose(placement[:3, :3].T @ placement[:3, :3], np.eye(3), atol=1e-5)
-            or np.linalg.det(placement[:3, :3]) < 0
-        ):
-            raise ValueError("Placement must be a rigid SE(3) matrix")
+        mat, p_scale, kind = load_placement_spec(placement)
+        eff_scale = p_scale if p_scale != 1.0 else float(scene_scale)
+        if not np.isfinite(eff_scale) or eff_scale <= 0.0:
+            raise ValueError(f"scene_scale must be finite and positive, got {eff_scale}")
+        parsed_placement = (mat, eff_scale, kind)
     with np.load((camera_bundle or bundle) / "result.npz", allow_pickle=False) as data:
         cameras = data["camera_to_world_transform"]
         valid = data["camera_is_valid"]
@@ -181,13 +247,21 @@ def synthesize(
     if set(contract.joint_names) != set(robot.actuated_joint_names) or not robot.scene.geometry:
         raise ValueError("Expected the rollout's reduced Vega Sharpa URDF with visual meshes")
     mesh = trimesh.load(bundle / "mesh.obj", force="mesh")
+    mesh_scale = parsed_placement[1] if parsed_placement is not None else float(scene_scale)
+    if abs(mesh_scale - 1.0) > 1e-12:
+        mesh = mesh.copy()
+        mesh.apply_scale(mesh_scale)
     for episode in rollouts.episodes:
         directory = output / episode.path.stem
         directory.mkdir(parents=True, exist_ok=True)
         steps, indices = camera_schedule(len(episode.joint_pos), contract.fps, render_hz, valid)
         pose0 = object_transform(episode.object_pose[0, 0])
-        transform = initial @ np.linalg.inv(pose0) if placement is None else placement
-        cam = np.linalg.inv(transform) @ cameras[indices]
+        if parsed_placement is not None:
+            mat, p_scale, kind = parsed_placement
+            cam, transform = camera_to_sim_from_placement(cameras[indices], mat, p_scale, kind)
+        else:
+            transform = initial @ np.linalg.inv(pose0)
+            cam = np.linalg.inv(transform) @ cameras[indices]
         support = (
             table_z if table_z is not None else mesh.copy().apply_transform(pose0).bounds[0, 2]
         )
@@ -254,14 +328,17 @@ def main():
         p.add_argument("--" + name, type=Path, required=True)
     p.add_argument("--render-hz", type=float, default=20)
     p.add_argument("--camera-bundle", type=Path)
-    p.add_argument("--placement", type=Path, help="4x4 world_from_sim .npy for background transfer")
+    p.add_argument(
+        "--placement",
+        type=Path,
+        help="Explicit placement.json, *_vega_sharpa_ik.npz (T_place + scene_scale), or 4x4 world_from_sim .npy",
+    )
+    p.add_argument("--scene-scale", type=float, default=1.0, help="Optional scene scale override")
     p.add_argument("--table-z", type=float, help="Support height in the rollout frame")
     p.add_argument(
         "--masks", type=Path, help="Optional masks/<track>/<frame>.png for inpainting raw frames"
     )
     args = p.parse_args()
-    if args.placement:
-        args.placement = np.load(args.placement, allow_pickle=False)
     synthesize(**vars(args))
 
 

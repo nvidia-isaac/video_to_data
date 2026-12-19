@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import argparse
 import os
+import shutil
 import subprocess
 
 import cv2
@@ -40,6 +41,49 @@ def _video_meta(cap: cv2.VideoCapture) -> tuple[int, int, int, float]:
     return width, height, total, fps
 
 
+def _count_frames_sequential(video_path: str) -> int:
+    cap = cv2.VideoCapture(video_path)
+    count = 0
+    try:
+        while True:
+            ok, _ = cap.read()
+            if not ok:
+                break
+            count += 1
+    finally:
+        cap.release()
+    return count
+
+
+def _sample_sequential(
+    video_path: str,
+    sample_indices: list[int],
+    weights_path: str,
+    cam_id: str,
+    model_id: str,
+) -> list:
+    target_set = set(sample_indices)
+    max_idx = max(sample_indices)
+    calibrations = []
+    cap = cv2.VideoCapture(video_path)
+    try:
+        idx = 0
+        while idx <= max_idx:
+            ok, frame = cap.read()
+            if not ok:
+                break
+            if idx in target_set:
+                rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                calibrations.append(predict_calibration(
+                    rgb, weights_path=weights_path, cam_id=cam_id, model_id=model_id,
+                ))
+                print(f"  sampled frame {idx} ({len(calibrations)}/{len(sample_indices)})")
+            idx += 1
+    finally:
+        cap.release()
+    return calibrations
+
+
 def _estimate_calibration(
     video_path: str,
     weights_path: str,
@@ -48,22 +92,32 @@ def _estimate_calibration(
     num_samples: int,
 ):
     cap = cv2.VideoCapture(video_path)
+    calibrations = []
     try:
         _, _, total, _ = _video_meta(cap)
-        sample_indices = _sample_frame_indices(total, num_samples)
-        calibrations = []
-        for idx in sample_indices:
-            cap.set(cv2.CAP_PROP_POS_FRAMES, idx)
-            ok, frame = cap.read()
-            if not ok:
-                continue
-            rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
-            calibrations.append(predict_calibration(
-                rgb, weights_path=weights_path, cam_id=cam_id, model_id=model_id,
-            ))
-            print(f"  sampled frame {idx} ({len(calibrations)}/{len(sample_indices)})")
+        if total > 0:
+            sample_indices = _sample_frame_indices(total, num_samples)
+            for idx in sample_indices:
+                cap.set(cv2.CAP_PROP_POS_FRAMES, idx)
+                ok, frame = cap.read()
+                if not ok:
+                    continue
+                rgb = cv2.cvtColor(frame, cv2.COLOR_BGR2RGB)
+                calibrations.append(predict_calibration(
+                    rgb, weights_path=weights_path, cam_id=cam_id, model_id=model_id,
+                ))
+                print(f"  sampled frame {idx} ({len(calibrations)}/{len(sample_indices)})")
     finally:
         cap.release()
+
+    if not calibrations:
+        seq_total = _count_frames_sequential(video_path)
+        if seq_total <= 0:
+            raise RuntimeError(f"Could not read any frames from {video_path}")
+        sample_indices = _sample_frame_indices(seq_total, num_samples)
+        calibrations = _sample_sequential(
+            video_path, sample_indices, weights_path, cam_id, model_id,
+        )
 
     if not calibrations:
         raise RuntimeError(f"Could not read any frames from {video_path}")
@@ -141,15 +195,21 @@ def video_to_calibration(
     print(f"Saved distortion ({distortion.model}) → {distortion_path}")
 
     if undistorted_video_path is not None:
-        map1, map2, new_intrinsics = build_undistort_maps(intrinsics, distortion, balance=balance)
-        cap = cv2.VideoCapture(video_path)
-        width, height, _, fps = _video_meta(cap)
-        cap.release()
-        _remap_video_to_ffmpeg(
-            video_path, undistorted_video_path, map1, map2,
-            fps=fps, width=width, height=height, crf=crf,
-        )
-        print(f"Saved undistorted video → {undistorted_video_path}")
+        if distortion.model == "pinhole":
+            os.makedirs(os.path.dirname(os.path.abspath(undistorted_video_path)), exist_ok=True)
+            shutil.copy2(video_path, undistorted_video_path)
+            new_intrinsics = intrinsics
+            print(f"Pinhole camera — copied video directly → {undistorted_video_path}")
+        else:
+            map1, map2, new_intrinsics = build_undistort_maps(intrinsics, distortion, balance=balance)
+            cap = cv2.VideoCapture(video_path)
+            width, height, _, fps = _video_meta(cap)
+            cap.release()
+            _remap_video_to_ffmpeg(
+                video_path, undistorted_video_path, map1, map2,
+                fps=fps, width=width, height=height, crf=crf,
+            )
+            print(f"Saved undistorted video → {undistorted_video_path}")
         if undistorted_intrinsics_path is not None:
             os.makedirs(os.path.dirname(os.path.abspath(undistorted_intrinsics_path)), exist_ok=True)
             new_intrinsics.save(undistorted_intrinsics_path)

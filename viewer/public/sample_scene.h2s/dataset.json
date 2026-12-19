@@ -1,0 +1,91 @@
+{
+  "schema_version": "2.0.0",
+  "dataset_id": "sample_tabletop_pick_place",
+  "num_frames": 120,
+  "fps": 30.0,
+  "world_up": "z_up",
+  "camera": {
+    "fx": 380.0,
+    "fy": 380.0,
+    "cx": 240.0,
+    "cy": 180.0,
+    "width": 480,
+    "height": 360,
+    "distortion_model": "pinhole",
+    "distortion_params": []
+  },
+  "static_scene": {
+    "gaussians_spz": "static_scene/gaussians.spz",
+    "gaussians_ply": null,
+    "visual_mesh": "static_scene/visual_mesh.glb",
+    "collision_mesh": "static_scene/collision_mesh.glb",
+    "env_lighting": "static_scene/env_lighting.json",
+    "method": "gaussian_wrapping",
+    "gravity_aligned": true
+  },
+  "objects": [
+    {
+      "object_id": "obj_01",
+      "name": "cardboard_tissue_box",
+      "visual_glb": "objects/obj_01/visual.glb",
+      "visual_obj": null,
+      "collision_hulls": "objects/obj_01/collision_hulls.glb",
+      "gaussians_spz": "objects/obj_01/gaussians.spz",
+      "gaussians_ply": null,
+      "scale_baked": [
+        1.0,
+        1.0,
+        1.0
+      ]
+    }
+  ],
+  "hands": [
+    "left",
+    "right"
+  ],
+  "tracks": {
+    "timestamps": "tracks/timestamps.json",
+    "camera": "tracks/camera.json",
+    "object_obj_01": "tracks/object_obj_01.json",
+    "hand_left": "tracks/hand_left.json",
+    "hand_right": "tracks/hand_right.json",
+    "contacts": "tracks/contacts.json"
+  },
+  "rollouts": {
+    "virtuoso_policy": "rollouts/virtuoso_policy.json"
+  },
+  "raw": {
+    "source_video": "raw/source_video.mp4"
+  },
+  "placement_path": "placement.json",
+  "gravity_alignment": null,
+  "metadata": {
+    "hand_betas": {
+      "left": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ],
+      "right": [
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0,
+        0.0
+      ]
+    },
+    "description": "Reproducible Human2Sim Scene Dataset v2 Sample Pack: tabletop pick-lift-rotate-place with SH1 3DGS SPZ, PBR object GLB, occlusion recovery, contacts, and Virtuoso rollout."
+  }
+}

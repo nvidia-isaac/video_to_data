@@ -89,15 +89,15 @@ app = Flask(__name__, static_folder="static")
 # ---------------------------------------------------------------------------
 
 def load_depth(path: Path) -> np.ndarray:
-    """uint16 PNG → metric depth in metres."""
+    """uint16 PNG → metric depth in metres (raw == 0 encodes invalid/infinite depth)."""
     raw = np.array(Image.open(path), dtype=np.float32)
-    return 65535.0 / (raw + 1.0) - 1.0
+    return np.where(raw > 0, 65535.0 / raw - 1.0, np.inf).astype(np.float32)
 
 
 def unproject(depth: np.ndarray, intrinsics: dict, mask: np.ndarray = None,
-              max_points: int = 80_000) -> tuple[np.ndarray, np.ndarray | None]:
+              max_points: int = 80_000, return_mask: bool = False):
     """Depth map → (N,3) points in CV camera space (X right, Y down, Z forward).
-    Returns (positions, depth_values_for_coloring).
+    Returns (positions, depth_values_for_coloring) or (positions, z, valid_mask) if return_mask=True.
     """
     fx = intrinsics["fx"]
     fy = intrinsics["fy"]
@@ -107,12 +107,12 @@ def unproject(depth: np.ndarray, intrinsics: dict, mask: np.ndarray = None,
     h, w = depth.shape
     u, v = np.meshgrid(np.arange(w, dtype=np.float32), np.arange(h, dtype=np.float32))
 
-    valid = depth > 0.01
+    valid = np.isfinite(depth) & (depth > 0.01)
     if mask is not None:
         valid &= mask > 128
 
     # Subsample if too many points
-    n_valid = valid.sum()
+    n_valid = int(valid.sum())
     if n_valid > max_points:
         idx = np.where(valid.ravel())[0]
         chosen = np.random.choice(idx, max_points, replace=False)
@@ -125,6 +125,8 @@ def unproject(depth: np.ndarray, intrinsics: dict, mask: np.ndarray = None,
     y = (v[valid] - cy) / fy * z
 
     pts = np.stack([x, y, z], axis=-1)          # CV camera space
+    if return_mask:
+        return pts, z, valid
     return pts, z
 
 
@@ -176,6 +178,8 @@ def pose_to_threejs_matrix(pose_path: Path) -> list[float] | None:
 
 def depth_to_color(z: np.ndarray) -> np.ndarray:
     """Depth values → uint8 RGB using a simple plasma-ish colormap."""
+    if z.size == 0:
+        return np.zeros((0, 3), dtype=np.uint8)
     zmin, zmax = np.percentile(z, 2), np.percentile(z, 98)
     t = np.clip((z - zmin) / (zmax - zmin + 1e-8), 0, 1)
     r = np.clip(1.5 - abs(t - 0.75) * 4, 0, 1)
@@ -228,31 +232,19 @@ def get_pointcloud(frame_id):
         if mp.exists():
             mask = np.array(Image.open(mp).resize((iw, ih), Image.NEAREST))
 
-    pts_cv, z_vals = unproject(depth, intrinsics, mask=mask, max_points=max_points)
+    pts_cv, z_vals, selected_mask = unproject(
+        depth, intrinsics, mask=mask, max_points=max_points, return_mask=True
+    )
     pts_three = cv_to_threejs(pts_cv)
 
-    # Colors: try RGB frame first, fall back to depth colormap
+    # Colors: try RGB frame first using the exact selected pixels, fall back to depth colormap
     colors = None
     if FRAMES_FOLDER:
         fp = Path(FRAMES_FOLDER) / f"{frame_id:06d}.png"
         if fp.exists():
-            rgb = np.array(Image.open(fp).resize((iw, ih)))
-
-            # Reconstruct which pixels were selected
-            # Re-run unproject to get valid mask (same random seed not guaranteed;
-            # easier to just use depth colormap if subsampled)
-            # Only use RGB if we're not subsampling (all valid points kept)
-            d = load_depth(depth_path)
-            if depth.shape != (ih, iw):
-                d = np.array(Image.fromarray(d).resize((iw, ih), Image.NEAREST))
-            valid = d > 0.01
-            if mask is not None:
-                valid &= mask > 128
-            if valid.sum() <= 80_000:
-                u_idx = np.where(valid.ravel())[0]
-                rows = u_idx // iw
-                cols = u_idx % iw
-                colors = rgb[rows, cols, :3].tolist()
+            rgb = np.array(Image.open(fp).convert("RGB").resize((iw, ih)))
+            if selected_mask.shape == (ih, iw):
+                colors = rgb[selected_mask, :3].tolist()
 
     if colors is None:
         colors = depth_to_color(z_vals).tolist()

@@ -241,6 +241,22 @@ def _load_hand_masks_for_frame(
     return out
 
 
+def _load_depth_any(path: str) -> np.ndarray:
+    ext = os.path.splitext(path)[1].lower()
+    if ext == ".npy":
+        arr = np.load(path)
+        if arr.ndim == 3 and arr.shape[-1] == 3:
+            return arr[..., 2].astype(np.float32)
+        return arr.astype(np.float32)
+    if ext in {".tif", ".tiff"}:
+        try:
+            import tifffile  # noqa: PLC0415
+            return tifffile.imread(path).astype(np.float32)
+        except ImportError:
+            return np.asarray(Image.open(path), dtype=np.float32)
+    return DepthImage.load(path).depth.astype(np.float32)
+
+
 def select_static_views(
     *,
     frames_dir: str,
@@ -303,8 +319,20 @@ def select_static_views(
             "metadata": {"max_angle_from_ref_deg": 0.0, "num_candidates": 1},
         }
 
-    ref_depth = DepthImage.load(ref_depth_path).depth
+    ref_depth = _load_depth_any(ref_depth_path)
     ref_obj_center = estimate_object_center_world(ref_mask, ref_depth, intrinsics, ref_c2w)
+    # Estimate approximate visible object radius so front-surface median shift
+    # during wide-baseline camera motion does not falsely reject static views.
+    ref_valid = ref_mask & np.isfinite(ref_depth) & (ref_depth > 0.0)
+    est_obj_radius = 0.0
+    if np.any(ref_valid):
+        ys_r, xs_r = np.nonzero(ref_valid)
+        z_med = float(np.median(ref_depth[ys_r, xs_r]))
+        span_px = max(float(xs_r.max() - xs_r.min()), float(ys_r.max() - ys_r.min()))
+        f_mean = 0.5 * (float(intrinsics.fx) + float(intrinsics.fy))
+        if f_mean > 1e-6:
+            est_obj_radius = 0.5 * span_px * z_med / f_mean
+    eff_static_thresh = max(float(static_pos_thresh_m), 0.75 * est_obj_radius)
     if ref_obj_center is None:
         return {
             "mode": "static_single",
@@ -348,11 +376,11 @@ def select_static_views(
         ):
             continue
 
-        depth_t = DepthImage.load(depth_paths[fidx]).depth
+        depth_t = _load_depth_any(depth_paths[fidx])
         center_t = estimate_object_center_world(mask_t, depth_t, intrinsics, c2w_t)
         if center_t is None:
             continue
-        if float(np.linalg.norm(center_t - ref_obj_center)) > static_pos_thresh_m:
+        if float(np.linalg.norm(center_t - ref_obj_center)) > eff_static_thresh:
             continue
 
         vdir = _unit_direction(c2w_t[:3, 3] - ref_obj_center)
