@@ -97,7 +97,7 @@ export function InspectorDrawer() {
         <div className="grid grid-cols-2 gap-2 font-mono text-[11px]">
           <div className="rounded-md bg-white/[0.03] p-2">
             <div className="text-[10px] text-slate-500">Reproj Error</div>
-            <div className="text-slate-100">{diag.reprojectionErrorPx.toFixed(2)} px</div>
+            <div className="text-slate-100">{Number.isFinite(diag.reprojectionErrorPx) ? diag.reprojectionErrorPx.toFixed(2) + ' px' : '—'}</div>
           </div>
           <div className="rounded-md bg-white/[0.03] p-2">
             <div className="text-[10px] text-slate-500">Contacts</div>
@@ -329,7 +329,7 @@ export function InspectorDrawer() {
             </div>
             <div className="flex justify-between">
               <span>Mean Reproj</span>
-              <span>{dataset.quality.reprojectionErrorMeanPx.toFixed(2)} px</span>
+              <span>{Number.isFinite(dataset.quality.reprojectionErrorMeanPx) ? dataset.quality.reprojectionErrorMeanPx.toFixed(2) + ' px' : '—'}</span>
             </div>
             <div className="flex justify-between">
               <span>Observed Ratio</span>

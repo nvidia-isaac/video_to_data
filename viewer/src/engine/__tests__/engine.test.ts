@@ -9,7 +9,7 @@ import { loadDatasetV2FromFileMap } from '../DatasetLoader';
 import type { VirtualFileMap } from '../LegacyBundleAdapter';
 import { parseNpy } from '../npyParser';
 import { PlaybackController } from '../PlaybackController';
-import { parseSplatPly } from '../plyParser';
+import { parseSplatPly, prepareSplatPly } from '../plyParser';
 import { buildProceduralSampleScene } from '../ProceduralSampleScene';
 import { disposeObject3D, ResourceManager } from '../ResourceManager';
 import { encodeSpzV2, parseSpz } from '../spzParser';
@@ -58,6 +58,54 @@ describe('cameraMath', () => {
 });
 
 describe('spzParser & plyParser', () => {
+  const gwPly = (format: string) => {
+    const fields = 'x y z opacity scale_0 scale_1 scale_2 filter_3D f_rest_0'.split(' ');
+    const header = new TextEncoder().encode([
+      'ply', 'format ' + format + ' 1.0', 'element vertex 1',
+      ...fields.map((name) => 'property float ' + name), 'end_header', '',
+    ].join('\n'));
+    const values = [1, 2, 3, Math.log(4), Math.log(0.01), Math.log(0.02), Math.log(0.03), 0.02, 0.72];
+    const body = format === 'ascii' ? new TextEncoder().encode(values.join(' ') + '\n') : new Uint8Array(4 * fields.length);
+    if (format !== 'ascii') {
+      const view = new DataView(body.buffer);
+      values.forEach((v, i) => view.setFloat32(i * 4, v, format === 'binary_little_endian'));
+    }
+    const bytes = new Uint8Array(header.length + body.length);
+    bytes.set(header);
+    bytes.set(body, header.length);
+    return bytes;
+  };
+
+  it.each(['ascii', 'binary_little_endian', 'binary_big_endian'])('bakes GW filter once for Spark (%s)', (format) => {
+    const bytes = gwPly(format);
+    const original = bytes.slice();
+    const splats = parseSplatPly(bytes);
+    const raw = splats.rawBytes!;
+    expect(bytes).toEqual(original);
+    expect(raw).not.toEqual(bytes);
+    expect(prepareSplatPly(raw)).toEqual(raw);
+    const filtered = [0.01, 0.02, 0.03].map((s) => Math.hypot(s, 0.02));
+    filtered.forEach((s, i) => expect(splats.scales[i]).toBeCloseTo(s, 6));
+    expect(splats.opacities[0]).toBeCloseTo(0.8 * 0.01 * 0.02 * 0.03 / filtered.reduce((a, b) => a * b), 6);
+    expect(raw.slice(-4)).toEqual(original.slice(-4));
+  });
+
+  it('recovers an old SPZ from a retained GW PLY even when Spark can stream a URL', async () => {
+    const original = gwPly('binary_little_endian');
+    const files: VirtualFileMap = {
+      getText: async (path) => path === 'dataset.json' ? JSON.stringify({
+        num_frames: 1, static_scene: { gaussians_ply: 'raw.ply', gaussians_spz: 'old.spz' },
+      }) : null,
+      createBlobUrl: async (path) => '/' + path,
+      getBytes: async (path) => path === 'raw.ply' ? original : null,
+      listPaths: () => ['dataset.json', 'raw.ply', 'old.spz'],
+    };
+    const dataset = await loadDatasetV2FromFileMap(files);
+    expect(dataset.staticSplatUrl).toBeUndefined();
+    expect(dataset.staticSplatFileName).toBe('raw.ply');
+    expect(dataset.staticSplats?.rawBytes).toEqual(prepareSplatPly(original));
+  });
+
   it('round-trips Gaussian splats through Niantic SPZ v2 binary gzip format', async () => {
     const sample = await buildProceduralSampleScene();
     const orig = sample.staticSplats!;
@@ -212,6 +260,8 @@ describe('DatasetLoader v2d_dataset interop', () => {
     expect(ds.worldUp).toBe('z');
     expect(ds.trajectories.numFrames).toBe(120);
     expect(ds.intrinsics.fx).toBe(380);
+    expect(Number.isNaN(ds.quality.reprojectionErrorMeanPx)).toBe(true);
+    expect(Number.isNaN(ds.trajectories.reprojectionErrorPx[0])).toBe(true);
     // Zero main-thread SPZ parsing: Spark streams SPZ straight from URL in WASM Worker
     expect(ds.staticSplatUrl).toBe('/sample_scene.h2s/static_scene/gaussians.spz');
     expect(ds.objectSplatUrl).toBe('/sample_scene.h2s/objects/obj_01/gaussians.spz');

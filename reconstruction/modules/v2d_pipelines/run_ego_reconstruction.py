@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import inspect
+import json
 import os
 import shutil
 import tempfile
@@ -336,7 +337,14 @@ def _export_h2s_dataset(args: argparse.Namespace, result_dir: Path) -> Path | No
         dataset_json.is_file()
         and result_npz.is_file()
         and dataset_json.stat().st_mtime_ns >= result_npz.stat().st_mtime_ns
+        and all(dataset_json.stat().st_mtime_ns >= p.stat().st_mtime_ns
+                for p in (result_dir / "scene_gaussians.ply", result_dir / "manifest.json") if p.is_file())
     )
+    if current:
+        try:
+            current = json.loads(dataset_json.read_text()).get("metadata", {}).get("scene_export_version") == 2
+        except (OSError, ValueError):
+            current = False
     if not _step(f"Export {h2s_dir.name}/", current):
         sig = inspect.signature(exporter)
         accepts_varkw = any(

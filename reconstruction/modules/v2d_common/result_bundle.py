@@ -1342,6 +1342,7 @@ def write_result_bundle(
         camera_to_world_transform=camera_to_world_transform,
         camera_is_valid=camera_is_valid,
         camera_intrinsics=camera_intrinsics,
+        camera_image_size=np.array([intr.width, intr.height], dtype=np.int32),
         object_to_camera_transform=object_to_camera_transform,
         object_to_world_transform=object_to_world_transform,
         object_scale=np.float32(1.0),

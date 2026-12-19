@@ -134,6 +134,86 @@ function parsePlyHeader(bytes: Uint8Array): ParsedPlyHeader {
 }
 
 /**
+ * Spark consumes raw PLY bytes, including all higher-order SH coefficients.
+ * Bake GW's world-space mip filter into a separate copy and clear its radius
+ * so another pass is a no-op. Ordinary PLYs pass through without copying.
+ */
+export function prepareSplatPly(bytes: Uint8Array, header = parsePlyHeader(bytes)): Uint8Array {
+  const vertex = header.elements.find((el) => el.name === 'vertex');
+  if (!vertex?.properties.some((p) => p.name === 'filter_3D')) return bytes;
+  if (vertex !== header.elements[0] || vertex.properties.some((p) => p.isList)) {
+    throw new Error('Expected a Gaussian Wrapping PLY with fixed-size vertices first');
+  }
+  const fields = ['scale_0', 'scale_1', 'scale_2', 'opacity', 'filter_3D'];
+  const indices = fields.map((name) => vertex.properties.findIndex((p) => p.name === name));
+  if (indices.includes(-1)) throw new Error('filter_3D requires log scales and opacity logits');
+  const values = new Float64Array(5);
+  const bake = () => {
+    const radius = values[4];
+    if (radius === 0) return;
+    if (!Number.isFinite(radius) || radius < 0) throw new Error('Invalid filter_3D radius');
+    const logR = Math.log(radius);
+    const a = values[3];
+    let logAlpha = Math.min(a, 0) - Math.log1p(Math.exp(-Math.abs(a)));
+    for (let j = 0; j < 3; j++) {
+      const s = values[j];
+      values[j] = Math.max(s, logR) + 0.5 * Math.log1p(Math.exp(-2 * Math.abs(s - logR)));
+      logAlpha += s - values[j];
+    }
+    values[3] = logAlpha - Math.log(Math.max(-Math.expm1(logAlpha), 1e-30));
+    values[4] = 0;
+  };
+  if (header.format === 'ascii') {
+    const lines = new TextDecoder().decode(bytes.subarray(header.bodyOffset)).split(/\r?\n/);
+    for (let i = 0, row = 0; row < vertex.count; i++) {
+      if (i >= lines.length) throw new Error('Truncated Gaussian PLY');
+      if (!lines[i].trim()) continue;
+      const columns = lines[i].trim().split(/\s+/);
+      indices.forEach((idx, j) => { values[j] = Number(columns[idx]); });
+      bake();
+      indices.forEach((idx, j) => { columns[idx] = String(values[j]); });
+      lines[i] = columns.join(' ');
+      row++;
+    }
+    const body = new TextEncoder().encode(lines.join('\n'));
+    const result = new Uint8Array(header.bodyOffset + body.length);
+    result.set(bytes.subarray(0, header.bodyOffset));
+    result.set(body, header.bodyOffset);
+    return result;
+  }
+  let stride = 0;
+  const offsets = vertex.properties.map((p) => {
+    const offset = stride;
+    stride += byteSizeForPlyType(p.type);
+    return offset;
+  });
+  const fieldsToBake = indices.map((idx) => {
+    const type = vertex.properties[idx].type;
+    if (!['float', 'float32', 'double', 'float64'].includes(type)) {
+      throw new Error('Expected floating-point GW parameters');
+    }
+    return { offset: offsets[idx], double: byteSizeForPlyType(type) === 8 };
+  });
+  const result = new Uint8Array(bytes);
+  const view = new DataView(result.buffer, header.bodyOffset);
+  const le = header.format === 'binary_little_endian';
+  for (let i = 0; i < vertex.count; i++) {
+    const base = i * stride;
+    for (let j = 0; j < fieldsToBake.length; j++) {
+      const { offset, double } = fieldsToBake[j];
+      values[j] = double ? view.getFloat64(base + offset, le) : view.getFloat32(base + offset, le);
+    }
+    bake();
+    for (let j = 0; j < fieldsToBake.length; j++) {
+      const { offset, double } = fieldsToBake[j];
+      if (double) view.setFloat64(base + offset, values[j], le);
+      else view.setFloat32(base + offset, values[j], le);
+    }
+  }
+  return result;
+}
+
+/**
  * Parse a 3D Gaussian Splat PLY file (standard INRIA / gsplat format) into GaussianSplatData.
  * Supports ascii, binary_little_endian, and binary_big_endian.
  */
@@ -142,8 +222,9 @@ export function parseSplatPly(
   fileName = 'scene_gaussians.ply',
   worldUp: 'y' | 'z' = 'y',
 ): GaussianSplatData {
-  const bytes = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
-  const header = parsePlyHeader(bytes);
+  const source = buffer instanceof Uint8Array ? buffer : new Uint8Array(buffer);
+  const header = parsePlyHeader(source);
+  const bytes = prepareSplatPly(source, header);
   const vertexEl = header.elements.find((e) => e.name === 'vertex');
   if (!vertexEl) {
     throw new Error('PLY file does not contain a vertex element');

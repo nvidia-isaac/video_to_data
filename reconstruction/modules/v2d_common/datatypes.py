@@ -56,6 +56,17 @@ class CameraIntrinsics:
     width: int
     height: int
 
+    def resized(self, width: int, height: int) -> 'CameraIntrinsics':
+        """Scale an integer-pixel-centre pinhole model through an image resize."""
+        if min(width, height, self.width, self.height) <= 0:
+            raise ValueError("Image dimensions must be positive")
+        sx, sy = width / self.width, height / self.height
+        return CameraIntrinsics(
+            self.fx * sx, self.fy * sy,
+            (self.cx + 0.5) * sx - 0.5, (self.cy + 0.5) * sy - 0.5,
+            width, height,
+        )
+
     def to_dict(self) -> dict:
         return {
             "fx": self.fx,

@@ -212,7 +212,7 @@ def test_dataset_v2_roundtrip_legacy_adapter_and_usd_export(tmp_path):
         object_to_world_transform=obj_t,
         object_is_valid=np.ones((T_frames,), dtype=bool),
         object_tracking_status=status,
-        camera_intrinsics=np.array([500.0, 500.0, 320.0, 240.0], dtype=np.float32),
+        camera_intrinsics=np.array([500.0, 500.0, 302.5, 209.0], dtype=np.float32),
         image_size=np.array([480, 640], dtype=np.int32),
         fps=np.float32(30.0),
         gravity_alignment_applied=np.bool_(True),
@@ -239,6 +239,7 @@ def test_dataset_v2_roundtrip_legacy_adapter_and_usd_export(tmp_path):
     legacy_bundle_to_h2s(legacy_dir, h2s_dir)
     reader = SceneDatasetReader(h2s_dir)
     assert reader.manifest.num_frames == T_frames
+    assert (reader.manifest.camera.width, reader.manifest.camera.height) == (640, 480)
     assert reader.manifest.fps == pytest.approx(30.0)
     obj_track = reader.load_object_track(reader.manifest.objects[0].object_id)
     assert obj_track["poses_world"].shape == (T_frames, 4, 4)
@@ -249,6 +250,7 @@ def test_dataset_v2_roundtrip_legacy_adapter_and_usd_export(tmp_path):
     h2s_to_legacy_bundle(h2s_dir, legacy_out)
     assert (legacy_out / "result.npz").is_file()
     with np.load(legacy_out / "result.npz", allow_pickle=False) as back:
+        np.testing.assert_array_equal(back["camera_image_size"], [640, 480])
         assert back["object_to_world_transform"].shape == (T_frames, 4, 4)
         np.testing.assert_allclose(
             back["object_to_world_transform"][:, 0, 3], obj_t[:, 0, 3], atol=1e-4
@@ -377,3 +379,34 @@ def test_p1_visualizer_serve_blocks_path_traversal(tmp_path):
     assert viz_serve.Handler._resolve_confined(tmp_path, "scene/result.npz") == safe_file.resolve()
     assert viz_serve.Handler._resolve_confined(tmp_path, "../../etc/passwd") is None
     assert viz_serve.Handler._resolve_confined(tmp_path, "/etc/passwd") is None
+
+
+@pytest.mark.parametrize("binary", [False, True])
+def test_filter_3d_baked_once_for_spark(tmp_path, binary):
+    from v2d_dataset.spz_codec import (
+        read_gaussian_ply, write_gaussian_ply, ply_to_spz, read_spz,
+    )
+
+    source = tmp_path / "checkpoint.ply"
+    fmt = "binary_little_endian" if binary else "ascii"
+    fields = "x y z opacity scale_0 scale_1 scale_2 filter_3D".split()
+    header = (f"ply\nformat {fmt} 1.0\nelement vertex 2\n"
+              + "".join(f"property float {p}\n" for p in fields) + "end_header\n")
+    s = np.array([1e-3, 1e-3, 1e-4])
+    data = np.array([[0, 0, 1, np.log(4), *np.log(s), f] for f in (0, 4e-4)], dtype="<f4")
+    body = data.tobytes() if binary else "".join(" ".join(map(str, row)) + "\n" for row in data).encode()
+    source.write_bytes(header.encode() + body)
+    cloud = read_gaussian_ply(source)
+    effective = np.hypot(s, 4e-4)
+    expected = np.array([s, effective])
+    alpha = np.array([0.8, 0.8 * np.prod(s / effective)])
+    np.testing.assert_allclose(np.exp(cloud.scales), expected, rtol=1e-6)
+    np.testing.assert_allclose(1 / (1 + np.exp(-cloud.opacities)), alpha, rtol=1e-6)
+    # A baked PLY no longer carries the filter, native checkpoint is unchanged.
+    roundtrip = read_gaussian_ply(write_gaussian_ply(tmp_path / "baked.ply", cloud))
+    np.testing.assert_allclose(roundtrip.scales, cloud.scales)
+    np.testing.assert_allclose(roundtrip.opacities, cloud.opacities)
+    parsed = read_spz(ply_to_spz(source, tmp_path / "cloud.spz"))
+    np.testing.assert_allclose(parsed.scales, np.log(expected), atol=1/32 + 1e-6)
+    np.testing.assert_allclose(1 / (1 + np.exp(-parsed.opacities)), alpha, atol=0.5/255 + 1e-6)
+    assert source.read_bytes() == header.encode() + body

@@ -315,7 +315,7 @@ def test_command_builders_and_mesh_naming(tmp_path):
     gw_root = tmp_path / "GaussianWrapping"
     train_py = gw_root / "gaussian_wrapping" / "train.py"
     train_py.parent.mkdir(parents=True)
-    train_py.write_text("# [V2D_STATIC_MASK_PATCH]\n")
+    train_py.write_text("# [V2D_STATIC_MASK_PATCH] v2\n")
 
     static_masks = tmp_path / "colmap" / "static_masks"
     static_masks.mkdir(parents=True)
@@ -359,7 +359,7 @@ def test_reconstruct_static_scene_end_to_end_mocked(tmp_path, monkeypatch):
     gw_root = tmp_path / "GaussianWrapping"
     train_py = gw_root / "gaussian_wrapping" / "train.py"
     train_py.parent.mkdir(parents=True)
-    train_py.write_text("# [V2D_STATIC_MASK_PATCH]\n")
+    train_py.write_text("# [V2D_STATIC_MASK_PATCH] v2\n")
 
     recorded_cmds: list[list[str]] = []
 
@@ -454,3 +454,122 @@ def test_docker_wrapper_completeness_and_invocation(tmp_path, monkeypatch):
     assert captured["extra_args"]["no_postprocess"] is True
     assert captured["extra_args"]["no_refine_texture"] is True
     assert captured["extra_args"]["no_static_masks"] is True
+
+
+def test_gw_training_ray_matches_original_depth_and_masks(tmp_path):
+    from v2d.common.static_masks import write_static_masks
+    src = _make_synthetic_v2d_inputs(tmp_path / "src")
+    k = CameraIntrinsics(30, 28, 13., 14., 32, 24)
+    k.save(src["intrinsics_path"])
+    slam_masks = write_static_masks(src["frames_dir"], src["masks_dir"], tmp_path / "slam", 0)
+    src_mask = np.asarray(Image.open(Path(slam_masks) / "000000.png"))
+    original = src["frames_dir"] / "000000.png"
+    data = original.read_bytes()
+    out = tmp_path / "dataset"
+    kwargs = dict(frames_dir=src["frames_dir"], intrinsics_path=src["intrinsics_path"],
+                  camera_poses_dir=src["poses_dir"], colmap_dir=out, depth_dir=src["depth_dir"],
+                  masks_dir=src["masks_dir"], mask_dilation_px=0)
+    colmap_dataset.build_colmap_dataset(**kwargs)
+    result = colmap_dataset.build_colmap_dataset(**kwargs, center_for_gw=True)
+    _, w, h, (fx, fy, cx, cy) = _read_colmap_cameras_bin(out / "sparse/0/cameras.bin")[1]
+    assert (cx, cy) == ((w-1)/2, (h-1)/2)
+    dx, dy = int(cx - k.cx), int(cy - k.cy)
+    assert (dx, dy) == (5, 0)
+    assert (20+dx-cx)/fx == pytest.approx((20-k.cx)/k.fx)
+    assert (11+dy-cy)/fy == pytest.approx((11-k.cy)/k.fy)
+    mask = np.asarray(Image.open(Path(result.static_masks_dir) / "000000.png"))
+    np.testing.assert_array_equal(mask[dy:dy+24, dx:dx+32], src_mask)
+    assert not mask[:, :dx].any() and not mask[24:].any()
+    assert original.read_bytes() == data
+    assert Image.open(out / "images/000000.png").size == (w, h)
+    key = reconstruct_scene._training_key(out, Path(result.static_masks_dir), ["ours"])
+    assert key != reconstruct_scene._training_key(out, None, ["ours"])
+
+
+def test_losses_exclude_neighbour_occlusion_and_exposure_offset(tmp_path):
+    torch = pytest.importorskip("torch")
+    from types import SimpleNamespace
+    from v2d.gaussian_wrapping.lib.static_supervision import (
+        interior, mask_correspondences, masked_mean, masked_photometric,
+    )
+    h, w = 19, 25
+    mask = torch.ones(1, h, w, dtype=torch.bool)
+    mask[0, 7, 8] = False
+    image = torch.ones(3, h, w, requires_grad=True)
+    offset = torch.tensor(0.25, requires_grad=True)
+    cost = masked_photometric(image, torch.zeros_like(image), mask, 0., None, lambda x: x + offset)
+    cost.backward()
+    assert cost.item() == pytest.approx(1.25) and offset.grad.item() == pytest.approx(1.)
+    assert not image.grad[:, 7, 8].any()
+    assert masked_mean(image.detach()[0], ~torch.ones_like(mask[0])).item() == 0
+    assert not interior(mask, 1)[0, 7, 9]
+    src = SimpleNamespace(image_name="src", _static_masks_dir=str(tmp_path))
+    dst = SimpleNamespace(image_name="dst", original_image=image, Fx=1, Fy=1, Cx=0, Cy=0)
+    Image.fromarray(mask[0].numpy().astype(np.uint8) * 255).save(tmp_path / "src.png")
+    valid = np.ones((h, w), dtype=np.uint8) * 255
+    valid[7, 16] = 0
+    Image.fromarray(valid).save(tmp_path / "dst.png")
+    y, x = torch.meshgrid(torch.arange(h), torch.arange(w), indexing="ij")
+    pts = torch.stack([x+2, y, torch.ones_like(x)], -1).float()
+    filtered = mask_correspondences(torch.ones_like(mask[0]), src, dst, pts, 1)
+    assert not filtered[7, 8] and not filtered[7, 14] and not filtered[7, 15]
+    assert filtered[7, 4] and not filtered[:, -2:].any()
+
+
+def test_patch_covers_both_matchers_and_early_reduction(tmp_path):
+    patch = apply_static_mask_patch
+    train = tmp_path / "train.py"
+    train.write_text("\n".join([patch._LOSS_ANCHOR, patch._EARLY_MEAN, patch._DEPTH_NORMAL_ANCHOR, patch._CLI_ANCHOR]))
+    patch.patch_train_py(train)
+    assert patch._EARLY_MEAN not in train.read_text()
+    assert "masked_mean(depth_normal_loss" in train.read_text()
+    mv = tmp_path / "multiview_gggs.py"
+    mv.write_text("            weights[~d_mask] = 0\n" * 2)
+    assert patch.patch_multiview_py(mv)
+    assert not patch.patch_multiview_py(mv)
+    assert mv.read_text().count("d_mask = mask_correspondences") == 2
+
+
+def test_texture_optimisation_uses_static_support(tmp_path):
+    tex = tmp_path / "texture_mesh.py"
+    tex.write_text('''def train():
+    parser.add_argument("--n_iter", type=int)
+    for _ in range(args.n_iter):
+        Ll1 = l1_loss(mesh_rgb, gt_image)
+        ssim_value = fused_ssim(mesh_rgb.unsqueeze(0), gt_image.unsqueeze(0))
+        loss = ((1.0 - args.lambda_dssim) * Ll1 + args.lambda_dssim * (1.0 - ssim_value))
+        loss.backward()
+''')
+    assert apply_static_mask_patch.patch_texture_mesh_py(tex)
+    assert not apply_static_mask_patch.patch_texture_mesh_py(tex)
+    assert "valid = static_mask(cameras[viewpoint_idx]" in tex.read_text()
+    assert "loss = masked_photometric(mesh_rgb, gt_image" in tex.read_text()
+    compile(tex.read_text(), str(tex), "exec")
+
+
+def test_training_cache_tracks_mask_and_calibration_changes(tmp_path):
+    masks = tmp_path / "static_masks"
+    masks.mkdir()
+    sparse = tmp_path / "sparse" / "0"
+    sparse.mkdir(parents=True)
+    key = reconstruct_scene._training_key
+    (sparse / "cameras.bin").write_bytes(b"k1")
+    (masks / "000000.png").write_bytes(b"first")
+    a = key(tmp_path, masks, [15000])
+    (masks / "000000.png").write_bytes(b"other")
+    b = key(tmp_path, masks, [15000])
+    (sparse / "cameras.bin").write_bytes(b"k2")
+    c = key(tmp_path, masks, [15000])
+    assert len({a, b, c, key(tmp_path, None, [15000]), key(tmp_path, masks, [30000])}) == 5
+    assert c == key(tmp_path, masks, [15000])
+
+
+def test_fusion_preserves_rays_and_distinguishes_occlusion_from_free_space():
+    k = CameraIntrinsics(2, 2, 1., 0., 4, 1)
+    points = np.array([[-.5, 0, 1], [0, 0, 1], [.5, 0, 1], [1, 0, 1.]])
+    static = np.array([[True, True, True, False]])
+    neighbours = [(np.eye(4), k, np.array([[z, .5, 2., 2.]]), static) for z in (1.02, 1.04)]
+    fused, keep, support = colmap_dataset._fuse_static_rays(points, np.eye(4), neighbours, .1, 10.)
+    np.testing.assert_allclose(fused[0], points[0] * 1.02)
+    np.testing.assert_array_equal(keep, [True, True, False, True])
+    np.testing.assert_array_equal(support, [2, 0, 0, 0])

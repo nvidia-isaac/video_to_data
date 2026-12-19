@@ -386,6 +386,33 @@ def _skip_binary_element(
     return pos
 
 
+def _bake_mip_filter(
+    log_scales: np.ndarray, logits: np.ndarray, radius: np.ndarray,
+) -> None:
+    """Convert GW's bounded-opacity checkpoint to renderer-independent splats.
+
+    GW stores raw parameters plus a world-space standard deviation per point.
+    Preserve integrated opacity when broadening the covariance. This is separate
+    from the screen-space antialiasing flag. Work in log space in small chunks
+    so very thin splats and multi-million-point scenes are safe.
+    """
+    if not np.isfinite(radius).all() or np.any(radius < 0):
+        raise ValueError("filter_3D must contain finite, non-negative radii")
+    for offset in range(0, len(radius), 262144):
+        sl = slice(offset, offset + 262144)
+        positive = radius[sl] > 0
+        if not np.any(positive):
+            continue
+        s = log_scales[sl][positive].astype(np.float64)
+        f = np.log(radius[sl][positive].astype(np.float64))[:, None]
+        filtered = 0.5 * np.logaddexp(2 * s, 2 * f)
+        # log(sigmoid(a) * prod(sigma / filtered_sigma))
+        a = logits[sl][positive].astype(np.float64)
+        log_alpha = -np.logaddexp(0.0, -a) + (s - filtered).sum(axis=1)
+        log_scales[sl][positive] = filtered
+        logits[sl][positive] = log_alpha - np.log(np.maximum(-np.expm1(log_alpha), 1e-30))
+
+
 def read_gaussian_ply(path: str | Path) -> GaussianCloud:
     """Read a standard 3DGS PLY file (binary or ASCII) into a ``GaussianCloud``."""
     ply_path = Path(path)
@@ -459,6 +486,10 @@ def read_gaussian_ply(path: str | Path) -> GaussianCloud:
         axis=-1,
     )
     opacities = _get("opacity", 2.0)
+    if "filter_3D" in prop_set:
+        if not {"scale_0", "scale_1", "scale_2", "opacity"} <= prop_set:
+            raise ValueError("filter_3D requires log scales and opacity logits")
+        _bake_mip_filter(scales, opacities, _get("filter_3D", 0.0))
 
     if {"f_dc_0", "f_dc_1", "f_dc_2"}.issubset(prop_set):
         f_dc = np.stack([_get("f_dc_0", 0.0), _get("f_dc_1", 0.0), _get("f_dc_2", 0.0)], axis=-1)

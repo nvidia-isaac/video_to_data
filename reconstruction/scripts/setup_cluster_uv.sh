@@ -263,6 +263,7 @@ EOF
 build_v2d_vipe4d() {
   echo ">>> [9/11] v2d_vipe4d (Python 3.12: ViPE4D + isolated Pi4 prior env)"
   clone_retry https://github.com/nv-tlabs/vipe.git "$REPOS/vipe"
+  python3 "$MODS/v2d_vipe4d/lib/apply_calibration_patch.py" "$REPOS/vipe"
   if [ ! -d "$REPOS/Pi4/.git" ]; then
     rm -rf "$REPOS/Pi4"
     git -c http.version=HTTP/1.1 -c http.postBuffer=524288000 clone https://github.com/yyfz/Pi4.git "$REPOS/Pi4"

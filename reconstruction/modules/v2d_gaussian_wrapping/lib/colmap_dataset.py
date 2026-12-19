@@ -27,7 +27,7 @@ from __future__ import annotations
 
 from collections.abc import Sequence
 from dataclasses import dataclass
-import glob
+from functools import lru_cache
 import json
 import os
 from pathlib import Path
@@ -36,12 +36,14 @@ import struct
 
 import numpy as np
 from PIL import Image
-from scipy.ndimage import binary_dilation
 
 from v2d.common.datatypes import CameraIntrinsics, DepthImage, Transform3d
 
+from v2d.common.static_masks import (
+    _IMAGE_EXTENSIONS, _index_files_by_frame, _load_dynamic_mask_for_frame, _resolve_dynamic_mask_dirs,
+)
+
 _COLMAP_PINHOLE_MODEL_ID = 1
-_IMAGE_EXTENSIONS = (".png", ".jpg", ".jpeg")
 
 
 @dataclass(frozen=True)
@@ -116,18 +118,6 @@ def colmap_qvec_to_rotmat(qvec: np.ndarray) -> np.ndarray:
     )
 
 
-def _index_files_by_frame(directory: str, extensions: tuple[str, ...]) -> dict[int, str]:
-    indexed: dict[int, str] = {}
-    if not os.path.isdir(directory):
-        return indexed
-    for ext in extensions:
-        for path in sorted(glob.glob(os.path.join(directory, f"*{ext}"))):
-            stem = Path(path).stem
-            if stem.isdigit():
-                indexed.setdefault(int(stem), path)
-    return indexed
-
-
 def _load_intrinsics_for_frames(
     intrinsics_path: str,
     frame_indices: Sequence[int],
@@ -154,75 +144,6 @@ def _load_intrinsics_for_frames(
             per_frame.setdefault(idx, first)
         return first, per_frame
     raise FileNotFoundError(f"Intrinsics path not found: {intrinsics_path}")
-
-
-def _resolve_dynamic_mask_dirs(
-    masks_dir: str | None,
-    dynamic_track_ids: Sequence[int | str] | str | None,
-) -> tuple[list[str], tuple[str, ...]]:
-    """Resolve mask track directories whose union defines dynamic foreground pixels."""
-    if not masks_dir or not os.path.isdir(masks_dir):
-        return [], ()
-
-    if dynamic_track_ids is None:
-        return [], ()
-
-    if isinstance(dynamic_track_ids, str):
-        raw = dynamic_track_ids.strip()
-        if not raw or raw.lower() == "none":
-            return [], ()
-        if raw.lower() == "all":
-            track_dirs: list[tuple[str, str]] = []
-            for entry in sorted(os.listdir(masks_dir)):
-                full = os.path.join(masks_dir, entry)
-                if os.path.isdir(full):
-                    track_dirs.append((entry, full))
-            if track_dirs:
-                return [p for _, p in track_dirs], tuple(k for k, _ in track_dirs)
-            # Single flat mask directory fallback (e.g. masks/000000.png)
-            if _index_files_by_frame(masks_dir, _IMAGE_EXTENSIONS):
-                return [masks_dir], ("flat",)
-            return [], ()
-        requested = [tok.strip() for tok in raw.split(",") if tok.strip()]
-    else:
-        requested = [str(item).strip() for item in dynamic_track_ids if str(item).strip()]
-
-    resolved_dirs: list[str] = []
-    resolved_ids: list[str] = []
-    for track_id in requested:
-        candidate = os.path.join(masks_dir, track_id)
-        if os.path.isdir(candidate):
-            resolved_dirs.append(candidate)
-            resolved_ids.append(track_id)
-    return resolved_dirs, tuple(resolved_ids)
-
-
-def _load_dynamic_mask_for_frame(
-    frame_idx: int,
-    mask_indices_per_dir: Sequence[dict[int, str]],
-    height: int,
-    width: int,
-    dilation_px: int,
-) -> np.ndarray:
-    """Return boolean ``(H, W)`` mask where ``True`` indicates a dynamic pixel."""
-    dynamic = np.zeros((height, width), dtype=bool)
-    for per_frame in mask_indices_per_dir:
-        mask_path = per_frame.get(frame_idx)
-        if not mask_path:
-            continue
-        with Image.open(mask_path) as im:
-            gray = im.convert("L")
-            if gray.size != (width, height):
-                gray = gray.resize((width, height), resample=Image.NEAREST)
-            arr = np.asarray(gray, dtype=np.uint8)
-        dynamic |= arr > 127
-
-    if dilation_px > 0 and np.any(dynamic):
-        radius = int(dilation_px)
-        yy, xx = np.ogrid[-radius : radius + 1, -radius : radius + 1]
-        disk = (xx * xx + yy * yy) <= (radius * radius)
-        dynamic = binary_dilation(dynamic, structure=disk)
-    return dynamic
 
 
 def _select_frame_indices(
@@ -290,6 +211,41 @@ def _voxel_dedup_and_subsample(
     return xyz, rgb
 
 
+def _fuse_static_rays(points, src_c2w, neighbours, min_depth, max_depth):
+    """Check metric depth against nearby static views. Never treat occlusion as free space.
+
+    Fuse only supported measurements, along the original ray so RGB alignment
+    cannot shift. A single contradiction cannot erase a surface.
+    """
+    samples = [points[:, 2]]
+    conflicts = np.zeros(len(points), np.int32)
+    for pose, k, depth, static in neighbours:
+        src_to_dst = np.linalg.inv(pose) @ src_c2w
+        xyz = points @ src_to_dst[:3, :3].T + src_to_dst[:3, 3]
+        z = xyz[:, 2]
+        u = np.rint(xyz[:, 0] * k.fx / z.clip(min_depth) + k.cx).astype(int)
+        v = np.rint(xyz[:, 1] * k.fy / z.clip(min_depth) + k.cy).astype(int)
+        in_view = (z >= min_depth) & (u >= 0) & (u < k.width) & (v >= 0) & (v < k.height)
+        u, v = u.clip(0, k.width-1), v.clip(0, k.height-1)
+        seen = depth[v, u]
+        valid = in_view & np.isfinite(seen) & (seen >= min_depth) & (seen <= max_depth)
+        if static is not None:
+            valid &= static[v, u]
+        # A substantially nearer neighbour measurement can be an occluder.
+        tolerance = np.maximum(0.015, 0.05 * z)
+        conflicts += valid & (seen > z + 2 * tolerance)
+        # Solve z_dst = (R * ray)_z * z_src + t_z for the new z_src.
+        factor = (z - src_to_dst[2, 3]) / points[:, 2]
+        consistent = valid & (np.abs(seen - z) <= tolerance) & (factor > 0.5)
+        candidate = (seen - src_to_dst[2, 3]) / factor.clip(0.5)
+        samples.append(np.where(consistent, candidate, np.nan))
+
+    support = np.isfinite(samples).sum(axis=0) - 1
+    keep = (conflicts < 2) | (support > 0)
+    fused = np.where(support >= 2, np.nanmedian(samples, axis=0), points[:, 2])
+    return points * (fused / points[:, 2])[:, None], keep, support
+
+
 def _build_static_depth_pointcloud(
     selected_frames: Sequence[int],
     frame_paths: dict[int, str],
@@ -303,26 +259,28 @@ def _build_static_depth_pointcloud(
     max_init_points: int = 200000,
     min_depth: float = 0.1,
     max_depth: float = 10.0,
+    fusion_stats: dict | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """Unproject static pixels from metric depth maps into a world-frame point cloud."""
     pixel_step = max(1, int(depth_stride))
     xyz_chunks: list[np.ndarray] = []
     rgb_chunks: list[np.ndarray] = []
 
-    for fidx in selected_frames:
-        depth_path = depth_by_frame.get(fidx)
-        if not depth_path:
+    @lru_cache(maxsize=5)
+    def load_depth(idx):
+        z = DepthImage.load(depth_by_frame[idx]).depth.astype(np.float32)
+        k = intrinsics_by_frame[idx]
+        if z.shape != (k.height, k.width):
+            z = np.asarray(Image.fromarray(z).resize((k.width, k.height), Image.NEAREST))
+        return z
+
+    for pos, fidx in enumerate(selected_frames):
+        if fidx not in depth_by_frame:
             continue
-        depth = DepthImage.load(depth_path).depth.astype(np.float32)
+        depth = load_depth(fidx)
         with Image.open(frame_paths[fidx]) as im:
             rgb_img = np.asarray(im.convert("RGB"), dtype=np.uint8)
         h, w = rgb_img.shape[:2]
-        if depth.shape != (h, w):
-            depth = np.asarray(
-                Image.fromarray(depth).resize((w, h), resample=Image.NEAREST),
-                dtype=np.float32,
-            )
-
         static_mask = static_masks_by_frame.get(fidx)
         if static_mask is None:
             static_mask = np.ones((h, w), dtype=bool)
@@ -361,8 +319,19 @@ def _build_static_depth_pointcloud(
         pts_cam = np.stack([x_cam, y_cam, z], axis=-1)
 
         c2w = c2w_by_frame[fidx]
-        pts_world = (pts_cam @ c2w[:3, :3].T) + c2w[:3, 3]
         colors = rgb_img[grid_y[valid], grid_x[valid]]
+        if fusion_stats is not None:
+            nearby = selected_frames[max(0, pos-2):pos+3]
+            neighbours = (
+                (c2w_by_frame[j], intrinsics_by_frame[j], load_depth(j), static_masks_by_frame.get(j))
+                for j in nearby if j != fidx and j in depth_by_frame
+            )
+            pts_cam, keep, support = _fuse_static_rays(pts_cam, c2w, neighbours, min_depth, max_depth)
+            fusion_stats["tested"] += len(keep)
+            fusion_stats["fused"] += int((support >= 2).sum())
+            fusion_stats["rejected"] += int((~keep).sum())
+            pts_cam, colors = pts_cam[keep], colors[keep]
+        pts_world = (pts_cam @ c2w[:3, :3].T) + c2w[:3, 3]
 
         xyz_chunks.append(pts_world)
         rgb_chunks.append(colors)
@@ -514,6 +483,8 @@ def build_colmap_dataset(
     max_depth: float = 10.0,
     mask_dilation_px: int = 15,
     write_static_masks: bool = True,
+    center_for_gw: bool = False,
+    fuse_depth: bool = False,
 ) -> ColmapDatasetSummary:
     """Construct a COLMAP binary dataset ready for Gaussian Wrapping."""
     frame_paths = _index_files_by_frame(frames_dir, _IMAGE_EXTENSIONS)
@@ -541,7 +512,27 @@ def build_colmap_dataset(
 
     mask_dirs, resolved_track_ids = _resolve_dynamic_mask_dirs(masks_dir, dynamic_track_ids)
     mask_indices_per_dir = [_index_files_by_frame(d, _IMAGE_EXTENSIONS) for d in mask_dirs]
-    emit_static_masks = bool(write_static_masks and mask_dirs)
+    # Keep source pixels and intrinsics untouched when lifting depth. GW's CUDA
+    # renderer and its geometry utilities assume a centred principal point.
+    # Translate the *training raster* by the same amount as its principal point.
+    # One common padded canvas preserves all rays and matches PatchMatch's H/W.
+    canvas_w = canvas_h = 0
+    for fidx in selected_frames:
+        with Image.open(frame_paths[fidx]) as im:
+            k = intrinsics_by_frame[fidx].resized(*im.size)
+        if not np.isfinite(k.to_matrix()).all() or min(k.fx, k.fy) <= 0:
+            raise ValueError(f"Invalid camera intrinsics for frame {fidx}")
+        intrinsics_by_frame[fidx] = k
+        if center_for_gw:
+            if not (-0.5 <= k.cx <= k.width - 0.5 and -0.5 <= k.cy <= k.height - 0.5):
+                raise ValueError(f"Principal point outside source raster on frame {fidx}")
+            canvas_w = max(canvas_w, int(np.ceil(k.width + abs(2*k.cx - k.width + 1))))
+            canvas_h = max(canvas_h, int(np.ceil(k.height + abs(2*k.cy - k.height + 1))))
+    padded = center_for_gw and any(
+        (k.width, k.height) != (canvas_w, canvas_h) for k in intrinsics_by_frame.values()
+    )
+    emit_static_masks = bool((write_static_masks and mask_dirs) or padded)
+    image_offsets = {}
     static_masks_out = (colmap_root / "static_masks") if emit_static_masks else None
     if static_masks_out is not None:
         static_masks_out.mkdir(parents=True, exist_ok=True)
@@ -556,23 +547,17 @@ def build_colmap_dataset(
 
     for img_id, fidx in enumerate(selected_frames, start=1):
         src_img = Path(frame_paths[fidx])
-        with Image.open(src_img) as im:
-            img_w, img_h = im.size
-        intr = intrinsics_by_frame[fidx]
-        # Rescale intrinsics if image resolution differs from intrinsics metadata.
-        if (intr.width, intr.height) != (img_w, img_h):
-            sx = img_w / float(intr.width)
-            sy = img_h / float(intr.height)
-            intr = CameraIntrinsics(
-                fx=intr.fx * sx,
-                fy=intr.fy * sy,
-                cx=intr.cx * sx,
-                cy=intr.cy * sy,
-                width=img_w,
-                height=img_h,
-            )
-            intrinsics_by_frame[fidx] = intr
-
+        source_k = intrinsics_by_frame[fidx]
+        img_w, img_h = source_k.width, source_k.height
+        intr = source_k
+        if center_for_gw:
+            intr = CameraIntrinsics(source_k.fx, source_k.fy, (canvas_w-1)/2,
+                                    (canvas_h-1)/2, canvas_w, canvas_h)
+        dx, dy = intr.cx - source_k.cx, intr.cy - source_k.cy
+        image_offsets[fidx] = [dx, dy]
+        # PIL's inverse affine samples the original raster at (u-dx, v-dy).
+        affine = (1., 0., -dx, 0., 1., -dy)
+        canvas = (intr.width, intr.height)
         cam_key = (
             round(float(intr.fx), 6),
             round(float(intr.fy), 6),
@@ -588,9 +573,19 @@ def build_colmap_dataset(
         else:
             cam_id = camera_key_to_id[cam_key]
 
-        dst_name = f"{fidx:06d}{src_img.suffix.lower()}"
+        dst_name = f"{fidx:06d}" + (".png" if padded else src_img.suffix.lower())
         dst_img = images_out / dst_name
-        if not dst_img.exists():
+        # Older cached datasets may contain a hardlink to the input frame.
+        # Never write through it when rebuilding for a different calibration.
+        if dst_img == src_img.resolve():
+            raise ValueError("COLMAP output must be separate from source frames")
+        dst_img.unlink(missing_ok=True)
+        if padded:
+            with Image.open(src_img) as im:
+                im.convert("RGB").transform(
+                    canvas, Image.Transform.AFFINE, affine, Image.Resampling.BILINEAR
+                ).save(dst_img)
+        else:
             try:
                 os.link(src_img, dst_img)
             except OSError:
@@ -613,11 +608,17 @@ def build_colmap_dataset(
             )
             static_mask = ~dynamic_mask
             static_masks_by_frame[fidx] = static_mask
-            if static_masks_out is not None:
-                mask_png = Image.fromarray((static_mask.astype(np.uint8) * 255), mode="L")
-                mask_png.save(static_masks_out / f"{fidx:06d}.png")
+        if static_masks_out is not None:
+            mask_png = (Image.fromarray(static_mask.astype(np.uint8) * 255)
+                        if write_static_masks and mask_dirs else Image.new("L", (img_w, img_h), 255))
+            if padded:
+                warped = mask_png.transform(canvas, Image.Transform.AFFINE, affine, Image.Resampling.BILINEAR)
+                # Do not supervise padding or pixels interpolated across a moving boundary.
+                mask_png = warped.point([0] * 255 + [255])
+            mask_png.save(static_masks_out / f"{fidx:06d}.png")
 
     depth_by_frame = _index_files_by_frame(depth_dir, (".png",)) if depth_dir else {}
+    fusion_stats = {"tested": 0, "fused": 0, "rejected": 0} if fuse_depth else None
     point_source = "depth_unprojection"
     if depth_by_frame:
         xyz, rgb = _build_static_depth_pointcloud(
@@ -627,6 +628,7 @@ def build_colmap_dataset(
             intrinsics_by_frame=intrinsics_by_frame,
             depth_by_frame=depth_by_frame,
             static_masks_by_frame=static_masks_by_frame,
+            fusion_stats=fusion_stats,
             depth_stride=depth_stride,
             voxel_size=voxel_size,
             max_init_points=max_init_points,
@@ -656,6 +658,8 @@ def build_colmap_dataset(
         "num_images": len(colmap_images),
         "num_points3d": int(xyz.shape[0]),
         "point_source": point_source,
+        "training_offsets_xy": image_offsets,
+        "depth_consistency": fusion_stats,
         "dynamic_track_ids": list(resolved_track_ids),
         "mask_dilation_px": int(mask_dilation_px),
         "selected_frame_indices": list(selected_frames),

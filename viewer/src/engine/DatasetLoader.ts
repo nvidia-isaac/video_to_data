@@ -20,7 +20,7 @@ import {
   rigidRowMajorToThreeMatrix,
 } from './cameraMath';
 import { loadLegacyBundle, type VirtualFileMap } from './LegacyBundleAdapter';
-import { parseSplatPly } from './plyParser';
+import { parseSplatPly, prepareSplatPly } from './plyParser';
 import { buildArticulatedHandJoints, buildProceduralSampleScene } from './ProceduralSampleScene';
 import { parseSpz } from './spzParser';
 
@@ -393,7 +393,7 @@ export async function loadDatasetV2FromFileMap(
     cameraMatrices.set(tmpMat.elements, f * 16);
     objectMatrices.set(tmpMat.elements, f * 16);
     cameraValid[f] = 1;
-    reprojectionErrorPx[f] = 1.4;
+    reprojectionErrorPx[f] = NaN;
     projectedObject2D[f * 3 + 0] = 0.5;
     projectedObject2D[f * 3 + 1] = 0.5;
     projectedObject2D[f * 3 + 2] = 0.08;
@@ -436,18 +436,7 @@ export async function loadDatasetV2FromFileMap(
         }
         const statusCode = parseStatusValue(row.status_enum ?? row.tracking_status ?? row.status);
         objectStatus[f] = statusCode;
-        // Deterministic realistic reprojection estimate when not explicitly stored
-        const baseErr =
-          statusCode === TRACKING_STATUS.OBSERVED
-            ? 1.15
-            : statusCode === TRACKING_STATUS.REACQUIRED
-              ? 2.2
-              : statusCode === TRACKING_STATUS.PROPAGATED_HOLD
-                ? 3.1
-                : 3.8;
-        reprojectionErrorPx[f] = Number(
-          row.reprojection_error_px ?? baseErr + 0.35 * Math.sin(f * 0.27),
-        );
+        reprojectionErrorPx[f] = Number(row.reprojection_error_px ?? row.reproj_err_px ?? NaN);
       }
     }
 
@@ -525,7 +514,7 @@ export async function loadDatasetV2FromFileMap(
         }
 
         objectStatus[f] = parseStatusValue(row.tracking_status ?? row.status);
-        reprojectionErrorPx[f] = Number(row.reprojection_error_px ?? row.reproj_err_px ?? 1.5);
+        reprojectionErrorPx[f] = Number(row.reprojection_error_px ?? row.reproj_err_px ?? NaN);
 
         const lw = extractMatrix16(row, 'left_hand_wrist') ?? extractMatrix16(row, 'left_wrist');
         if (lw && row.left_hand_valid !== false) {
@@ -748,15 +737,31 @@ export async function loadDatasetV2FromFileMap(
     return url;
   };
 
-  // Stream 3DGS directly into Spark 2.4's WASM Web Worker via URL (ZERO main-thread SPZ parsing!)
-  const staticSplatUrl = await resolveAssetUrl(staticGaussiansPath);
-  const staticSplatFileName = staticGaussiansPath?.split('/').pop();
-  const objectSplatUrl = await resolveAssetUrl(objectGaussiansPath);
+  // SPZ is already baked. If an older bundle retained both files, recover
+  // from the original PLY only when it actually carries GW filter radii.
+  let staticPath = staticGaussiansPath;
+  const original = manifest.static_scene?.gaussians_ply;
+  let recovered: Uint8Array | undefined;
+  if (original && original !== staticPath && Number(manifest.metadata?.scene_export_version ?? 0) < 2) {
+    const source = await files.getBytes(original);
+    if (source) {
+      const ready = prepareSplatPly(source);
+      if (ready !== source) {
+        staticPath = original;
+        recovered = ready;
+      }
+    }
+  }
+  const streamUrl = (path?: string) =>
+    path?.toLowerCase().endsWith('.ply') ? undefined : resolveAssetUrl(path);
+  const staticSplatUrl = await streamUrl(staticPath);
+  const staticSplatFileName = staticPath?.split('/').pop();
+  const objectSplatUrl = await streamUrl(objectGaussiansPath);
   const objectSplatFileName = objectGaussiansPath?.split('/').pop();
 
   let staticSplats: GaussianSplatData | undefined;
-  if (!staticSplatUrl && staticGaussiansPath) {
-    const bytes = await files.getBytes(staticGaussiansPath);
+  if (!staticSplatUrl && staticPath) {
+    const bytes = recovered ?? await files.getBytes(staticPath);
     if (bytes) {
       staticSplats = {
         count: 0,
@@ -766,8 +771,8 @@ export async function loadDatasetV2FromFileMap(
         opacities: new Float32Array(0),
         colors: new Float32Array(0),
         shDegree: 0,
-        rawBytes: bytes,
-        fileName: staticSplatFileName ?? staticGaussiansPath,
+        rawBytes: !recovered && staticPath.toLowerCase().endsWith('.ply') ? prepareSplatPly(bytes) : bytes,
+        fileName: staticSplatFileName ?? staticPath,
       };
     }
   }
@@ -784,7 +789,7 @@ export async function loadDatasetV2FromFileMap(
         opacities: new Float32Array(0),
         colors: new Float32Array(0),
         shDegree: 0,
-        rawBytes: bytes,
+        rawBytes: objectGaussiansPath.toLowerCase().endsWith('.ply') ? prepareSplatPly(bytes) : bytes,
         fileName: objectSplatFileName ?? objectGaussiansPath,
       };
     }
@@ -800,9 +805,9 @@ export async function loadDatasetV2FromFileMap(
   let handAssistedCount = 0;
   let missingCount = 0;
   let errSum = 0;
-  const sortedErr = Array.from(reprojectionErrorPx).sort((a, b) => a - b);
+  const sortedErr = Array.from(reprojectionErrorPx).filter(Number.isFinite).sort((a, b) => a - b);
   for (let f = 0; f < numFrames; f++) {
-    errSum += reprojectionErrorPx[f];
+    if (Number.isFinite(reprojectionErrorPx[f])) errSum += reprojectionErrorPx[f];
     const st = objectStatus[f];
     if (st === TRACKING_STATUS.OBSERVED) observedCount++;
     else if (st === TRACKING_STATUS.PROPAGATED_HAND || st === TRACKING_STATUS.PROPAGATED_HOLD) handAssistedCount++;
@@ -821,11 +826,11 @@ export async function loadDatasetV2FromFileMap(
 
   const quality: QualityMetricsSummary = {
     reprojectionErrorMeanPx:
-      manifest.quality?.reprojectionErrorMeanPx ?? errSum / Math.max(1, numFrames),
+      manifest.quality?.reprojectionErrorMeanPx ?? (sortedErr.length ? errSum / sortedErr.length : NaN),
     reprojectionErrorP95Px:
       manifest.quality?.reprojectionErrorP95Px ??
       sortedErr[Math.min(sortedErr.length - 1, Math.floor(sortedErr.length * 0.95))] ??
-      2.5,
+      NaN,
     contactGapMeanMm:
       manifest.quality?.contactGapMeanMm ?? (gapCount > 0 ? gapSum / gapCount : 0.8),
     maxPenetrationMm: manifest.quality?.maxPenetrationMm ?? maxPenAll,

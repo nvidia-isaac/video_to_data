@@ -99,9 +99,8 @@ def solve_global_scale_detailed(
 
     Combines ViPE4D's internal static mask with an optional external static mask
     loader (e.g. from SAM person/arm/hand exclusion) via logical AND so dynamic
-    foreground does not bias the scale estimate. Falls back to all valid pixels
-    on a frame if fewer than ``min_pixels`` static pixels overlap with valid
-    reference depth.
+    foreground does not bias the scale estimate. When external exclusion is
+    specified, never fall back to a foreground-only scale.
 
     Returns ``(scale, details)`` where ``details["scale_aligned"]`` is ``False``
     whenever no frame had at least ``min_pixels`` valid depth overlap.
@@ -152,7 +151,7 @@ def solve_global_scale_detailed(
 
         if combined_static is not None:
             static_valid = base_valid & combined_static
-            if int(static_valid.sum()) >= min_pixels:
+            if external_static_mask_loader is not None or int(static_valid.sum()) >= min_pixels:
                 valid = static_valid
 
         if int(valid.sum()) < min_pixels:
@@ -210,9 +209,8 @@ def solve_global_scale(
 
     Prefers static pixels (where ViPE4D's dynamic probability < 0.5, optionally
     intersected with ``external_static_mask_loader``) so fast-moving egocentric
-    hands and manipulated objects do not bias the scale estimate. Falls back to
-    all valid pixels on a frame if fewer than ``min_pixels`` static pixels
-    overlap with valid reference depth.
+    hands and manipulated objects do not bias the scale estimate. External
+    exclusion masks are strict even if fewer than ``min_pixels`` static pixels remain.
     """
     scale, info = solve_global_scale_detailed(
         frame_indices=frame_indices,
@@ -252,16 +250,97 @@ def _scale_intrinsics_to_hw(
         return intrinsics
     if intrinsics.width == tgt_w and intrinsics.height == tgt_h:
         return intrinsics
-    sx = float(tgt_w) / float(intrinsics.width) if intrinsics.width > 0 else 1.0
-    sy = float(tgt_h) / float(intrinsics.height) if intrinsics.height > 0 else 1.0
-    return CameraIntrinsics(
-        fx=float(intrinsics.fx) * sx,
-        fy=float(intrinsics.fy) * sy,
-        cx=float(intrinsics.cx) * sx,
-        cy=float(intrinsics.cy) * sy,
-        width=tgt_w,
-        height=tgt_h,
-    )
+    return intrinsics.resized(tgt_w, tgt_h)
+
+
+def _prepare_prior(prior, calibration, frame_ids, load_static):
+    """Called after Pi4, immediately before ViPE's +0.5 conversion and dense BA."""
+    n, h, w = prior.depth.shape
+    if load_static is not None:
+        if len(frame_ids) != n:
+            raise ValueError("Static mask frame IDs and ViPE prior length disagree")
+        # Keep Pi4's predictions for pixels outside the explicit exclusions.
+        prior.dynamic = prior.dynamic.copy()
+        # ViPE's camera fallback checks the cached track probabilities separately.
+        prior.tracks_dynamic = prior.tracks_dynamic.copy()
+        for i, frame_id in enumerate(frame_ids):
+            static = load_static(frame_id)
+            if static is not None:
+                dynamic = cv2.resize((~static).astype(np.float32), (w, h), interpolation=cv2.INTER_AREA)
+                prior.dynamic[i][dynamic > 0] = 1.
+                u, v = prior.tracks_2d[i].T
+                inside = (u >= 0) & (v >= 0) & (u <= w-1) & (v <= h-1)
+                x, y = np.rint(prior.tracks_2d[i, inside]).astype(int).T
+                excluded = np.flatnonzero(inside)[dynamic[y, x] > 0]
+                prior.tracks_dynamic[i, excluded] = 1.
+    if calibration is None:
+        return prior.shared_intrinsics()
+    k = calibration.resized(w, h)
+    return np.array([k.fx, k.fy, k.cx, k.cy], dtype=np.float32)
+
+
+def _static_observations(prior, calibration):
+    """Re-index the first-frame grid in original image pixels after SAM exclusion."""
+    _, h, w = prior.depth.shape
+    pixels = prior.tracks_2d.astype(np.float64)
+    u, v = pixels.transpose(2, 0, 1)
+    visible = ((prior.tracks_visibility >= .5) & np.isfinite(pixels).all(-1)
+               & (u >= 0) & (v >= 0) & (u <= w-1) & (v <= h-1))
+    x, y = np.rint(np.where(visible[..., None], pixels, 0)).astype(int).transpose(2, 0, 1)
+    dynamic = prior.dynamic[np.arange(len(x))[:, None], y, x]
+    # A moved object must not become a static landmark when it comes to rest.
+    static = (dynamic < .5) & (prior.tracks_dynamic < .5)
+    keep = (visible.sum(axis=0) >= 4) & (~visible | static).all(axis=0)
+    ratio = np.array([calibration.width / w, calibration.height / h])
+    return (pixels[:, keep] + .5) * ratio - .5, visible[:, keep]
+
+
+def _transfer_report(poses, k, observations):
+    """Triangulate on even frames and measure transfer to odd frames at source resolution.
+
+    This tests the exported poses against Pi4 tracks; it is not ground truth.
+    Exclude ill-conditioned rays, e.g. a stationary camera or pure rotation.
+    """
+    xy, visible = observations
+    report = {"tracks": 0, "samples": 0, "p50_px": None, "p95_px": None}
+    if not xy.shape[1] or len(poses) < 4:
+        return report
+    fit = visible & (np.arange(len(poses))[:, None] % 2 == 0)
+    uv = np.where(fit[..., None], xy, 0.)
+    rays = np.concatenate([(uv - [k.cx, k.cy]) / [k.fx, k.fy], np.ones_like(uv[..., :1])], -1)
+    rays /= np.linalg.norm(rays, axis=-1, keepdims=True)
+    rays = np.einsum("tij,tnj->tni", poses[:, :3, :3], rays)
+    centers = poses[:, :3, 3]
+    # Sum perpendicular distances to unit world rays without forming T*N*3*3 matrices.
+    lhs = fit.sum(0)[:, None, None] * np.eye(3) - np.einsum("tn,tni,tnj->nij", fit, rays, rays)
+    rhs = fit.T @ centers - np.einsum("tn,tni->ni", fit * np.einsum("tni,ti->tn", rays, centers), rays)
+    eig = np.linalg.eigvalsh(lhs)
+    good = (fit.sum(0) >= 2) & (eig[:, 0] > 1e-5 * eig[:, 2])
+    if not good.any():
+        return report
+    world = np.linalg.solve(lhs[good], rhs[good, :, None])[..., 0]
+    ti, point = np.nonzero((visible & ~fit)[:, good])
+    if len(ti):
+        local = np.einsum("tji,tj->ti", poses[ti, :3, :3], world[point] - centers[ti])
+        proj = local[:, :2] / local[:, 2:].clip(1e-8) * [k.fx, k.fy] + [k.cx, k.cy]
+        errors = np.linalg.norm(proj - xy[:, good][ti, point], axis=-1)
+        errors = np.where(local[:, 2] > 0, errors, np.hypot(k.width, k.height))
+        report.update(tracks=int(np.unique(point).size), samples=len(ti),
+                      p50_px=float(np.median(errors)), p95_px=float(np.percentile(errors, 95)))
+    return report
+
+
+def _validate_calibration(calibration, estimates, n):
+    """Reject mismatched Pi4 fallback cameras before publishing any poses."""
+    if len(estimates) != n or not n:
+        raise ValueError("ViPE4D did not return one calibrated camera per frame")
+    for i, actual in enumerate(estimates):
+        expected = calibration.resized(actual.width, actual.height)
+        if not np.allclose(actual.to_matrix(), expected.to_matrix(), atol=0.01, rtol=1e-5):
+            raise ValueError(
+                f"ViPE4D returned incompatible intrinsics at frame {i}. "
+                "Check fixed-K BA and the Pi4 fallback before exporting metric poses."
+            )
 
 
 def _extract_frame_intrinsics(
@@ -550,6 +629,10 @@ def run_vipe4d_stream(
             f"pipeline.output.save_artifacts={'true' if persist_artifacts else 'false'}",
             "pipeline.output.save_viz=false",
         ]
+        # The fixed camera is shared by the hand/depth anchor and every downstream
+        # stage. A fallback to Pi4's independently estimated K breaks this contract.
+        if known_intrinsics is not None:
+            overrides.append("pipeline.slam.optimize_intrinsics=false")
         if pi4_weights is not None:
             overrides.append(f"pipeline.prior.pi4.weights={pi4_weights}")
         if os.environ.get("PI4_PYTHON"):
@@ -560,6 +643,28 @@ def run_vipe4d_stream(
         cfg = parse_typed_config("default", hydra_args=overrides)
         pipeline = make_pipeline(cfg.pipeline)
         pipeline.return_output_streams = True
+        observations = None
+        if known_intrinsics is not None or static_masks_dir is not None:
+            if not hasattr(pipeline, "v2d_prepare_prior"):
+                raise RuntimeError(
+                    "ViPE4D is missing the calibration hook. Rebuild v2d_vipe4d or run "
+                    "python -m v2d.vipe4d.lib.apply_calibration_patch /path/to/vipe"
+                )
+            frame_ids = []
+            if static_masks_dir is not None:
+                raw_ids = [int(f.raw_frame_idx) for f in cached_stream]
+                frame_ids = (frame_idx_resolver.resolve_all(raw_ids)
+                             if hasattr(frame_idx_resolver, "resolve_all")
+                             else [frame_idx_resolver(i) for i in raw_ids])
+
+            def prepare_prior(prior):
+                nonlocal observations
+                params = _prepare_prior(prior, known_intrinsics, frame_ids, _static_mask_loader(static_masks_dir))
+                if known_intrinsics is not None:
+                    observations = _static_observations(prior, known_intrinsics)
+                return params
+
+            pipeline.v2d_prepare_prior = prepare_prior
 
         result = pipeline.run(cached_stream)
         if not result.output_streams:
@@ -594,6 +699,8 @@ def run_vipe4d_stream(
         else:
             frame_indices = [int(frame_idx_resolver(raw_idx)) for raw_idx in raw_frame_indices]
 
+        if known_intrinsics is not None:
+            _validate_calibration(known_intrinsics, est_intrinsics_list, len(frame_indices))
         estimated_intrinsics: CameraIntrinsics | None = None
         if est_intrinsics_list:
             estimated_intrinsics = CameraIntrinsics(
@@ -642,6 +749,11 @@ def run_vipe4d_stream(
                     )
                 c2w = apply_translation_scale(c2w, scale)
 
+        if not np.all(np.isfinite(c2w)):
+            raise ValueError("Non-finite ViPE4D camera poses")
+        transfer = (_transfer_report(c2w, known_intrinsics, observations)
+                    if observations is not None else None)
+
         write_slam_outputs(
             frame_indices=frame_indices,
             c2w_poses=c2w,
@@ -668,6 +780,8 @@ def run_vipe4d_stream(
             output_intrinsics_path=output_intrinsics_path,
             scale_alignment=scale_info,
         )
+        report["static_track_transfer"] = transfer
+        report["fixed_intrinsics"] = known_intrinsics is not None
         if report["focal_drift_warning"]:
             msg = (
                 f"[vipe4d] WARNING: estimated focal length drifted by "

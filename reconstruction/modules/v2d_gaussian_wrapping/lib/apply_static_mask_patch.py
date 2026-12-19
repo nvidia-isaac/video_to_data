@@ -28,27 +28,12 @@ _LOSS_ANCHOR = """        # Rendering loss
         ssim_value = fused_ssim(image.unsqueeze(0), gt_image.unsqueeze(0), padding="valid")
         loss = (1.0 - opt.lambda_dssim) * Ll1 + opt.lambda_dssim * (1.0 - ssim_value)"""
 
-_LOSS_REPLACEMENT = """        # [V2D_STATIC_MASK_PATCH] Unbiased static-mask loss (exposure before mask, eroded SSIM, mask-normalized)
-        v2d_static_mask = None
-        if getattr(args, "static_masks_dir", None):
-            if not hasattr(viewpoint_cam, "_v2d_static_mask_cache"):
-                _mask_tensor = None
-                for _ext in (".png", ".jpg", ".jpeg"):
-                    _cand = os.path.join(args.static_masks_dir, viewpoint_cam.image_name + _ext)
-                    if os.path.isfile(_cand):
-                        from PIL import Image as _PILImage
-                        _m_im = _PILImage.open(_cand).convert("L")
-                        _target_hw = (int(image.shape[1]), int(image.shape[2]))
-                        if _m_im.size != (_target_hw[1], _target_hw[0]):
-                            _m_im = _m_im.resize((_target_hw[1], _target_hw[0]), resample=_PILImage.NEAREST)
-                        _m_arr = (np.asarray(_m_im, dtype=np.float32) > 127.5).astype(np.float32)
-                        _mask_tensor = torch.from_numpy(_m_arr).unsqueeze(0)
-                        break
-                viewpoint_cam._v2d_static_mask_cache = _mask_tensor
-            if viewpoint_cam._v2d_static_mask_cache is not None:
-                v2d_static_mask = viewpoint_cam._v2d_static_mask_cache.cuda()
-
-        # Rendering loss
+_LOSS_REPLACEMENT = """        # [V2D_STATIC_MASK_PATCH] v2
+        from v2d.gaussian_wrapping.lib.static_supervision import (
+            interior, masked_mean, masked_photometric, static_mask,
+        )
+        viewpoint_cam._static_masks_dir = args.static_masks_dir
+        v2d_static_mask = static_mask(viewpoint_cam, args.static_masks_dir, image)
         if v2d_static_mask is None:
             if args.decoupled_appearance or args.exposure_compensation:
                 Ll1 = L1_loss_appearance(image, gt_image, gaussians, viewpoint_cam.uid)
@@ -57,128 +42,112 @@ _LOSS_REPLACEMENT = """        # [V2D_STATIC_MASK_PATCH] Unbiased static-mask lo
             ssim_value = fused_ssim(image.unsqueeze(0), gt_image.unsqueeze(0), padding="valid")
             loss = (1.0 - opt.lambda_dssim) * Ll1 + opt.lambda_dssim * (1.0 - ssim_value)
         else:
-            _valid_px = v2d_static_mask.sum().clamp_min(1.0)
-            image_for_loss = image * v2d_static_mask
-            gt_for_loss = gt_image * v2d_static_mask
+            appearance = None
             if args.decoupled_appearance or args.exposure_compensation:
-                # Apply affine appearance transform on full render BEFORE masking so dynamic
-                # zeros never bias exposure offset/gain estimation.
-                _exp = gaussians.get_exposure_from_name(viewpoint_cam.image_name) if hasattr(gaussians, "get_exposure_from_name") else None
-                if _exp is not None:
-                    _img_exp = torch.matmul(image.permute(1, 2, 0), _exp[:3, :3]).permute(2, 0, 1) + _exp[:3, 3, None, None]
-                    Ll1 = (torch.abs(_img_exp - gt_image) * v2d_static_mask).sum() / (_valid_px * float(image.shape[0]))
-                else:
-                    Ll1 = L1_loss_appearance(image_for_loss, gt_for_loss, gaussians, viewpoint_cam.uid) * (float(v2d_static_mask.numel()) / _valid_px)
-            else:
-                Ll1 = (torch.abs(image - gt_image) * v2d_static_mask).sum() / (_valid_px * float(image.shape[0]))
-            # Erode mask by 5 px so 11x11 fused_ssim windows never straddle hard mask edges.
-            _eroded = 1.0 - torch.nn.functional.max_pool2d(1.0 - v2d_static_mask.unsqueeze(0), kernel_size=11, stride=1, padding=5).squeeze(0)
-            _ssim_px = _eroded.sum().clamp_min(1.0)
-            _ssim_raw = fused_ssim(image_for_loss.unsqueeze(0), gt_for_loss.unsqueeze(0), padding="valid")
-            _static_frac = (_ssim_px / float(v2d_static_mask.numel())).clamp_min(1e-3)
-            # Re-normalize (1 - SSIM) by static interior fraction so occluded frames keep full weight.
-            _dssim = ((1.0 - _ssim_raw) / _static_frac).clamp(0.0, 1.0)
-            loss = (1.0 - opt.lambda_dssim) * Ll1 + opt.lambda_dssim * _dssim"""
+                def appearance(image_for_loss):
+                    return L1_loss_appearance(image_for_loss, gt_image, gaussians,
+                                              viewpoint_cam.uid, return_transformed_image=True)
+            loss = masked_photometric(image, gt_image, v2d_static_mask, opt.lambda_dssim,
+                                      fused_ssim, appearance)"""
 
+_EARLY_MEAN = "torch.where(valid_points.squeeze(), normal_error_map, torch.zeros_like(normal_error_map)).mean()"
 _DEPTH_NORMAL_ANCHOR = """            depth_normal_loss = depth_normal_loss.mean()"""
-
-_DEPTH_NORMAL_REPLACEMENT = """            if v2d_static_mask is not None and depth_normal_loss.ndim >= 2:
-                _dn_mask = v2d_static_mask.squeeze(0)
-                depth_normal_loss = (depth_normal_loss * _dn_mask).sum() / _dn_mask.sum().clamp_min(1.0)
+_DEPTH_NORMAL_REPLACEMENT = """            if v2d_static_mask is not None:
+                # Normals depend on a cross of adjacent depths. Exclude the halo too.
+                _dn_mask = interior(v2d_static_mask, 1)[0]
+                if args.mask_depth_normal:
+                    _dn_mask = _dn_mask & valid_points.squeeze(0)
+                depth_normal_loss = masked_mean(depth_normal_loss, _dn_mask)
             else:
                 depth_normal_loss = depth_normal_loss.mean()"""
 
 _CLI_ANCHOR = """    parser.add_argument("--wandb_name", type=str, default=None)"""
-
-_CLI_REPLACEMENT = """    parser.add_argument("--wandb_name", type=str, default=None)
-    parser.add_argument("--static_masks_dir", type=str, default=None)"""
+_CLI_REPLACEMENT = _CLI_ANCHOR + '\n    parser.add_argument("--static_masks_dir", type=str, default=None)'
 
 
 def is_patched(train_py: Path) -> bool:
-    """Return True if ``train.py`` already carries the V2D static-mask patch."""
-    if not train_py.is_file():
+    return train_py.is_file() and _SENTINEL + " v2" in train_py.read_text(encoding="utf-8")
+
+
+def _patch(path, transform):
+    if not path.is_file():
         return False
-    return _SENTINEL in train_py.read_text(encoding="utf-8", errors="ignore")
-
-
-def patch_train_py(train_py: Path) -> bool:
-    """Apply the static-mask patch to ``gaussian_wrapping/train.py``.
-
-    Returns ``True`` if the file was modified, ``False`` if already patched.
-    """
-    if not train_py.is_file():
-        raise FileNotFoundError(f"Gaussian Wrapping train.py not found: {train_py}")
-
-    raw = train_py.read_bytes()
-    newline = "\r\n" if b"\r\n" in raw else "\n"
-    text = raw.decode("utf-8").replace("\r\n", "\n")
-
-    if _SENTINEL in text:
+    raw = path.read_bytes()
+    text = raw.decode().replace("\r\n", "\n")
+    if _SENTINEL + " v2" in text:
         return False
-
-    for name, anchor in (
-        ("rendering loss", _LOSS_ANCHOR),
-        ("depth-normal mean", _DEPTH_NORMAL_ANCHOR),
-        ("CLI parser", _CLI_ANCHOR),
-    ):
-        if anchor not in text:
-            raise RuntimeError(
-                f"Could not locate {name} anchor in {train_py}; upstream Gaussian Wrapping may have changed."
-            )
-
-    text = text.replace(_LOSS_ANCHOR, _LOSS_REPLACEMENT, 1)
-    text = text.replace(_DEPTH_NORMAL_ANCHOR, _DEPTH_NORMAL_REPLACEMENT, 1)
-    text = text.replace(_CLI_ANCHOR, _CLI_REPLACEMENT, 1)
-
-    train_py.write_bytes(text.replace("\n", newline).encode("utf-8"))
+    out = transform(text)
+    if b"\r\n" in raw:
+        out = out.replace("\n", "\r\n")
+    path.write_bytes(out.encode())
     return True
 
 
+def _replace(text, anchor, replacement, count=1):
+    if text.count(anchor) != count:
+        raise RuntimeError(f"Unexpected Gaussian Wrapping source for {anchor[:65]!r}. Check the pinned revision.")
+    return text.replace(anchor, replacement)
+
+
+def patch_train_py(train_py: Path) -> bool:
+    if not train_py.is_file():
+        raise FileNotFoundError(train_py)
+
+    def transform(text):
+        if _SENTINEL in text:  # Upgrade an existing editable v1 installation.
+            start = text.index("        " + _SENTINEL)
+            end = text.index("\n", text.index("opt.lambda_dssim * _dssim", start))
+            text = text[:start] + _LOSS_REPLACEMENT + text[end:]
+            start = text.index("            if v2d_static_mask is not None and depth_normal_loss.ndim")
+            end = text.index("\n", text.index("depth_normal_loss = depth_normal_loss.mean()", start))
+            text = text[:start] + _DEPTH_NORMAL_REPLACEMENT + text[end:]
+        else:
+            text = _replace(text, _LOSS_ANCHOR, _LOSS_REPLACEMENT)
+            text = _replace(text, _DEPTH_NORMAL_ANCHOR, _DEPTH_NORMAL_REPLACEMENT)
+            text = _replace(text, _CLI_ANCHOR, _CLI_REPLACEMENT)
+        if "normal_error_map" in text:
+            # Preserve upstream weighting when SAM is disabled.
+            text = _replace(text, _EARLY_MEAN, _EARLY_MEAN.removesuffix(".mean()") +
+                            "\n                if v2d_static_mask is None:\n"
+                            "                    depth_normal_loss = depth_normal_loss.mean()")
+        return text
+
+    return _patch(train_py, transform)
+
+
+def patch_multiview_py(path: Path) -> bool:
+    def transform(text):
+        anchor = "            weights[~d_mask] = 0"
+        insert = """            # [V2D_STATIC_MASK_PATCH] v2
+            from v2d.gaussian_wrapping.lib.static_supervision import mask_correspondences
+            d_mask = mask_correspondences(d_mask, viewpoint_cam, nearest_cam,
+                                          pts_in_nearest_cam, self.patch_size)
+"""
+        # Both PatchMatch and PatchMatchFast use this gate before geometry and NCC.
+        return _replace(text, anchor, insert + anchor, count=2)
+    return _patch(path, transform)
+
+
 def patch_texture_mesh_py(texture_mesh_py: Path) -> bool:
-    """Apply ``--static_masks_dir`` exclusion to ``gaussian_wrapping/texture_mesh.py``.
-
-    Prevents the 1000-step mesh vertex-color refinement pass from baking
-    unmasked dynamic hands/objects back onto the static scene mesh.
-    """
-    if not texture_mesh_py.is_file():
-        return False
-    raw = texture_mesh_py.read_bytes()
-    newline = "\r\n" if b"\r\n" in raw else "\n"
-    text = raw.decode("utf-8").replace("\r\n", "\n")
-    if _SENTINEL in text:
-        return False
-
-    changed = False
-    # Inject CLI flag alongside --n_iter.
-    cli_anchor = 'parser.add_argument("--n_iter"'
-    if cli_anchor in text:
-        idx = text.index(cli_anchor)
-        line_end = text.index("\n", idx)
-        text = (
-            text[: line_end + 1]
-            + f"    {_SENTINEL}\n"
-            + '    parser.add_argument("--static_masks_dir", type=str, default=None)\n'
-            + text[line_end + 1 :]
-        )
-        changed = True
-
-    # Mask L1 loss in texture refinement loop if standard l1_loss(image, gt_image) pattern exists.
-    for loss_pat in ("l1_loss(image, gt_image)", "l1_loss(rendered, gt_image)", "F.l1_loss(image, gt_image)"):
-        if loss_pat in text:
-            render_var = "rendered" if "rendered" in loss_pat else "image"
-            helper = (
-                "((torch.abs(" + render_var + " - gt_image) * "
-                "viewpoint_cam._v2d_tex_mask.cuda()).sum() / "
-                "(viewpoint_cam._v2d_tex_mask.sum().clamp_min(1.0) * float(gt_image.shape[0])) "
-                "if getattr(viewpoint_cam, '_v2d_tex_mask', None) is not None else " + loss_pat + ")"
-            )
-            text = text.replace(loss_pat, helper, 1)
-            changed = True
-            break
-
-    if changed:
-        texture_mesh_py.write_bytes(text.replace("\n", newline).encode("utf-8"))
-    return changed
+    def transform(text):
+        if _SENTINEL in text:
+            text = text.replace(_SENTINEL, _SENTINEL + " v2", 1)
+        else:
+            end = text.index("\n", text.index('parser.add_argument("--n_iter"'))
+            text = text[:end] + '\n    # [V2D_STATIC_MASK_PATCH] v2\n    parser.add_argument("--static_masks_dir", type=str, default=None)' + text[end:]
+        anchor = "        Ll1 = l1_loss(mesh_rgb, gt_image)"
+        if "mesh_rgb" in text:
+            start = text.index(anchor)
+            end = text.index("\n", text.index("        loss = ", start))
+            original = "\n".join("    " + line for line in text[start:end].splitlines())
+            text = text[:start] + """        from v2d.gaussian_wrapping.lib.static_supervision import static_mask, masked_photometric
+        valid = static_mask(cameras[viewpoint_idx], args.static_masks_dir, mesh_rgb)
+        if valid is not None:
+            loss = masked_photometric(mesh_rgb, gt_image, valid, args.lambda_dssim, fused_ssim)
+        else:
+""" + original + text[end:]
+        return text
+    return _patch(texture_mesh_py, transform)
 
 
 def patch_simple_knn_cfloat(simple_knn_cu: Path) -> bool:
@@ -304,6 +273,7 @@ def main() -> None:
     )
     args = parser.parse_args()
     train_py = args.root / "gaussian_wrapping" / "train.py"
+    patch_multiview_py(train_py.parent / "regularization" / "multiview_gggs.py")
     changed = patch_train_py(train_py)
     status = "patched" if changed else "already patched"
     print(f"[v2d_gaussian_wrapping] {train_py}: {status}")

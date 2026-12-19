@@ -95,8 +95,8 @@ export async function loadLegacyBundle(
     fy,
     cx,
     cy,
-    width: Math.max(2, Math.round(cx * 2)),
-    height: Math.max(2, Math.round(cy * 2)),
+    width: Math.max(2, Number(npz['camera_image_size']?.data[0] ?? npz['image_size']?.data[1] ?? Math.round(cx * 2))),
+    height: Math.max(2, Number(npz['camera_image_size']?.data[1] ?? npz['image_size']?.data[0] ?? Math.round(cy * 2))),
     near: 0.02,
     far: 80,
   };
@@ -105,7 +105,7 @@ export async function loadLegacyBundle(
   const cameraValid = new Uint8Array(numFrames);
   const objectMatrices = new Float32Array(numFrames * 16);
   const objectStatus = new Uint8Array(numFrames);
-  const reprojectionErrorPx = new Float32Array(numFrames);
+  const reprojectionErrorPx = new Float32Array(numFrames).fill(NaN);
   const projectedObject2D = new Float32Array(numFrames * 3);
 
   const leftHandWristMatrices = new Float32Array(numFrames * 16);
@@ -154,11 +154,9 @@ export async function loadLegacyBundle(
     if (objIsValid) {
       objectStatus[f] = TRACKING_STATUS.OBSERVED;
       observedCount++;
-      reprojectionErrorPx[f] = 1.8;
     } else {
       objectStatus[f] = TRACKING_STATUS.MISSING;
       missingCount++;
-      reprojectionErrorPx[f] = 0;
     }
 
     // Left hand
@@ -289,8 +287,8 @@ export async function loadLegacyBundle(
   };
 
   const quality: QualityMetricsSummary = {
-    reprojectionErrorMeanPx: 1.8,
-    reprojectionErrorP95Px: 3.5,
+    reprojectionErrorMeanPx: NaN,
+    reprojectionErrorP95Px: NaN,
     contactGapMeanMm: 1.5,
     maxPenetrationMm: 0.0,
     observedRatio: numFrames > 0 ? observedCount / numFrames : 0,

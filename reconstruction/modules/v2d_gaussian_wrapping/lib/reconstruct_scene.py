@@ -21,6 +21,7 @@ from __future__ import annotations
 import argparse
 from collections.abc import Sequence
 from dataclasses import dataclass
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -175,7 +176,14 @@ def build_train_command(
         if not exposure_compensation:
             cmd.append("--no-exposure_compensation")
 
-    if static_masks_dir is not None and static_masks_dir.is_dir() and is_patched(train_script):
+    if static_masks_dir is not None:
+        if not static_masks_dir.is_dir():
+            raise FileNotFoundError(static_masks_dir)
+        if not is_patched(train_script):
+            raise RuntimeError(
+                "GW needs the current static mask patch. Run python -m "
+                f"v2d.gaussian_wrapping.lib.apply_static_mask_patch --root {gw_root}"
+            )
         cmd.extend(["--static_masks_dir", str(static_masks_dir)])
 
     return cmd
@@ -491,6 +499,22 @@ def _run_subprocess(cmd: list[str], cwd: Path) -> None:
     subprocess.run(cmd, cwd=str(cwd), env=env, check=True)
 
 
+def _training_key(dataset: Path, masks: Path | None, settings: list) -> str:
+    """Exclude stale training checkpoints, including those from the uncentred pipeline."""
+    digest = hashlib.sha256(json.dumps(["gw-static-v2", settings]).encode())
+    for directory in (dataset / "sparse" / "0", dataset / "images", masks):
+        if directory is None:
+            continue
+        for source in sorted(directory.glob("*")):
+            if not source.is_file() or (source.name == "points3D.ply" and source.with_suffix(".bin").exists()):
+                continue
+            digest.update(source.name.encode())
+            with source.open("rb") as stream:
+                for chunk in iter(lambda: stream.read(1024 * 1024), b""):
+                    digest.update(chunk)
+    return digest.hexdigest()[:20]
+
+
 def reconstruct_static_scene(
     output_dir: str,
     *,
@@ -544,8 +568,6 @@ def reconstruct_static_scene(
 
     out_root = Path(output_dir).resolve()
     out_root.mkdir(parents=True, exist_ok=True)
-    model_dir = out_root / "gw_model"
-    model_dir.mkdir(parents=True, exist_ok=True)
 
     static_masks_dir: Path | None = None
     colmap_summary = None
@@ -570,7 +592,7 @@ def reconstruct_static_scene(
             colmap_dir=str(active_colmap_dir),
             camera_pose_convention=camera_pose_convention,
             depth_dir=depth_dir,
-            masks_dir=masks_dir,
+            masks_dir=masks_dir if use_static_masks else None,
             dynamic_track_ids=dynamic_track_ids,
             frame_stride=frame_stride,
             max_frames=max_frames,
@@ -581,8 +603,10 @@ def reconstruct_static_scene(
             max_depth=max_depth,
             mask_dilation_px=mask_dilation_px,
             write_static_masks=use_static_masks,
+            center_for_gw=True,
+            fuse_depth=True,
         )
-        if use_static_masks and colmap_summary.static_masks_dir:
+        if colmap_summary.static_masks_dir:
             static_masks_dir = Path(colmap_summary.static_masks_dir)
 
     if use_pam and rasterizer != "ours":
@@ -591,6 +615,12 @@ def reconstruct_static_scene(
         )
 
     # Step 1: Train oriented Gaussians (resume cleanly if target checkpoint exists).
+    training_key = _training_key(
+        active_colmap_dir, static_masks_dir,
+        [rasterizer, iterations, resolution, max_gaussians, exposure_compensation, white_background],
+    )
+    model_dir = out_root / "gw_model" / training_key
+    model_dir.mkdir(parents=True, exist_ok=True)
     t_train_start = time.monotonic()
     trained_gaussians = model_dir / "point_cloud" / f"iteration_{int(iterations)}" / "point_cloud.ply"
     if trained_gaussians.is_file() and trained_gaussians.stat().st_size > 0:
@@ -758,6 +788,8 @@ def reconstruct_static_scene(
     manifest_path = out_root / "scene_manifest.json"
     manifest = {
         "method": "gaussian_wrapping",
+        "training_key": training_key,
+        "model_dir": str(model_dir),
         "upstream_repo": "https://github.com/diego1401/GaussianWrapping",
         "rasterizer": rasterizer,
         "iterations": int(iterations),

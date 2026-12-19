@@ -93,9 +93,10 @@ export function PlaybackTimeline({ dataset }: PlaybackTimelineProps) {
         ctx.lineWidth = 1.2;
         for (let i = 0; i < n; i++) {
           const x = (i / Math.max(1, n - 1)) * w;
-          const err = Math.min(10, reprojectionErrorPx[i] ?? 0);
+          if (!Number.isFinite(reprojectionErrorPx[i])) continue;
+          const err = Math.min(10, reprojectionErrorPx[i]);
           const y = h - 3 - (err / 10) * 16;
-          if (i === 0) ctx.moveTo(x, y);
+          if (i === 0 || !Number.isFinite(reprojectionErrorPx[i - 1])) ctx.moveTo(x, y);
           else ctx.lineTo(x, y);
         }
         ctx.stroke();

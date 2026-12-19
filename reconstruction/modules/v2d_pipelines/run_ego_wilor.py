@@ -142,6 +142,7 @@ from v2d.common.result_bundle import (
     result_bundle_has_gravity_alignment,
     write_result_bundle,
 )
+from v2d.common.static_masks import write_static_masks
 from v2d.common.utils import extract_images
 from v2d.pipelines.pose_plot import plot_pose_grad_from_checkpoint
 from v2d.depth.lib.stabilize_intrinsics import stabilize_intrinsics
@@ -1509,7 +1510,7 @@ def run_ego_wilor(
 
         checkpoint = os.path.join(point2pose_weights, "causal_bootstapir_checkpoint.pt")
         inputs = [
-            "point2pose-v1", scale, stamp(object_mesh_path), skip_object_scale_estimation,
+            "point2pose-fixed-k-v2", gw_mask_dilation_px, scale, stamp(object_mesh_path), skip_object_scale_estimation,
             stamp(checkpoint), stamp(intrinsics_stable), stamp(hand_tracks), stamp(object_track),
             object_prompt, reference_frame, run_slam, genia_two_pass, genia_max_views,
             stamp(f"{vidihand_dir}/_metadata.json") if egomatrix else None,
@@ -1550,16 +1551,46 @@ def run_ego_wilor(
 
     # ViPE4D, GenIA, Point2Pose and Gaussian Wrapping share metric depth.
     if run_slam:
-        if not _step("ViPE4D SLAM trajectory", _has_files(slam_poses_dir)):
+        slam_report = f"{slam_poses_dir}/slam_intrinsics_report.json"
+        slam_calibration = f"{metric_dir}/slam_intrinsics.json"
+        slam_stamp = f"{metric_dir}/slam_inputs.sha256"
+        frame_paths = sorted(glob.glob(f"{frames_dir}/[0-9]*.png"))
+        # Also cover runs with no object prompt, where metric_dir is shared.
+        slam_inputs = ["vipe-fixed-k-v2", gw_mask_dilation_px, scale, str(vipe4d_weights)]
+        for pattern in (intrinsics_stable, f"{frames_dir}/*.png", f"{output_dir}/depth/*.png",
+                        f"{masks_dir}/*/*.png", f"{masks_dir}/*.png"):
+            slam_inputs.extend((p, os.stat(p).st_mtime_ns) for p in sorted(glob.glob(pattern)))
+        slam_key = hashlib.sha256(json.dumps(slam_inputs).encode()).hexdigest()
+        try:
+            with open(slam_report) as f:
+                cached_report = json.load(f)
+            with open(slam_stamp) as f:
+                slam_ready = (
+                    f.read().strip() == slam_key and cached_report.get("fixed_intrinsics") is True
+                    and (cached_report.get("scale_alignment") or {}).get("scale_aligned") is True
+                    and os.path.isfile(slam_calibration) and bool(frame_paths)
+                    and all(os.path.isfile(os.path.join(slam_poses_dir, os.path.basename(p)[:-4] + ".json"))
+                            for p in frame_paths)
+                )
+        except (OSError, ValueError):
+            slam_ready = False
+        if not _step("ViPE4D SLAM trajectory", slam_ready):
+            static_masks = write_static_masks(
+                frames_dir, masks_dir, f"{metric_dir}/slam_static_masks", gw_mask_dilation_px
+            )
             run_video_to_slam(
                 video_path            = video_path,
                 poses_folder          = slam_poses_dir,
                 weights_path          = vipe4d_weights,
                 input_intrinsics_path = intrinsics_stable,
+                output_intrinsics_path = slam_calibration,
+                static_masks_dir      = static_masks,
                 align_to_depth_folder = depth_dir,
                 trajectory_path       = slam_trajectory,
                 dev                   = dev,
             )
+            with open(slam_stamp, "w") as f:
+                f.write(slam_key)
 
     # 8. Object branch: GenIA multi-view mesh + Point2Pose ---------------
     if object_prompt is not None:
@@ -2683,8 +2714,29 @@ def run_ego_wilor(
                 "--run_static_scene requires per-frame camera poses; "
                 "enable --run_slam (ViPE4D) or --run_refinement_simple."
             )
+        gw_stamp = f"{static_scene_dir}/scene_inputs.sha256"
+        gw_inputs = [
+            "gw-static-v2", gw_iterations, gw_resolution, gw_max_gaussians, gw_rasterizer,
+            gw_isosurface_value, gw_postprocess, gw_refine_texture, gw_texture_iterations,
+            gw_use_pam, gw_pam_max_points, gw_pam_bounding_box_scaling, gw_pam_bounding_box_file,
+            gw_frame_stride, gw_max_frames, gw_depth_stride, gw_voxel_size, gw_max_init_points,
+            gw_mask_dilation_px, gw_use_static_masks, gw_exposure_compensation, gw_difix_enhance,
+            gw_target_collision_faces, static_scene_camera_convention, scale,
+        ]
+        for pattern in (intrinsics_stable, f"{static_scene_camera_dir}/[0-9]*.json", f"{frames_dir}/*.png",
+                        f"{output_dir}/depth/*.png", f"{masks_dir}/*/*.png"):
+            gw_inputs.extend((p, os.stat(p).st_mtime_ns) for p in sorted(glob.glob(pattern)))
+        scene_key = hashlib.sha256(json.dumps(gw_inputs).encode()).hexdigest()
+        cached_key = None
+        if os.path.isfile(gw_stamp):
+            with open(gw_stamp) as f:
+                cached_key = f.read().strip()
         static_scene_done = (
-            os.path.exists(static_scene_mesh)
+            cached_key == scene_key
+            and os.path.isfile(f"{static_scene_dir}/scene_manifest.json")
+            and not _path_older_than(static_scene_mesh, intrinsics_stable)
+            and not _path_older_than(static_scene_mesh, f"{static_scene_camera_dir}/slam_intrinsics_report.json")
+            and os.path.exists(static_scene_mesh)
             and os.path.exists(static_scene_obj)
             and os.path.exists(static_scene_gaussians)
             and os.path.exists(static_scene_collision)
@@ -2736,6 +2788,8 @@ def run_ego_wilor(
             ):
                 gw_kwargs["difix_enhance"] = gw_difix_enhance
             run_gaussian_wrapping_scene(**gw_kwargs)
+            with open(gw_stamp, "w") as f:
+                f.write(scene_key + "\n")
 
     # Final: packaged result/ folder (mesh + textures + result.npz). The
     # object branch is required because the bundle is centered on the final
@@ -2826,7 +2880,8 @@ def run_ego_wilor(
             and os.path.exists(result_mesh)
             and (
                 not run_static_scene
-                or os.path.exists(f"{result_dir}/scene_mesh.ply")
+                or (os.path.exists(f"{result_dir}/scene_mesh.ply")
+                    and not _path_older_than(result_npz, static_scene_gaussians))
             )
         )
         if final_object_poses_dir is None:

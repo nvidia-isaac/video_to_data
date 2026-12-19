@@ -96,6 +96,27 @@
 - `result.npz` 保持原接口。`contacts.npz` 保存左右手接触区间、目标点、法向、权重、间隙和穿透量。先看 `manifest.json` 中的接触来源与稳定目标帧数，再用 Three.js 的 `Contacts` 开关核对抓取、持物和松手。
 - [模块说明](reconstruction/modules/v2d_egomatrix/README.md) 列出安装、重跑、精修参数、回放命令和与论文的差异。
 
+### 3.2 静态场景重建与旧结果检查
+
+**先用同一次训练的结果检查导出。** 用新版 Viewer 打开包含 `result.npz`、`manifest.json` 和原始 `scene_gaussians.ply` 的结果目录。Viewer 会在内存中应用 Gaussian Wrapping 的 `filter_3D`，同时修正尺度和透明度。只保留了旧 SPZ 的场景无法恢复已丢失的滤波半径。若旧 `.h2s` 的清单还指向带该字段的 PLY，Viewer 会优先用它恢复。
+
+要单独重导出，在仓库根目录用安装了 `v2d_dataset` 依赖的 Python 运行下面的命令。将 `RESULT` 换成实际的结果目录，确认清单中的 `static_scene.gaussians_ply` 指向与相机同坐标系的 PLY。新目录里的 `dataset.json` 应包含 `metadata.scene_export_version = 2`。
+
+```bash
+RESULT=/path/to/result_slam_gravity_aligned
+PYTHONPATH=reconstruction/modules python - "$RESULT" "$RESULT-fixed.h2s" <<'PY'
+import sys
+from v2d_dataset import legacy_bundle_to_h2s
+legacy_bundle_to_h2s(sys.argv[1], sys.argv[2])
+PY
+```
+
+**相机和静态几何的修复需要重跑。** Docker 用户重建 `v2d_vipe4d` 和 `v2d_gaussian_wrapping` 镜像。集群用户执行 `bash reconstruction/scripts/setup_cluster_uv.sh v2d_vipe4d v2d_gaussian_wrapping`。随后按原参数重新运行启用 `--run_slam` 和 `--run_static_scene` 的重建。ViPE4D 固定相机内参，使用 Pi4 动态预测和 SAM 前景掩码。GW 仅平移训练图像和掩码以匹配居中主点，深度仍沿原图射线反投影。训练、邻帧匹配与纹理精修都排除被遮挡区域。
+
+- 检查 `slam_poses/slam_intrinsics_report.json` 的 `fixed_intrinsics` 和 `scale_alignment.scale_aligned`。`static_track_transfer` 用偶数帧三角化、奇数帧测量 Pi4 静态轨迹的像素误差。它只衡量内部一致性。样本不足或视差退化时误差为空。
+- 检查 `static_scene/colmap_dataset/colmap_manifest.json` 的 `training_offsets_xy` 和 `depth_consistency`。至少两个邻帧支持时才融合深度。至少两个邻帧观测到更远的表面且没有支持时才剔除种子点。更近的遮挡物不会单独触发剔除。
+- 在同一帧、相同相机参数下对照原始视频、GW 原生渲染、新 PLY 和 SPZ，再小幅移动 Orbit 检查桌边、托盘和手移开后的区域。重导出只能修正表示差异，缺少观测的区域仍可能有孔洞。
+
 ### 可选 SimFoundry 场景
 
 用 `reconstruct --simfoundry-repo ../SimFoundry` 在同一视频上追加上游重建，或用 `simfoundry --scene "$SCENE"` 离线查看已有场景。上游生成可能调用 Gemini 等远程服务。完成 Vega 重定向后，用 `simfoundry --fixed iter_2` 选择要固定的背景物体，离线导入时同时指定 `--scene`。实例名以实际清单为准，避开手和被操作物体。

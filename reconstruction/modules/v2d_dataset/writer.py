@@ -57,7 +57,8 @@ def _write_table(
             else:
                 pa_cols[key] = pa.array(val)
         table = pa.table(pa_cols)
-        pq.write_table(table, str(target_path), compression="zstd")
+        # hyparquet in the bundled viewer supports Snappy without extra codecs.
+        pq.write_table(table, str(target_path), compression="snappy")
         return target_path
 
     # Fallback: write JSON sidecar (either requested .json or fallback when pyarrow absent)

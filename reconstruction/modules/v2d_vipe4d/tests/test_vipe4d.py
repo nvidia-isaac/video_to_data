@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 import importlib.util
+import os
 import sys
 import types
 from pathlib import Path
@@ -211,3 +212,108 @@ def test_ego_reconstruction_cli_flags() -> None:
         args = mod.parse_args()
         assert args.run_slam is True
         assert args.vipe4d_weights == "/w/vipe4d"
+
+
+def test_h2s_export_invalidates_old_filter_and_changed_ply(tmp_path):
+    spec = importlib.util.spec_from_file_location(
+        "run_ego_reconstruction", MODULES_DIR / "v2d_pipelines" / "run_ego_reconstruction.py"
+    )
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    src = tmp_path / "result"
+    src.mkdir()
+    (src / "result.npz").touch()
+    ply = src / "scene_gaussians.ply"
+    ply.touch()
+    dataset = tmp_path / "result.h2s" / "dataset.json"
+    dataset.parent.mkdir()
+    dataset.write_text('{"metadata": {}}')
+    args = types.SimpleNamespace(output_dir=tmp_path, undistort=False, video="clip.mp4")
+    export = mock.Mock()
+    with mock.patch.object(mod, "_import_h2s_exporter", return_value=export):
+        assert mod._export_h2s_dataset(args, src) == dataset.parent
+        export.assert_called_once()
+        dataset.write_text('{"metadata": {"scene_export_version": 2}}')
+        mod._export_h2s_dataset(args, src)
+        export.assert_called_once()
+        newer = dataset.stat().st_mtime_ns + 1_000_000_000
+        os.utime(ply, ns=(newer, newer))
+        mod._export_h2s_dataset(args, src)
+        assert export.call_count == 2
+
+
+def test_fixed_intrinsics_preserve_rays_and_intersect_prior(tmp_path):
+    from v2d.common.datatypes import CameraIntrinsics
+    from v2d.vipe4d.lib._vipe4d import _prepare_prior, _validate_calibration
+
+    k = CameraIntrinsics(920., 880., 437.1, 289., 1024, 768)
+    prior = types.SimpleNamespace(depth=np.ones((2, 192, 256)), dynamic=np.zeros((2, 192, 256)))
+    prior.tracks_2d = np.array([[[16., 16.], [np.nan, np.nan], [33., 33.]]] * 2)
+    prior.tracks_dynamic = np.zeros((2, 3))
+    prior.dynamic[:, 0, 0] = 0.85
+    static = np.ones((768, 1024), bool)
+    static[64, 64] = False
+    actual = _prepare_prior(prior, k, [4, 8], lambda i: static if i == 8 else None)
+    np.testing.assert_allclose(actual, [230, 220, (437.1+.5)/4-.5, (289+.5)/4-.5])
+    assert prior.dynamic[1, 16, 16] == 1 and prior.dynamic[0, 16, 16] == 0
+    np.testing.assert_array_equal(prior.tracks_dynamic, [[0., 0., 0.], [1., 0., 0.]])
+    assert prior.dynamic[1, 0, 0] == pytest.approx(0.85)
+    down = k.resized(256, 192)
+    _validate_calibration(k, [down, down.resized(1024, 768)], 2)
+    with pytest.raises(ValueError, match="frame 1"):
+        _validate_calibration(k, [down, CameraIntrinsics(230., 220., 0., 0., 256, 192)], 2)
+
+
+def test_calibration_patch_is_scoped_and_idempotent(tmp_path):
+    from v2d.vipe4d.lib.apply_calibration_patch import patch_pipeline
+    source = tmp_path / "vipe4d.py"
+    source.write_text("""class ViPE4DPipeline(Pipeline):
+    def run(self, prior):
+        slam_intrinsics = prior.shared_intrinsics()
+        slam_intrinsics[2:] += 0.5
+        return slam_intrinsics
+""")
+    assert patch_pipeline(source)
+    assert not patch_pipeline(source)
+    module = {"Pipeline": object}
+    exec(source.read_text(), module)
+    prior = types.SimpleNamespace(shared_intrinsics=lambda: np.ones(4))
+    pipeline = module["ViPE4DPipeline"]()
+    pipeline.v2d_prepare_prior = lambda _: np.array([9., 8., 7., 6.])
+    np.testing.assert_allclose(pipeline.run(prior), [9, 8, 7.5, 6.5])
+    np.testing.assert_allclose(module["ViPE4DPipeline"]().run(prior), [1, 1, 1.5, 1.5])
+
+
+def test_external_mask_prevents_dynamic_scale_fallback():
+    from v2d.vipe4d.lib._vipe4d import solve_global_scale_detailed
+    z = np.ones((16, 16))
+    scale, info = solve_global_scale_detailed(
+        [0, 1], [z, z], [None, None], lambda i: z * (7 if i == 0 else 2),
+        external_static_mask_loader=lambda i: np.full_like(z, i == 1, dtype=bool),
+    )
+    assert scale == pytest.approx(2.)
+    assert info["valid_frames"] == 1
+
+
+def test_static_track_transfer_resizes_masks_and_checks_unseen_samples():
+    from v2d.common.datatypes import CameraIntrinsics
+    from v2d.vipe4d.lib._vipe4d import _static_observations, _transfer_report
+    k = CameraIntrinsics(200., 180., 100, 90, 200, 180)
+    poses = np.repeat(np.eye(4)[None], 8, axis=0)
+    poses[:, 0, 3] = np.arange(8) * .01
+    uv = np.tile([[100., 90.], [80., 60.]], (8, 1, 1))
+    uv[..., 0] -= poses[:, 0, 3, None] * k.fx
+    prior = types.SimpleNamespace(
+        depth=np.ones((8, 90, 100)), tracks_2d=(uv+.5)/2-.5,
+        tracks_visibility=np.ones((8, 2)), tracks_dynamic=np.zeros((8, 2)),
+        dynamic=np.zeros((8, 90, 100)),
+    )
+    prior.dynamic[0, 30, 40] = 1
+    obs = _static_observations(prior, k)
+    result = _transfer_report(poses, k, obs)
+    assert result["tracks"] == 1 and result["samples"] == 4
+    assert result["p95_px"] < 1e-6
+    poses[1::2, 0, 3] += .02
+    assert _transfer_report(poses, k, obs)["p50_px"] == pytest.approx(4.)
+    poses[:, 0, 3] = 0
+    assert _transfer_report(poses, k, (np.broadcast_to(obs[0][:1], obs[0].shape), obs[1]))["p50_px"] is None

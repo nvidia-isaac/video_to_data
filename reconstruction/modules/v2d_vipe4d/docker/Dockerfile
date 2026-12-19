@@ -64,6 +64,7 @@ RUN uv venv --python 3.12 /opt/venvs/vipe4d && \
 
 COPY v2d_common /workspace/v2d_common
 COPY v2d_vipe4d /workspace/v2d_vipe4d
+RUN /opt/venvs/vipe4d/bin/python /workspace/v2d_vipe4d/lib/apply_calibration_patch.py /opt/vipe
 
 RUN uv pip install --python /opt/venvs/vipe4d/bin/python --no-cache --no-deps \
     -e /workspace/v2d_common -e /workspace/v2d_vipe4d/lib

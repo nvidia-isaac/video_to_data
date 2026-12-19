@@ -100,8 +100,8 @@ export function VideoSourcePane({ dataset, showReprojection2D }: VideoSourcePane
         ctx.stroke();
 
         // Label badge
-        const err = dataset.trajectories.reprojectionErrorPx[frameIdx] ?? 0;
-        const tag = `${status} · ${err.toFixed(1)}px`;
+        const err = dataset.trajectories.reprojectionErrorPx[frameIdx];
+        const tag = Number.isFinite(err) ? `${status} · ${err.toFixed(1)}px` : status;
         ctx.font = '10px ui-monospace, monospace';
         const tw = ctx.measureText(tag).width;
         ctx.fillStyle = 'rgba(14, 16, 19, 0.82)';

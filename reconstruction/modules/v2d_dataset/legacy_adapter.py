@@ -62,9 +62,14 @@ def legacy_bundle_to_h2s(
     fx, fy, cx, cy = [float(x) for x in intr_arr]
     width = int(round(cx * 2.0)) if cx > 0 else 640
     height = int(round(cy * 2.0)) if cy > 0 else 480
-    # Try to read exact width/height from original intrinsics_path if accessible
+    # A displaced principal point is not half the sensor size. Embedded metadata
+    # wins over paths which can be stale after moving or regenerating a bundle.
     intr_src = legacy_manifest.get("sources", {}).get("intrinsics_path")
-    if intr_src and Path(intr_src).is_file():
+    if "camera_image_size" in arrays:
+        width, height = map(int, arrays["camera_image_size"].reshape(2))
+    elif "image_size" in arrays:
+        height, width = map(int, arrays["image_size"].reshape(2))
+    elif intr_src and Path(intr_src).is_file():
         try:
             intr_meta = json.loads(Path(intr_src).read_text(encoding="utf-8"))
             width = int(intr_meta.get("width", width))
@@ -72,6 +77,8 @@ def legacy_bundle_to_h2s(
         except Exception:
             pass
 
+    if min(width, height) < 1:
+        raise ValueError("Invalid camera image dimensions in result.npz")
     eff_fps = float(
         fps
         if fps is not None
@@ -91,6 +98,7 @@ def legacy_bundle_to_h2s(
         atomic=True,
     ) as writer:
         writer.manifest.gravity_alignment = grav or None
+        writer.manifest.metadata["scene_export_version"] = 2
         writer.manifest.metadata["legacy_manifest_sources"] = legacy_manifest.get("sources", {})
 
         # Timestamps
@@ -288,6 +296,7 @@ def h2s_to_legacy_bundle(
         "camera_to_world_transform": c2w.astype(np.float32),
         "camera_is_valid": cam_valid.astype(bool),
         "camera_intrinsics": np.array([cam.fx, cam.fy, cam.cx, cam.cy], dtype=np.float32),
+        "camera_image_size": np.array([cam.width, cam.height], dtype=np.int32),
         "object_to_camera_transform": o2c.astype(np.float32),
         "object_to_world_transform": o2w.astype(np.float32),
         "object_scale": np.float32(1.0),
