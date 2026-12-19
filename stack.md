@@ -96,6 +96,12 @@
 - `result.npz` 保持原接口。`contacts.npz` 保存左右手接触区间、目标点、法向、权重、间隙和穿透量。先看 `manifest.json` 中的接触来源与稳定目标帧数，再用 Three.js 的 `Contacts` 开关核对抓取、持物和松手。
 - [模块说明](reconstruction/modules/v2d_egomatrix/README.md) 列出安装、重跑、精修参数、回放命令和与论文的差异。
 
+### 可选 SimFoundry 场景
+
+用 `reconstruct --simfoundry-repo ../SimFoundry` 在同一视频上追加上游重建，或用 `simfoundry --scene "$SCENE"` 离线查看已有场景。上游生成可能调用 Gemini 等远程服务。完成 Vega 重定向后，用 `simfoundry --fixed iter_2` 选择要固定的背景物体，离线导入时同时指定 `--scene`。实例名以实际清单为准，避开手和被操作物体。
+
+[接入说明](docs/simfoundry.md) 覆盖相机配准、有限桌面、分件碰撞、仿真和训练。当前仅接入 Vega / Virtuoso 的物理场景，保留一个动态刚体。未接入多动态物体、关节、Isaac Lab 或相机渲染。
+
 ---
 
 ## 4. 仓库内置的其他非主线模块
@@ -113,7 +119,7 @@
 
 1. **完整 Sim-Ready 场景重建与仿真接入（P0）**
    - 静态碰撞网格 `scene_collision_mesh.obj` 已可在 Virtuoso (`MuJoCoWarpBackend`) 中自动加载，但完整静态场景资产（`scene_mesh.{ply,obj}`、`scene_gaussians.ply`、`scene_collision_mesh.obj`）尚未接入 Isaac Lab / FlashCHORD 的仿真加载与闭环视觉渲染。
-   - 低视角覆盖区域补全、多物体支撑/接触关系、铰接结构及物理参数重建仍缺失。
+   - SimFoundry 可导入固定道具的摩擦和静置位姿。低视角覆盖区域补全、时变支撑关系、铰接结构及物理参数辨识仍待实现。
 2. **可微世界模型 RL 训练范式（P0，目标对标 [Virtuoso](https://virtuoso-piano.github.io/)）**
    - 已将 Virtuoso 抽离为与 `flash_chord/` 平级的独立包 [`robotic_grounding/virtuoso/`](robotic_grounding/virtuoso/)，通过 `--rl-backend virtuoso` 成为 Stage 3 一等后端，不再依赖 `flash_chord`。
    - 通过 `SimBackend` 协议解耦物理引擎，内置轻量原生 `MuJoCoWarpBackend`（直连 `newton.ModelBuilder + SolverMuJoCo`），支持直接加载 Stage 2 `motion_v1` Parquet、可选 Stage 1 `scene_collision_mesh.obj` 碰撞网格、设备端回放以及面向 Stage 4 `collect`（`.safetensors` 自动路由）的并行扰动 `joint_rollout` 批量导出。

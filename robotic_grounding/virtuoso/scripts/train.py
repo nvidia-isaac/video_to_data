@@ -17,7 +17,9 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--parquet", required=True, type=Path, help="Stage 2 motion_v1 Parquet file or partition directory")
     parser.add_argument("--output-dir", required=True, type=Path, help="Directory for policy/model safetensors")
     parser.add_argument("--contract", type=Path, default=None, help="Optional EmbodimentContract JSON")
-    parser.add_argument("--static-scene-mesh", type=Path, default=None, help="Optional Stage 1 scene_collision_mesh.obj")
+    scene = parser.add_mutually_exclusive_group()
+    scene.add_argument("--static-scene-mesh", type=Path, help="Optional Stage 1 scene_collision_mesh.obj")
+    scene.add_argument("--simfoundry-scene", type=Path, help="Vega fixed_scene.npz from run_e2e.sh simfoundry")
     parser.add_argument("--device", default="cuda:0", help="Warp device (e.g. cuda:0 or cpu)")
     parser.add_argument("--num-envs", type=int, default=32, help="Parallel MuJoCo-Warp worlds")
     parser.add_argument("--iterations", type=int, default=256, help="Control-step outer iterations")
@@ -53,6 +55,7 @@ def main(argv: list[str] | None = None) -> int:
         motion_speed=args.motion_speed,
         contract_path=args.contract,
         static_collision_mesh=args.static_scene_mesh,
+        simfoundry_scene=args.simfoundry_scene,
         convex_decompose=args.decompose_objects,
     )
     sim_cfg = SimConfig(

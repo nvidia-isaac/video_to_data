@@ -48,6 +48,10 @@ The complete workflow can run on a single NVIDIA RTX A6000 GPU with 48 GB of VRA
 been verified on NVIDIA L40 and L40S GPUs. Follow the [E2E workflow guide](docs/e2e_workflow.md)
 for the runnable tissue-box demo, setup requirements, acceptance gates, and resume behavior.
 
+For Vega / Virtuoso, [SimFoundry integration](docs/simfoundry.md) can reconstruct surrounding
+rigid props from the configured video or import an existing scene offline. Select fixed objects
+after retargeting to use their separate collision meshes in simulation, training and rollout export.
+
 ## Packages
 
 | Package | Role | Runtime |

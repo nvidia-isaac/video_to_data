@@ -265,6 +265,7 @@ def load_motion_v1_task(
     motion_speed: float = 0.5,
     contract_path: str | Path | None = None,
     static_collision_mesh: str | Path | None = None,
+    simfoundry_scene: str | Path | None = None,
     ground_plane: bool = True,
     ground_at_object_start: bool = True,
     contact_friction: float = 1.0,
@@ -367,10 +368,18 @@ def load_motion_v1_task(
     if static_mesh_path is not None and not static_mesh_path.is_file():
         raise FileNotFoundError(f"static collision mesh not found: {static_mesh_path}")
 
+    sf_path = Path(simfoundry_scene).expanduser().resolve() if simfoundry_scene is not None else None
+    if sf_path is not None:
+        if static_mesh_path is not None:
+            raise ValueError("SimFoundry and raw static mesh collisions are mutually exclusive")
+        if not sf_path.is_file():
+            raise FileNotFoundError(f"SimFoundry scene not found: {sf_path}")
+    use_default_ground = static_mesh_path is None and sf_path is None
     scene = SceneSpec(
         static_collision_mesh=static_mesh_path,
-        ground_plane=ground_plane if static_mesh_path is None else False,
-        ground_at_object_start=ground_at_object_start if static_mesh_path is None else False,
+        simfoundry_scene=sf_path,
+        ground_plane=ground_plane and use_default_ground,
+        ground_at_object_start=ground_at_object_start and use_default_ground,
         contact_friction=contact_friction,
     )
     task_id = str(cells.get("sequence_id") or cells.get("object_name") or resolved.stem)

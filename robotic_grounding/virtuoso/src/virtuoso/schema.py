@@ -90,6 +90,7 @@ class SceneSpec:
     ground_plane: bool = True
     ground_at_object_start: bool = True
     contact_friction: float = 1.0
+    simfoundry_scene: Path | None = None
 
 
 @dataclass(frozen=True)
@@ -329,4 +330,9 @@ def compute_reference_control_hash(
         "objects": list(object_names),
     }
     digest.update(json.dumps(payload, sort_keys=True).encode("utf-8"))
+    if scene.simfoundry_scene is not None:
+        # Preserve old hashes for legacy tasks. Bind new policies to scene
+        # contents, even when an archive gets replaced at the same path.
+        digest.update(b"simfoundry-v1")
+        digest.update(scene.simfoundry_scene.read_bytes())
     return digest.hexdigest()
