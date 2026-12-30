@@ -5,10 +5,10 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 
 <title>Hydra-0: Action Flow for Generalist World Modeling and Control | NVIDIA Isaac</title>
-<meta name="description" content="Hydra-0 is a generalist world model conditioned on action flow — robot actions represented as pixel motion — that trains across embodiments, simulates them, evaluates policies, and drives a real robot.">
+<meta name="description" content="Hydra-0 is a generalist world model conditioned on action flow — robot actions represented as pixel motion — that learns across robot embodiments and improves policy performance through test-time model-based planning and reinforcement learning post-training.">
 <link rel="canonical" href="https://nvidia-isaac.github.io/video_to_data/hydra-0/">
 <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1, max-video-preview:-1">
-<meta name="author" content="Hongyu Li, Bowen Wen, Xinghao Zhu, Yixuan Wang, Yilun Du, Yunzhu Li, George Konidaris, Stan Birchfield, Soha Pouya, Chenran Li, Yan Chang">
+<meta name="author" content="Hongyu Li, Bowen Wen, Yucen Wang, Abrar Anwar, Xinghao Zhu, Yixuan Wang, Yilun Du, Yunzhu Li, George Konidaris, Stan Birchfield, Soha Pouya, Juekun Li, Chenran Li, Yan Chang">
 <meta name="theme-color" content="#76B900">
 
 <link rel="icon" href="favicon.ico" sizes="any">
@@ -18,7 +18,7 @@
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Video to Data — NVIDIA Isaac">
 <meta property="og:title" content="Hydra-0: Action Flow for Generalist World Modeling and Control">
-<meta property="og:description" content="Hydra-0 is a generalist world model conditioned on action flow — robot actions represented as pixel motion — that trains across embodiments, simulates them, evaluates policies, and drives a real robot.">
+<meta property="og:description" content="Hydra-0 is a generalist world model conditioned on action flow — robot actions represented as pixel motion — that learns across robot embodiments and improves policy performance through test-time model-based planning and reinforcement learning post-training.">
 <meta property="og:url" content="https://nvidia-isaac.github.io/video_to_data/hydra-0/">
 <meta property="og:image" content="https://nvidia-isaac.github.io/video_to_data/hydra-0/media/posters/hero.jpg">
 <meta property="og:image:type" content="image/jpeg">
@@ -30,13 +30,15 @@
 
 <meta name="twitter:card" content="summary_large_image">
 <meta name="twitter:title" content="Hydra-0: Action Flow for Generalist World Modeling and Control">
-<meta name="twitter:description" content="Hydra-0 is a generalist world model conditioned on action flow — robot actions represented as pixel motion — that trains across embodiments, simulates them, evaluates policies, and drives a real robot.">
+<meta name="twitter:description" content="Hydra-0 is a generalist world model conditioned on action flow — robot actions represented as pixel motion — that learns across robot embodiments and improves policy performance through test-time model-based planning and reinforcement learning post-training.">
 <meta name="twitter:image" content="https://nvidia-isaac.github.io/video_to_data/hydra-0/media/posters/hero.jpg">
 <meta name="twitter:image:alt" content="Hydra-0 predicting scene dynamics from action flow across multiple robot embodiments.">
 
 <meta name="citation_title" content="Hydra-0: Action Flow for Generalist World Modeling and Control">
 <meta name="citation_author" content="Hongyu Li">
 <meta name="citation_author" content="Bowen Wen">
+<meta name="citation_author" content="Yucen Wang">
+<meta name="citation_author" content="Abrar Anwar">
 <meta name="citation_author" content="Xinghao Zhu">
 <meta name="citation_author" content="Yixuan Wang">
 <meta name="citation_author" content="Yilun Du">
@@ -44,6 +46,7 @@
 <meta name="citation_author" content="George Konidaris">
 <meta name="citation_author" content="Stan Birchfield">
 <meta name="citation_author" content="Soha Pouya">
+<meta name="citation_author" content="Juekun Li">
 <meta name="citation_author" content="Chenran Li">
 <meta name="citation_author" content="Yan Chang">
 <meta name="citation_publication_date" content="2026/08">
@@ -62,8 +65,8 @@
       "headline": "Hydra-0: Action Flow for Generalist World Modeling and Control",
       "name": "Hydra-0: Action Flow for Generalist World Modeling and Control",
       "alternativeHeadline": "Hydra-0",
-      "abstract": "We introduce Hydra-0, a generalist world model conditioned on action flow, which represents robot actions as pixel motion. This shared visual interface enables generalist world modeling and control by learning action consequences across embodiments, tasks, environments, and video-generation backbones. Our best configuration achieves 90.4% lower robot-motion error and 60.2% lower object-motion error than our action-conditioned baseline, while supporting zero-shot composition and data-efficient adaptation. On the RoboLab benchmark, Hydra-0 achieves a Pearson correlation of r = 0.96 between replayed and reference success rates. Finally, we uncover an emergent inverse mode of this interface: a world action model that predicts compatible robot motion from desired object flow transferred from a human demonstration. A trained action head maps the resulting latent features to executable actions without requiring task-specific expert robot demonstrations. Together, these results demonstrate the potential of action flow as a shared control interface connecting heterogeneous training data, open-loop policy evaluation, and robot control.",
-      "description": "Hydra-0 is a generalist world model conditioned on action flow — robot actions represented as pixel motion — that trains across embodiments, simulates them, evaluates policies, and drives a real robot.",
+      "abstract": "We introduce Hydra-0, a generalist world model conditioned on action flow, which represents robot actions as pixel motion. This shared visual interface enables generalist world modeling and control by learning action consequences across embodiments, tasks, environments, and video-generation backbones. Our best configuration achieves 90.4% lower robot-motion error and 60.2% lower object-motion error than our action-conditioned baseline, while supporting zero-shot composition and data-efficient adaptation. On the RoboLab benchmark, Hydra-0 achieves a Pearson correlation of r = 0.96 between replayed and reference success rates. We demonstrate two ways to improve policy performance with Hydra-0 in RoboLab and on physical robots: test-time model-based planning and reinforcement learning post-training (RLPT). In an inverse mode, a world action model that predicts compatible robot motion from desired object flow transferred from a human demonstration. A trained action head maps the resulting latent features to executable actions without requiring task-specific expert robot demonstrations.",
+      "description": "Hydra-0 is a generalist world model conditioned on action flow — robot actions represented as pixel motion — that learns across robot embodiments and improves policy performance through test-time model-based planning and reinforcement learning post-training.",
       "inLanguage": "en",
       "datePublished": "2026-08",
       "dateModified": "2026-08-20",
@@ -115,6 +118,25 @@
           "@type": "Person",
           "name": "Bowen Wen",
           "url": "https://wenbowen123.github.io/",
+          "affiliation": {
+            "@type": "Organization",
+            "name": "NVIDIA",
+            "url": "https://www.nvidia.com/"
+          }
+        },
+        {
+          "@type": "Person",
+          "name": "Yucen Wang",
+          "affiliation": {
+            "@type": "Organization",
+            "name": "NVIDIA",
+            "url": "https://www.nvidia.com/"
+          }
+        },
+        {
+          "@type": "Person",
+          "name": "Abrar Anwar",
+          "url": "https://abraranwar.github.io",
           "affiliation": {
             "@type": "Organization",
             "name": "NVIDIA",
@@ -200,6 +222,15 @@
         },
         {
           "@type": "Person",
+          "name": "Juekun Li",
+          "affiliation": {
+            "@type": "Organization",
+            "name": "NVIDIA",
+            "url": "https://www.nvidia.com/"
+          }
+        },
+        {
+          "@type": "Person",
           "name": "Chenran Li",
           "url": "https://scholar.google.com/citations?user=O_PbKNMAAAAJ&hl=zh-CN",
           "affiliation": {
@@ -241,6 +272,8 @@
         "robot learning",
         "video generation",
         "policy evaluation",
+        "model-based planning",
+        "reinforcement learning post-training",
         "multi-embodiment",
         "robot manipulation",
         "hybrid simulation"
@@ -348,7 +381,7 @@
       grid-template-columns: repeat(2, minmax(0, 1fr)) !important;
     }
     h1 { font-size: 36px !important; }
-    /* Seven section links do not fit a phone. Scrolling them keeps the 48 px
+    /* The section links do not fit a phone. Scrolling them keeps the 48 px
        bar intact; without this they are what drags the whole document
        sideways, which then makes every section look too wide. */
     nav > div > div:last-child {
@@ -445,6 +478,7 @@
         <!-- <a href="#data" style="color:#4A4A4A;">Data</a> -->
         <a href="#results" style="color:#4A4A4A;">Results</a>
         <a href="#policy" style="color:#4A4A4A;">Policy evaluation</a>
+        <a href="#policy-improvement" style="color:#4A4A4A;">Policy improvement</a>
         <a href="#control" style="color:#4A4A4A;">Control</a>
         <a href="#bibtex" style="color:#4A4A4A;">BibTeX</a>
       </div>
@@ -465,6 +499,8 @@
       <div style="display:flex; flex-wrap:wrap; column-gap:18px; row-gap:6px; font-size:15px;">
         <span><a data-author href="https://lhy.xyz/" target="_blank" rel="noopener noreferrer">Hongyu Li</a><sup style="color:#76B900;">1,2,3</sup></span>
         <span><a data-author href="https://wenbowen123.github.io/" target="_blank" rel="noopener noreferrer">Bowen Wen</a><sup style="color:#76B900;">1</sup></span>
+        <span>Yucen Wang<sup style="color:#76B900;">1</sup></span>
+        <span><a data-author href="https://abraranwar.github.io" target="_blank" rel="noopener noreferrer">Abrar Anwar</a><sup style="color:#76B900;">1</sup></span>
         <span><a data-author href="https://rolandzhu.github.io/" target="_blank" rel="noopener noreferrer">Xinghao Zhu</a><sup style="color:#76B900;">1</sup></span>
         <span><a data-author href="https://www.yixuanwang.me/" target="_blank" rel="noopener noreferrer">Yixuan Wang</a><sup style="color:#76B900;">1</sup></span>
         <span><a data-author href="https://yilundu.github.io/" target="_blank" rel="noopener noreferrer">Yilun Du</a><sup style="color:#76B900;">1,4</sup></span>
@@ -472,6 +508,7 @@
         <span><a data-author href="https://cs.brown.edu/people/gdk/index.html" target="_blank" rel="noopener noreferrer">George Konidaris</a><sup style="color:#76B900;">2</sup></span>
         <span><a data-author href="https://sbirchfield.github.io/" target="_blank" rel="noopener noreferrer">Stan Birchfield</a><sup style="color:#76B900;">1</sup></span>
         <span><a data-author href="https://www.linkedin.com/in/sohapouya/" target="_blank" rel="noopener noreferrer">Soha Pouya</a><sup style="color:#76B900;">1</sup></span>
+        <span>Juekun Li<sup style="color:#76B900;">1</sup></span>
         <span><a data-author href="https://scholar.google.com/citations?user=O_PbKNMAAAAJ&amp;hl=zh-CN" target="_blank" rel="noopener noreferrer">Chenran Li</a><sup style="color:#76B900;">1</sup></span>
         <span><a data-author href="https://www.linkedin.com/in/yanchang1/" target="_blank" rel="noopener noreferrer">Yan Chang</a><sup style="color:#76B900;">1</sup></span>
       </div>
@@ -556,7 +593,8 @@
       <h2 style="margin:0; font-size:17px; font-weight:600; letter-spacing:-0.25px;">Abstract</h2>
       <div style="max-width:78ch; display:grid; gap:14px;">
         <p style="margin:0; font-size:17px; line-height:1.6; text-wrap:pretty;">We introduce <strong>Hydra-0</strong>, a generalist world model conditioned on <strong>action flow</strong>, which represents robot actions as pixel motion. This shared visual interface enables generalist world modeling and control by learning action consequences across embodiments, tasks, environments, and video-generation backbones. Our best configuration achieves 90.4% lower robot-motion error and 60.2% lower object-motion error than our action-conditioned baseline, while supporting zero-shot composition and data-efficient adaptation. On the RoboLab benchmark, Hydra-0 achieves a Pearson correlation of r = 0.96 between replayed and reference success rates.</p>
-        <p style="margin:0; font-size:17px; line-height:1.6; text-wrap:pretty;">Finally, we uncover an emergent inverse mode of this interface: a world action model that predicts compatible robot motion from desired object flow transferred from a human demonstration. A trained action head maps the resulting latent features to executable actions without requiring task-specific expert robot demonstrations. Together, these results demonstrate the potential of action flow as a shared control interface connecting heterogeneous training data, open-loop policy evaluation, and robot control.</p>
+        <p style="margin:0; font-size:17px; line-height:1.6; text-wrap:pretty;">We demonstrate two ways to improve policy performance with Hydra-0 in RoboLab and on physical robots: test-time model-based planning and reinforcement learning post-training (RLPT).</p>
+        <p style="margin:0; font-size:17px; line-height:1.6; text-wrap:pretty;">In an inverse mode, a world action model that predicts compatible robot motion from desired object flow transferred from a human demonstration. A trained action head maps the resulting latent features to executable actions without requiring task-specific expert robot demonstrations.</p>
       </div>
     </div>
   </section>
@@ -1067,6 +1105,59 @@
     </div>
   </section>
 
+  <section id="policy-improvement" aria-labelledby="policy-improvement-title" style="max-width:1180px; margin:0 auto; padding:48px 24px 0; scroll-margin-top:16px;">
+    <div data-cols="rail" style="display:grid; grid-template-columns:200px minmax(0, 1fr); gap:32px; align-items:start;">
+      <h2 id="policy-improvement-title" style="margin:0; font-size:17px; font-weight:600; letter-spacing:-0.25px;">Policy improvement</h2>
+      <div style="display:grid; gap:20px;">
+        <article id="planning" style="border:1px solid #D8D8D8; background:#FFFFFF; border-radius:4px; padding:20px; scroll-margin-top:64px;">
+          <h3 style="margin:0 0 8px; font-size:17px; font-weight:600; letter-spacing:-0.25px;">Test-time model-based planning</h3>
+          <p style="margin:0 0 12px; max-width:78ch; text-wrap:pretty;">At test time, the base policy proposes <var>N</var> candidate action chunks. We convert each candidate to action flow and use Hydra-0 to predict its outcome. <a href="https://robometer.github.io/">Robometer</a> scores the predicted rollouts for task progress, and the robot executes the highest-scoring action chunk.</p>
+          <p style="margin:0 0 16px; max-width:78ch; text-wrap:pretty;">With 16 candidates, Hydra-0 planning raises success from <strong>46.1% to 61.7%</strong> across six RoboLab tasks. The strongest competing world model, a Cosmos 3 variant, reaches 56.1%. In real-world DROID experiments, success rises from <strong>50% to 70%</strong> on PackCans and from <strong>50% to 80%</strong> on BananaInBowl.</p>
+          <figure style="margin:0;">
+            <img src="img/wm-planning.webp" width="1600" height="869" loading="lazy" decoding="async" alt="Success rates for best-of-N planning in RoboLab at N = 4, 8, and 16, and for planning on the real-world DROID tasks PackCans and BananaInBowl. Hydra-0 achieves the highest success rate in each comparison." style="width:100%; height:auto; display:block;">
+          </figure>
+        </article>
+        <article id="rlpt" style="border:1px solid #D8D8D8; background:#FFFFFF; border-radius:4px; padding:20px; scroll-margin-top:64px;">
+          <h3 style="margin:0 0 8px; font-size:17px; font-weight:600; letter-spacing:-0.25px;">Reinforcement learning post-training (RLPT)</h3>
+          <p style="margin:0 0 12px; max-width:78ch; text-wrap:pretty;">Hydra-0 serves as a learned simulator for post-training a π₀.₅ base policy that has been fine-tuned on demonstrations. The policy observes Hydra-0’s generated frames and uses them to choose its next action chunk, producing closed-loop synthetic rollouts that Robometer scores. RLPT trains a lightweight actor entirely on these rollouts to select the initial noise for the base policy’s flow-matching action head. At deployment, the actor steers the frozen base policy.</p>
+          <p style="margin:0 0 16px; max-width:78ch; text-wrap:pretty;">RLPT raises average success from <strong>48.7% to 99.0%</strong> across six RoboLab tasks and improves success on all three tasks on a physical bimanual YAM robot, including towel folding and rope routing.</p>
+          <table style="width:100%; border-collapse:collapse; font-size:15px; text-align:left;">
+            <caption style="text-align:left; padding-bottom:8px; color:#4A4A4A;">Success rates from 50 evaluation episodes per task</caption>
+            <thead style="background:#F2F2F2;">
+              <tr>
+                <th scope="col" style="padding:8px;">Evaluation</th>
+                <th scope="col" style="padding:8px; text-align:right;">Base policy</th>
+                <th scope="col" style="padding:8px; text-align:right;">With RLPT</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr style="border-bottom:1px solid #D8D8D8;">
+                <th scope="row" style="padding:8px; font-weight:500;">RoboLab (six-task average)</th>
+                <td style="padding:8px; text-align:right;">48.7%</td>
+                <td style="padding:8px; text-align:right;"><strong>99.0%</strong></td>
+              </tr>
+              <tr style="border-bottom:1px solid #D8D8D8;">
+                <th scope="row" style="padding:8px; font-weight:500;">YAM · Mug placement</th>
+                <td style="padding:8px; text-align:right;">84%</td>
+                <td style="padding:8px; text-align:right;"><strong>100%</strong></td>
+              </tr>
+              <tr style="border-bottom:1px solid #D8D8D8;">
+                <th scope="row" style="padding:8px; font-weight:500;">YAM · Towel folding</th>
+                <td style="padding:8px; text-align:right;">62%</td>
+                <td style="padding:8px; text-align:right;"><strong>92%</strong></td>
+              </tr>
+              <tr>
+                <th scope="row" style="padding:8px; font-weight:500;">YAM · Rope routing</th>
+                <td style="padding:8px; text-align:right;">22%</td>
+                <td style="padding:8px; text-align:right;"><strong>56%</strong></td>
+              </tr>
+            </tbody>
+          </table>
+        </article>
+      </div>
+    </div>
+  </section>
+
   <section id="control" style="max-width:1180px; margin:0 auto; padding:48px 24px 0;">
     <div data-cols="rail" style="display:grid; grid-template-columns:200px minmax(0, 1fr); gap:32px; align-items:start;">
       <div>
@@ -1115,18 +1206,16 @@
           <span style="font-size:13px; letter-spacing:1px; text-transform:uppercase; color:#4A4A4A;">arXiv:2608.18077</span>
           <button type="button" data-copy="bibtex" style="height:30px; padding:0 12px; border:1px solid #D8D8D8; border-radius:4px; background:#FFFFFF; color:#4A4A4A; font-family:inherit; font-size:15px; cursor:pointer; transition:border-color 120ms ease-out, color 120ms ease-out;">Copy</button>
         </div>
-        <!-- pre-wrap rather than the usual overflow-x:auto. The author line is
-             a single 240-character line, so scrolling would hide nine of the
-             eleven authors behind a scrollbar that only appears on hover. The
-             copied text is the element's textContent either way, so wrapping
-             costs nothing but makes the entry readable in place. -->
+        <!-- Wrap the citation so the full author list is visible on narrow screens. -->
         <pre id="bibtex-text" style="margin:0; padding:16px; white-space:pre-wrap; overflow-wrap:anywhere; font-family:ui-monospace,'SF Mono',Menlo,Consolas,monospace; font-size:13px; line-height:1.55; color:#202020; tab-size:2;">@misc{li_hydra-0_2026,
     title = {Hydra-0: {Action} {Flow} for {Generalist} {World} {Modeling} and {Control}},
     shorttitle = {Hydra-0},
     url = {http://arxiv.org/abs/2608.18077},
     doi = {10.48550/arXiv.2608.18077},
     publisher = {arXiv},
-    author = {Li, Hongyu and Wen, Bowen and Zhu, Xinghao and Wang, Yixuan and Du, Yilun and Li, Yunzhu and Konidaris, George and Birchfield, Stan and Pouya, Soha and Li, Chenran and Chang, Yan},
+    author = {Li, Hongyu and Wen, Bowen and Wang, Yucen and Anwar, Abrar and Zhu, Xinghao and
+              Wang, Yixuan and Du, Yilun and Li, Yunzhu and Konidaris, George and Birchfield,
+              Stan and Pouya, Soha and Li, Juekun and Li, Chenran and Chang, Yan},
     month = aug,
     year = {2026},
     note = {arXiv:2608.18077 [cs.RO]},
