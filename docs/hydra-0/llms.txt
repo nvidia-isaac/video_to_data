@@ -16,10 +16,11 @@ This copy is scoped to the Hydra-0 project page and describes only that page.
 
 ## Authors
 
-Hongyu Li (NVIDIA; Brown University; Columbia University), Bowen Wen (NVIDIA),
-Xinghao Zhu (NVIDIA), Yixuan Wang (NVIDIA), Yilun Du (NVIDIA; Harvard University),
-Yunzhu Li (Columbia University), George Konidaris (Brown University),
-Stan Birchfield (NVIDIA), Soha Pouya (NVIDIA), Chenran Li (NVIDIA), Yan Chang (NVIDIA).
+Hongyu Li (NVIDIA; Brown University; Columbia University), Bowen Wen (NVIDIA), Yucen
+Wang (NVIDIA), Abrar Anwar (NVIDIA), Xinghao Zhu (NVIDIA), Yixuan Wang (NVIDIA),
+Yilun Du (NVIDIA; Harvard University), Yunzhu Li (Columbia University), George
+Konidaris (Brown University), Stan Birchfield (NVIDIA), Soha Pouya (NVIDIA), Juekun
+Li (NVIDIA), Chenran Li (NVIDIA), Yan Chang (NVIDIA).
 
 ## Summary
 
@@ -59,6 +60,22 @@ https://nvidia-isaac.github.io/video_to_data/hydra-0/#full-results
 Media provenance for every clip on the page:
 https://nvidia-isaac.github.io/video_to_data/hydra-0/media/MANIFEST.md
 
+## Policy improvement
+
+Hydra-0 improves policy performance in two ways.
+
+- **Test-time model-based planning.** Hydra-0 predicts outcomes for candidate action
+  chunks, and Robometer scores them for task progress. With 16 candidates, success
+  rises from 46.1% to 61.7% across six RoboLab tasks. On real-world DROID tasks,
+  success rises from 50% to 70% on PackCans and from 50% to 80% on BananaInBowl.
+- **Reinforcement learning post-training (RLPT).** Closed-loop synthetic rollouts
+  train an actor that steers the π₀.₅ base policy through its initial action-head
+  noise. Average RoboLab success rises from 48.7% to 99.0%. On a physical bimanual
+  YAM robot, success rises from 84% to 100% for mug placement, 62% to 92% for
+  towel folding, and 22% to 56% for rope routing.
+
+https://nvidia-isaac.github.io/video_to_data/hydra-0/#policy-improvement
+
 ## Cite as
 
     @misc{li_hydra-0_2026,
@@ -66,9 +83,10 @@ https://nvidia-isaac.github.io/video_to_data/hydra-0/media/MANIFEST.md
         url = {http://arxiv.org/abs/2608.18077},
         doi = {10.48550/arXiv.2608.18077},
         publisher = {arXiv},
-        author = {Li, Hongyu and Wen, Bowen and Zhu, Xinghao and Wang, Yixuan and
-                  Du, Yilun and Li, Yunzhu and Konidaris, George and Birchfield, Stan and
-                  Pouya, Soha and Li, Chenran and Chang, Yan},
+        author = {Li, Hongyu and Wen, Bowen and Wang, Yucen and Anwar, Abrar and Zhu, Xinghao
+                  and Wang, Yixuan and Du, Yilun and Li, Yunzhu and Konidaris, George and
+                  Birchfield, Stan and Pouya, Soha and Li, Juekun and Li, Chenran and Chang,
+                  Yan},
         month = aug,
         year = {2026},
         note = {arXiv:2608.18077 [cs.RO]},
